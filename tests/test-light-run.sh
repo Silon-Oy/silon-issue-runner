@@ -12,18 +12,19 @@
 # No network, no real agent (CLAUDE.md §5.5).
 #
 # Cases:
-#   (a) no label -> only the full review runs, no light_* events, run_path=default.
+#   (a) no label -> only the full review runs, no light_* events, run_path=standard.
 #   (b) light-run + LIGHT -> only the light review runs, under the LIGHT_REVIEW
 #       phase model; its output becomes 01-cycle-review.out; decision PROCEED;
 #       run_path=light.
 #   (c) light-run + ESCALATE -> light then full review in the same run;
 #       light_review_escalated reason=escalate; run_path=light_escalated.
 #   (d) light-run + no decision line -> escalates (reason=no_decision).
-#   (e) the light-run label is read only inside S6 — S9 evolution has no branch
-#       on it, so no label can skip evolution.
+#   (e) the light-run routing is decided only inside S6, from issue_run_path —
+#       S9 evolution has no branch on it, so no label can skip evolution, and
+#       the orchestrator never reads a run-path label itself (issue #435).
 #   (f) heavy-run -> S6 keeps run_path=heavy. current_run_path reads run.json
-#       first, so a run_path S6 overwrote with "default" made a --restart forget
-#       the heavy path.
+#       first, so a run_path S6 overwrote with another value made a --restart or
+#       --continue forget the heavy path.
 #
 # Run: bash tests/test-light-run.sh
 
@@ -128,9 +129,9 @@ rj()     { jq -r "$1" "$RD/run.json" 2>/dev/null; }
 run_case a '[]' 'LIGHT_REVIEW_DECISION: LIGHT'
 if [ "$RC" = 10 ] && [ "$(cat "$CALLS")" = "full model=opus" ] \
    && ! events | grep -q '^light_review' \
-   && [ "$(rj .run_path)" = default ] && [ "$(rj .cycle_review_decision)" = PROCEED ] \
+   && [ "$(rj .run_path)" = standard ] && [ "$(rj .cycle_review_decision)" = PROCEED ] \
    && [ ! -e "$RD/01-cycle-review-light.out" ]; then
-  ok a "no label -> full review only, run_path=default"
+  ok a "no label -> full review only, run_path=standard"
 else
   bad a "rc=$RC calls='$(tr '\n' ' ' < "$CALLS")' run_path='$(rj .run_path)' events='$(events | tr '\n' ' ')'"
 fi
@@ -170,15 +171,24 @@ else
   bad d "rc=$RC calls='$(tr '\n' ' ' < "$CALLS")' reason='$ESC'"
 fi
 
-# (e) Every use of the label constant sits inside S6's own functions.
+# (e) The light routing branch and the light label constant appear only inside
+# S6, and the orchestrator never reads a run-path label itself: the one reader
+# is lib/issue.sh's issue_run_path (single-rule, issue #435).
 OUTSIDE=$(awk '
   /^[a-z_]+\(\) *\{/ { fn = $1 }
-  /LIGHT_RUN_LABEL/ && !/^LIGHT_RUN_LABEL=/ && fn != "run_cycle_review()" { print NR": "$0 }
+  (/RUN_PATH_LIGHT_LABEL/ || /= "light"/) && fn != "run_cycle_review()" { print NR": "$0 }
 ' "$ORCH")
-if [ -z "$OUTSIDE" ] && grep -q 'LIGHT_RUN_LABEL' "$ORCH"; then
-  ok e "light-run label is read only in run_cycle_review (no evolution bypass)"
+INSIDE=$(awk '
+  /^[a-z_]+\(\) *\{/ { fn = $1 }
+  fn == "run_cycle_review()" && /issue_run_path/ { n++ }
+  fn == "run_cycle_review()" && /= "light"/ { m++ }
+  END { print (n > 0 && m > 0) ? "yes" : "no" }
+' "$ORCH")
+OWN_READ=$(grep -nE 'issue_json_has_label|light-run"|heavy-run"' "$ORCH" | grep -v '^[0-9]*: *#' || true)
+if [ -z "$OUTSIDE" ] && [ "$INSIDE" = yes ] && [ -z "$OWN_READ" ]; then
+  ok e "light routing decided only in run_cycle_review via issue_run_path (no evolution bypass)"
 else
-  bad e "label read outside S6: $OUTSIDE"
+  bad e "outside S6: '$OUTSIDE' inside=$INSIDE own label reads: '$OWN_READ'"
 fi
 
 # (f)

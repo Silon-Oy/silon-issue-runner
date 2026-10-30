@@ -1284,11 +1284,6 @@ prepare_sibling_runs() {
   esac
 }
 
-# The run-path label that routes S6 through the light review (issue #312). Its
-# criteria live in skills/claude-issue-runner/SKILL.md ("Ajopolku"); the label
-# is written by the issue author, never by the runner.
-LIGHT_RUN_LABEL="light-run"
-
 # run_light_review — the light-run branch of S6 (issue #312). Runs a short
 # prompt that checks only two things — the code still matches the issue, and the
 # change is bounded — under its own step id (01-cycle-review-light), so the
@@ -1332,7 +1327,8 @@ run_light_review() {
   local reason="escalate"
   [ "$lr_decision" = "ESCALATE" ] || reason="no_decision"
   log "light review did not hold (decision=${lr_decision:-UNKNOWN}) — escalating to the full cycle review"
-  state_set "$RUN_DIR" "run_path" "light_escalated"
+  RUN_PATH="light_escalated"
+  state_set "$RUN_DIR" "run_path" "$RUN_PATH"
   state_event "$RUN_DIR" "light_review_escalated" "reason=$reason"
   return 1
 }
@@ -1345,10 +1341,14 @@ run_light_review() {
 # code path — there is no second one; the light review (issue #312) is a branch
 # in front of it that either replaces it or falls through into it.
 #
-# run.json's run_path records which path the run took — default, light, or
-# light_escalated — so consumption reports can tell them apart. The label is
-# read from the run's cached issue.json on every S6 entry, so --restart and the
-# usage-limit re-run follow the label as it stands. A --continue always takes
+# run.json's run_path records which path the run took — standard, heavy, light,
+# or light_escalated — so consumption reports can tell them apart. The path is
+# classified by issue_run_path alone (the one run-path label reader; heavy wins
+# over light), from the run's cached issue.json on every S6 entry, so --restart
+# and the usage-limit re-run follow the labels as they stand. The RUN_PATH cache
+# and run.json are always written together: a heavy run is recorded as heavy
+# here, so a --continue in a new process still reads heavy from run.json and
+# keeps the review merge gate and the diagnosis gate (issue #435). A --continue always takes
 # the full review and keeps the recorded run_path: only the full review asks for
 # clarification, and the reply must be re-evaluated by the analysis that asked.
 run_cycle_review() {
@@ -1367,14 +1367,11 @@ run_cycle_review() {
 
   # A --continue keeps the run_path its first S6 pass recorded.
   if [ -z "$CLARIFICATION_CONTEXT" ]; then
-    if issue_json_has_label "$RUN_DIR/issue.json" "$LIGHT_RUN_LABEL"; then
-      log "S6_CycleReview: issue carries $LIGHT_RUN_LABEL — running the light review"
-      state_set "$RUN_DIR" "run_path" "light"
+    RUN_PATH=$(issue_run_path "$RUN_DIR/issue.json")
+    state_set "$RUN_DIR" "run_path" "$RUN_PATH"   # heavy | light | standard
+    if [ "$RUN_PATH" = "light" ]; then
+      log "S6_CycleReview: issue carries $RUN_PATH_LIGHT_LABEL — running the light review"
       run_light_review && return 0
-    elif [ "$(current_run_path)" != "heavy" ]; then
-      # heavy stays recorded: current_run_path reads run.json first, so a
-      # restarted run would otherwise lose the path its S1 recorded.
-      state_set "$RUN_DIR" "run_path" "default"
     fi
   fi
 
