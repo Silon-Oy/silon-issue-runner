@@ -62,6 +62,22 @@ testauskäytäntöjä.
 
 Jos voit tarkistaa virhelokit itse, tee se itse äläkä pyydä ihmistä tarkistamaan puolestasi.
 
+## Lokitus
+
+Sovelluksen omat lokit kirjoitetaan **JSON-riveinä**: yksi olio per rivi, ja jokaisella rivillä
+on aikaleima (ISO 8601 tai epoch-millisekunnit), vakavuus ja viesti omissa kentissään. Muu
+konteksti kirjoitetaan omiksi kentikseen eikä viestitekstiin. Vapaamuotoista tekstilokia ei voi
+kysellä eikä yhdistää muiden ohjelmien lokeihin, ja juuri yhdistäminen ratkaisee, kun
+selvitetään, miksi jokin jäi tapahtumatta. Lokikirjaston oma JSON-muoto kelpaa sellaisenaan.
+
+- **Ketjutunniste:** kun tapahtuma kulkee useamman vaiheen, prosessin tai jonon läpi, sama
+  tunniste kirjoitetaan jokaisen vaiheen lokiriviin.
+- **Ei henkilötietoja selväkielisenä:** sähköpostiosoitteet, puhelinnumerot, osoitteet,
+  istuntotunnisteet ja avaimet jätetään pois tai korvataan tiivisteellä.
+- **Ajastettu tai taustalla ajettava työ** kirjaa lopputuloksensa (onnistui, epäonnistui ja
+  miksi) ja päättyy virheessä nollasta poikkeavaan paluuarvoon. Muuten epäonnistuminen näyttää
+  ulospäin onnistumiselta.
+
 ## JavaScript
 
 Älä käytä jQueryä, ellei sitä eksplisiittisesti pyydetä. Suosi vanilla-JavaScriptiä tai
