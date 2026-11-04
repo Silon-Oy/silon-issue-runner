@@ -556,6 +556,7 @@ a:hover{text-decoration:underline}
     REBASE:       "vahti rebasettaa",
     FIX_CI:       "vahti korjaa CI:n",
     SKIP_NO_LABEL:"ei auto-merge-labelia",
+    SKIP_DRAFT:   "luonnos — mergetään, kun PR merkitään valmiiksi",
     SKIP_CLOSED:  "PR suljettu",
     SKIP_BLOCKED: "estetty riippuvuudesta"
   };

@@ -119,7 +119,7 @@ esac
 case "\$1 \$2" in
   "pr view")
     if printf '%s' "\$*" | grep -q mergeable; then
-      jq -n --argjson l "\$(cat "$WORK/pr_labels")" '{state:"OPEN",mergeable:"MERGEABLE",mergeStateStatus:"CLEAN",labels:\$l,
+      jq -n --argjson l "\$(cat "$WORK/pr_labels")" '{state:"OPEN",isDraft:false,mergeable:"MERGEABLE",mergeStateStatus:"CLEAN",labels:\$l,
         statusCheckRollup:[{__typename:"CheckRun",name:"ci",status:"COMPLETED",conclusion:"SUCCESS"}],
         headRefName:"auto-run/x-5",baseRefName:"main"}'
     else

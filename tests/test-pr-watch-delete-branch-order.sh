@@ -115,7 +115,7 @@ printf '%s\n' "\$*" >> "$CALLS_A"
 case "\$1 \$2" in
   "pr view")
     cat <<'JSON'
-{"state":"OPEN","mergeable":"MERGEABLE","mergeStateStatus":"CLEAN",
+{"state":"OPEN","isDraft":false,"mergeable":"MERGEABLE","mergeStateStatus":"CLEAN",
  "labels":[{"name":"auto-merge"}],"statusCheckRollup":[],
  "headRefName":"feature/x","baseRefName":"main"}
 JSON
@@ -190,7 +190,7 @@ case "\$1 \$2" in
       if [ "\$a" = "--jq" ] && [ -f "$FLAG_B" ]; then echo "MERGED"; exit 0; fi
     done
     cat <<'JSON'
-{"state":"OPEN","mergeable":"MERGEABLE","mergeStateStatus":"CLEAN",
+{"state":"OPEN","isDraft":false,"mergeable":"MERGEABLE","mergeStateStatus":"CLEAN",
  "labels":[{"name":"auto-merge"}],"statusCheckRollup":[],
  "headRefName":"feature/x","baseRefName":"main"}
 JSON

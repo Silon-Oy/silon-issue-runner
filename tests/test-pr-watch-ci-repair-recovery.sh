@@ -93,19 +93,19 @@ seed_run() {
 }
 
 # A red, BLOCKED, labelled PR (=> FIX_CI when repair is ON).
-PR_VIEW_RED='{"state":"OPEN","mergeable":"MERGEABLE","mergeStateStatus":"BLOCKED",
+PR_VIEW_RED='{"state":"OPEN","isDraft":false,"mergeable":"MERGEABLE","mergeStateStatus":"BLOCKED",
  "labels":[{"name":"auto-merge"}],
  "statusCheckRollup":[{"__typename":"CheckRun","name":"e2e","status":"COMPLETED","conclusion":"FAILURE"}],
  "headRefName":"feature/x","baseRefName":"main"}'
 
 # Same red PR but ALSO carrying needs-human (the CI-repair hold flag).
-PR_VIEW_RED_HELD='{"state":"OPEN","mergeable":"MERGEABLE","mergeStateStatus":"BLOCKED",
+PR_VIEW_RED_HELD='{"state":"OPEN","isDraft":false,"mergeable":"MERGEABLE","mergeStateStatus":"BLOCKED",
  "labels":[{"name":"auto-merge"},{"name":"needs-human"}],
  "statusCheckRollup":[{"__typename":"CheckRun","name":"e2e","status":"COMPLETED","conclusion":"FAILURE"}],
  "headRefName":"feature/x","baseRefName":"main"}'
 
 # A green, CLEAN, labelled PR (=> MERGE). needs-human already removed by a human.
-PR_VIEW_GREEN='{"state":"OPEN","mergeable":"MERGEABLE","mergeStateStatus":"CLEAN",
+PR_VIEW_GREEN='{"state":"OPEN","isDraft":false,"mergeable":"MERGEABLE","mergeStateStatus":"CLEAN",
  "labels":[{"name":"auto-merge"}],
  "statusCheckRollup":[{"__typename":"CheckRun","name":"e2e","status":"COMPLETED","conclusion":"SUCCESS"}],
  "headRefName":"feature/x","baseRefName":"main"}'

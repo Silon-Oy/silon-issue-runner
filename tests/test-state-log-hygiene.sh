@@ -100,7 +100,7 @@ STATE_LIB="$ROOT/lib/state.sh"
 THIS_HOST="$(runner_host)"
 
 # A closed (MERGED) PR classifies as SKIP_CLOSED regardless of labels/CI.
-PR_VIEW_CLOSED='{"state":"MERGED","mergeable":"MERGEABLE","mergeStateStatus":"CLEAN",
+PR_VIEW_CLOSED='{"state":"MERGED","isDraft":false,"mergeable":"MERGEABLE","mergeStateStatus":"CLEAN",
  "labels":[{"name":"auto-merge"}],
  "statusCheckRollup":[],
  "headRefName":"feature/x","baseRefName":"main"}'

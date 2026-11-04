@@ -63,7 +63,7 @@ case "\$1 \$2" in
     # accepts checks bound to the SHA it pushed).
     if printf '%s' "\$*" | grep -q mergeable; then
       cat <<'JSON'
-{"state":"OPEN","mergeable":"MERGEABLE","mergeStateStatus":"BEHIND",
+{"state":"OPEN","isDraft":false,"mergeable":"MERGEABLE","mergeStateStatus":"BEHIND",
  "labels":[{"name":"auto-merge"}],"statusCheckRollup":[],"headRefName":"feature/x"}
 JSON
     else

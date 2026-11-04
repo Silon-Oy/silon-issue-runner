@@ -69,7 +69,7 @@ case "\$1 \$2" in
     # (statusCheckRollup only) => RED, so the merge is refused after the rebase.
     if printf '%s' "\$*" | grep -q mergeable; then
       cat <<'JSON'
-{"state":"OPEN","mergeable":"MERGEABLE","mergeStateStatus":"BEHIND",
+{"state":"OPEN","isDraft":false,"mergeable":"MERGEABLE","mergeStateStatus":"BEHIND",
  "labels":[{"name":"auto-merge"}],"statusCheckRollup":[],"headRefName":"feature/x","baseRefName":"main"}
 JSON
     else

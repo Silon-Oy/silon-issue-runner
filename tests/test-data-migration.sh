@@ -183,7 +183,7 @@ case "\$1" in
 esac
 case "\$1 \$2" in
   "pr view")
-    jq -n --argjson l "\$(cat "$WORK/pr_labels")" '{state:"OPEN",mergeable:"MERGEABLE",mergeStateStatus:"CLEAN",labels:\$l,
+    jq -n --argjson l "\$(cat "$WORK/pr_labels")" '{state:"OPEN",isDraft:false,mergeable:"MERGEABLE",mergeStateStatus:"CLEAN",labels:\$l,
       statusCheckRollup:[{__typename:"CheckRun",name:"ci",status:"COMPLETED",conclusion:"SUCCESS"}],
       headRefName:"auto-run/x-5",baseRefName:"main"}' ;;
   "pr merge")   printf '%s\n' "\$*" >> "$WORK/merge.log"; echo "merged (mock)" ;;

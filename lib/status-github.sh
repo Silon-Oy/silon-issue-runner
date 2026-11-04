@@ -13,10 +13,10 @@
 # Design invariants (issue #60):
 #   - `ci` is pr_ci_state(), `pr_decide_verdict` is pr_decide() — this module owns
 #     NO CI-rollup or merge-decision logic of its own, so status.sh and the
-#     watcher never disagree on whether a PR is green. We ask `gh pr list` for the
-#     SAME --json field set the watcher's `gh pr view` uses (plus number/isDraft/
-#     reviewDecision, which the schema needs and pr_decide/pr_ci_state ignore), so
-#     the payloads are interchangeable for those two functions.
+#     watcher never disagree on whether a PR is green. We ask `gh pr list` for
+#     every field pr_decide and pr_ci_state read (isDraft included — pr_decide
+#     returns SKIP_UNKNOWN without it), plus number/reviewDecision for the
+#     schema, so the payloads are interchangeable for those two functions.
 #   - Auth flows through gha_with_token (lib/github-app-auth.sh), exactly as the
 #     watcher — the App identity is honoured when configured.
 #   - Enrichment NEVER crashes the output and NEVER changes the local
@@ -28,11 +28,12 @@
 # github-app-auth.sh (for pr_decide / pr_ci_state / gha_with_token) and issue.sh
 # (for the shared epic resolver list_epic_children, issue #91) before this.
 
-# _STATUS_GH_PR_FIELDS — the --json field set for `gh pr list`. The first seven
-# are byte-identical to pr-watch.sh's `gh pr view --json` call, so a PR object
-# from this list is a valid input to pr_decide() and pr_ci_state() with no
-# reshaping. `number` keys the object back to a run's pr_url; `isDraft` and
-# `reviewDecision` fill schema fields the watcher does not read.
+# _STATUS_GH_PR_FIELDS — the --json field set for `gh pr list`. It holds every
+# field of pr-watch.sh's `gh pr view --json` call that pr_decide() and
+# pr_ci_state() read (state … baseRefName and isDraft; the watcher's headRefOid
+# only keys its own records), so a PR object from this list is a valid input to
+# both with no reshaping. `number` keys the object back to a run's pr_url;
+# `reviewDecision` fills a schema field the watcher does not read.
 _STATUS_GH_PR_FIELDS='number,state,mergeable,mergeStateStatus,labels,statusCheckRollup,headRefName,baseRefName,isDraft,reviewDecision'
 
 # _STATUS_GH_ISSUE_FIELDS — the --json field set for `gh issue list` (issue #78,

@@ -413,6 +413,9 @@ check "#6 reason pr_changes_requested"       "$(gi 6 | jq -r '.class_reason')" "
 
 # #7 draft PR whose run is older than 7d => attention/pr_draft_stale.
 check "#7 github.is_draft true"      "$(gi 7 | jq -r '.github.is_draft')" "true"
+# The same field set feeds pr_decide: a draft is SKIP_DRAFT here exactly as the
+# watcher decides it, never MERGE (its merge state is CLEAN like a ready PR).
+check "#7 verdict SKIP_DRAFT"        "$(gi 7 | jq -r '.github.pr_decide_verdict')" "SKIP_DRAFT"
 check "#7 class attention"           "$(gi 7 | jq -r '.class')" "attention"
 check "#7 reason pr_draft_stale"     "$(gi 7 | jq -r '.class_reason')" "pr_draft_stale"
 

@@ -2312,9 +2312,10 @@ enforce_diagnosis_gate() {
 #
 # The propagate-list is configurable via RUN_ISSUES_PR_LABELS_CSV (default
 # "auto-merge"); only labels actually present on the source issue are added.
-# Labels are added even on draft PRs: a draft is never CLEAN/mergeable, so
-# pr-watch will not merge it before it is marked ready anyway, and the label is
-# then already in place. Reads labels from the cached issue.json (populated in
+# Labels are added even on draft PRs: pr-watch skips a draft on its isDraft flag
+# (SKIP_DRAFT — GitHub reports a draft as CLEAN and MERGEABLE, so the merge state
+# alone would not hold it), and once it is marked ready the label is already in
+# place. Reads labels from the cached issue.json (populated in
 # both normal and --restart paths). All failures are non-fatal — the PR already
 # exists, so a label error must not flip a completed run to blocked.
 propagate_pr_labels() {
