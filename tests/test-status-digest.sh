@@ -389,6 +389,51 @@ run "$FXHQ"
 check "hq: the queue does not change the fingerprint (no send)" "$OUT" ""
 rm -f "$STATE"
 
+# ---- the send command may carry fixed leading arguments ----
+# A wrapper that takes the Google account as its first argument is the shape an
+# operator with several Workspace accounts needs; plain `gws` would send from
+# whichever single login it holds. The stub records its argv one word per line.
+SENDBIN="$FX/sendbin"; mkdir -p "$SENDBIN"
+ARGV_LOG="$FX/send-argv.log"
+cat > "$SENDBIN/acct-wrapper" <<SH
+#!/usr/bin/env bash
+: > "$ARGV_LOG"
+for a in "\$@"; do printf '%s\n' "\$a" >> "$ARGV_LOG"; done
+[ -f "$FX/send-fails" ] && exit 7
+exit 0
+SH
+chmod +x "$SENDBIN/acct-wrapper"
+# send <command-value> — a real send (recipient set, --force) through the stub.
+send() {
+  rm -f "$STATE" "$ARGV_LOG"
+  ERR="$(PATH="$SENDBIN:$PATH" RUN_ISSUES_DIGEST_GWS="$1" RUN_ISSUES_DIGEST_STATE_FILE="$STATE" \
+         RUN_ISSUES_DIGEST_ENV_FILE="/nonexistent/digest.env" \
+         bash "$DIGEST" --from-file "$FXA" --to "ops@example.invalid" --force 2>&1 >/dev/null)"
+  RC=$?
+}
+send "acct-wrapper some-account"
+check "send: wrapper + account -> exit 0" "$RC" "0"
+check "send: account is the first argument" "$(sed -n 1p "$ARGV_LOG" 2>/dev/null)" "some-account"
+check "send: gmail +send follows the fixed arguments" "$(sed -n '2,3p' "$ARGV_LOG" 2>/dev/null | tr '\n' ' ')" "gmail +send "
+check "send: recipient passed as one argument" "$(grep -A1 -x -- '--to' "$ARGV_LOG" 2>/dev/null | sed -n 2p)" "ops@example.invalid"
+if [ -s "$STATE" ]; then ok "send: success writes the fingerprint"; else bad "send: success wrote no fingerprint"; fi
+send "  acct-wrapper   spaced-account  "
+check "send: surrounding and repeated blanks are separators" "$(sed -n 1p "$ARGV_LOG" 2>/dev/null)" "spaced-account"
+# A word is never globbed into file names (the value is not eval'd either).
+( cd "$FX" && touch glob-bait-1 glob-bait-2 )
+rm -f "$STATE" "$ARGV_LOG"
+( cd "$FX" && PATH="$SENDBIN:$PATH" RUN_ISSUES_DIGEST_GWS="acct-wrapper glob-bait-*" RUN_ISSUES_DIGEST_STATE_FILE="$STATE" \
+    RUN_ISSUES_DIGEST_ENV_FILE="/nonexistent/digest.env" \
+    bash "$DIGEST" --from-file "$FXA" --to "ops@example.invalid" --force >/dev/null 2>&1 )
+check "send: a glob character stays literal" "$(sed -n 1p "$ARGV_LOG" 2>/dev/null)" "glob-bait-*"
+touch "$FX/send-fails"
+send "acct-wrapper some-account"
+check "send: failing command -> exit 3" "$RC" "3"
+case "$ERR" in *"acct-wrapper exited 7"*) ok "send: failure names the command and its exit code" ;;
+  *) bad "send: failure line lacks command/exit code: $ERR" ;; esac
+if [ -s "$STATE" ]; then bad "send: failure wrote the fingerprint"; else ok "send: failure writes no fingerprint"; fi
+rm -f "$FX/send-fails"
+
 # ---- usage errors -> exit 1 ----
 RUN_ISSUES_DIGEST_ENV_FILE="/nonexistent/digest.env" bash "$DIGEST" --min-class bogus < "$FXA" >/dev/null 2>&1; rc=$?
 check "bad --min-class -> exit 1" "$rc" "1"
