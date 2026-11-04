@@ -129,6 +129,17 @@ RUN_ISSUES_CLAUDE_MODEL="${RUN_ISSUES_CLAUDE_MODEL:-}"
 # vocabulary is not assumed. Empty = no flag.
 RUN_ISSUES_CLAUDE_FALLBACK_MODEL="${RUN_ISSUES_CLAUDE_FALLBACK_MODEL:-}"
 
+# Optional settings file, passed to every call as --settings <path> — typically
+# permission deny rules (secret files the agent must not read). An orchestrated
+# call loads only the target repo's own settings (--setting-sources
+# project,local, see the plugin context below), so the machine's user-level
+# rules never reach it; this is the operator's channel for them. Deny rules hold
+# under --dangerously-skip-permissions. Empty = no flag. FAIL CLOSED: set but
+# unusable (unreadable, not JSON, or an overridden driver whose flag vocabulary
+# is not assumed) stops the call, because a security rule that silently does not
+# apply looks exactly like one that does.
+RUN_ISSUES_CLAUDE_SETTINGS="${RUN_ISSUES_CLAUDE_SETTINGS:-}"
+
 # ---------- per-phase model and effort (issue #306) ----------
 # RUN_ISSUES_CLAUDE_MODEL_<PHASE> and RUN_ISSUES_CLAUDE_EFFORT_<PHASE> override
 # the general RUN_ISSUES_CLAUDE_MODEL / RUN_ISSUES_CLAUDE_EFFORT for one phase;
@@ -762,6 +773,27 @@ call_claude() {
     fallback_args=(--fallback-model "$RUN_ISSUES_CLAUDE_FALLBACK_MODEL")
   fi
 
+  # Operator settings file: fail closed, see RUN_ISSUES_CLAUDE_SETTINGS.
+  local -a settings_args=()
+  if [ -n "$RUN_ISSUES_CLAUDE_SETTINGS" ]; then
+    local settings_problem=""
+    if ! claude_cmd_is_native; then
+      settings_problem="RUN_ISSUES_CLAUDE_CMD is an overridden driver ($RUN_ISSUES_CLAUDE_CMD)"
+    elif [ ! -r "$RUN_ISSUES_CLAUDE_SETTINGS" ]; then
+      settings_problem="file not readable"
+    elif ! jq -e . "$RUN_ISSUES_CLAUDE_SETTINGS" >/dev/null 2>&1; then
+      settings_problem="file is not valid JSON"
+    fi
+    if [ -n "$settings_problem" ]; then
+      _claude_call_log "ERROR: RUN_ISSUES_CLAUDE_SETTINGS=$RUN_ISSUES_CLAUDE_SETTINGS cannot be applied ($settings_problem) — step $step_id not run"
+      printf 'claude-call: RUN_ISSUES_CLAUDE_SETTINGS cannot be applied: %s\n' "$settings_problem" > "$out_file"
+      printf '1\n' > "$exit_file"
+      return 1
+    fi
+    settings_args=(--settings "$RUN_ISSUES_CLAUDE_SETTINGS")
+    _claude_call_log "settings declared: --settings $RUN_ISSUES_CLAUDE_SETTINGS"
+  fi
+
   local -a cmd=()
   if [ -z "$timeout_prefix" ]; then
     printf '[claude-call %s] WARNING: no timeout binary available (timeout/gtimeout), claude calls may hang indefinitely — install coreutils (brew install coreutils)\n' \
@@ -835,7 +867,7 @@ call_claude() {
       # stdin from /dev/null: the prompt travels in -p, so the agent needs no
       # input, and an inherited open pipe (a caller run from a tool whose stdin
       # never reaches EOF) would hang any agent that reads it (issue #358).
-      exec "${cmd[@]}" ${principles_args[@]+"${principles_args[@]}"} ${plugin_context_args[@]+"${plugin_context_args[@]}"} ${session_args[@]+"${session_args[@]}"} --dangerously-skip-permissions -p "$(cat "$prompt_file")" < /dev/null
+      exec "${cmd[@]}" ${principles_args[@]+"${principles_args[@]}"} ${plugin_context_args[@]+"${plugin_context_args[@]}"} ${settings_args[@]+"${settings_args[@]}"} ${session_args[@]+"${session_args[@]}"} --dangerously-skip-permissions -p "$(cat "$prompt_file")" < /dev/null
     ) > "$out_file" 2>&1 || rc=$?
 
     printf '%s\n' "$rc" > "$exit_file"
