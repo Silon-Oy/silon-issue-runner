@@ -21,6 +21,8 @@
 set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=pr-held-assert.sh
+. "$HERE/pr-held-assert.sh"
 # Hermetic: never source this machine's real env file (CLAUDE.md §5.5, #358).
 export RUN_ISSUES_ENV_FILE="$HERE/.no-such-machine-env"
 # Hermetic: the watcher's tick log never reaches this machine's real log (#444).
@@ -183,7 +185,7 @@ case "\$1 \$2" in
 $PR_VIEW_RED
 JSON
     ;;
-  "pr comment") cat > /dev/null; touch "$COMMENT_FLAG" ;;
+  "pr comment") cat > "$WORK_B/comment.md"; touch "$COMMENT_FLAG" ;;
   *) exit 0 ;;
 esac
 SH
@@ -218,6 +220,9 @@ echo "B| (rc=$RC)"
 grep -q 'labels\[\]=needs-human' "$LABELS_LOG" || { echo "FAIL B: needs-human label not attempted"; FAIL_B=1; }
 [ -f "$COMMENT_FLAG" ] || { echo "FAIL B: PR not commented"; FAIL_B=1; }
 grep -q '"event":"pr_ci_repair_handover"' "$RD/state.jsonl" || { echo "FAIL B: no handover event"; FAIL_B=1; }
+# Issue #445: the hold marker and pr_held event, on the worktree's unchanged head.
+PROBLEMS=$(pr_held_problems "$WORK_B/comment.md" "$RD/state.jsonl" 888 ci_repair_failed "$HEAD_BEFORE")
+[ -z "$PROBLEMS" ] || { echo "FAIL B: hold: $PROBLEMS"; FAIL_B=1; }
 [ "$(jq -r '.status' "$RD/run.json")" = "blocked" ] || { echo "FAIL B: status not blocked"; FAIL_B=1; }
 # Exactly one attempt event (the pre-seeded one) — the capped call must not add another.
 [ "$(grep -c '"event":"pr_ci_repair_attempted"' "$RD/state.jsonl")" = "1" ] || { echo "FAIL B: attempt count changed under cap"; FAIL_B=1; }

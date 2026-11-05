@@ -17,6 +17,8 @@
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=pr-held-assert.sh
+. "$HERE/pr-held-assert.sh"
 # Hermetic: never source this machine's real env file (CLAUDE.md §5.5, #358).
 export RUN_ISSUES_ENV_FILE="$HERE/.no-such-machine-env"
 # Hermetic: the watcher's tick log never reaches this machine's real log (#444).
@@ -78,7 +80,7 @@ JSON
       echo '{"headRefOid":"'"\$(git -C "$WT" rev-parse HEAD)"'","statusCheckRollup":[{"__typename":"CheckRun","name":"e2e","status":"COMPLETED","conclusion":"FAILURE"}]}'
     fi
     ;;
-  "pr comment") cat > /dev/null; touch "$COMMENT_FLAG" ;;
+  "pr comment") cat > "$WORK/comment.md"; touch "$COMMENT_FLAG" ;;
   "pr merge")   touch "$MERGE_FLAG" ;;
   *) exit 0 ;;
 esac
@@ -115,6 +117,9 @@ FAIL=0
 grep -q 'labels\[\]=needs-human' "$LABELS_LOG" || { echo "FAIL needs-human label not attached on ci-red handover"; FAIL=1; }
 [ "$(jq -r '.status' "$RD/run.json")" = "pr_conflicted" ] || { echo "FAIL status not pr_conflicted"; FAIL=1; }
 [ "$(jq -r '.blocked_reason' "$RD/run.json")" = "ci_red_after_resolution_pr_777" ] || { echo "FAIL blocked_reason not ci_red_after_resolution_pr_777"; FAIL=1; }
+# Issue #445: the hold marker and pr_held event, on the pushed (rebased) head.
+PROBLEMS=$(pr_held_problems "$WORK/comment.md" "$RD/state.jsonl" 777 ci_red_after_resolution "$( cd "$WT" && git rev-parse HEAD )")
+[ -z "$PROBLEMS" ] || { echo "FAIL hold: $PROBLEMS"; FAIL=1; }
 
 echo "----------------------------------------"
 [ "$FAIL" -eq 0 ] && echo "pr-watch-conflict-ci-red: all passed" || echo "pr-watch-conflict-ci-red: FAILURES"

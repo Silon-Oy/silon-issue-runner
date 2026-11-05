@@ -25,6 +25,8 @@
 set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=pr-held-assert.sh
+. "$HERE/pr-held-assert.sh"
 # Hermetic: never source this machine's real env file (CLAUDE.md §5.5, #358).
 export RUN_ISSUES_ENV_FILE="$HERE/.no-such-machine-env"
 # Hermetic: the watcher's tick log never reaches this machine's real log (#444).
@@ -262,6 +264,8 @@ grep -q 'labels\[\]=needs-human' "$CALLS" && pass "M3 needs-human added" || fail
 check "M3 run blocked for the hold" "$(jq -r '.blocked_reason' "$RD/run.json")" "merge_failed_pr_933"
 grep -q '"event":"pr_merge_held"' "$RD/state.jsonl" && pass "M3 hold recorded" || fail "M3 no pr_merge_held event"
 grep -q "Repository rule violations" "$WORK/comment.md" 2>/dev/null && pass "M3 comment quotes GitHub's reason" || fail "M3 comment missing GitHub's reason"
+PROBLEMS=$(pr_held_problems "$WORK/comment.md" "$RD/state.jsonl" 933 merge_failed dddd444)
+[ -z "$PROBLEMS" ] && pass "M3 hold marker and pr_held event" || fail "M3 hold: $PROBLEMS"
 CALLS_HELD=$(merge_calls)
 
 # The label is now on the PR: the run is held, the merge is not attempted again.

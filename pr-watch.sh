@@ -279,8 +279,9 @@ machine_env_capture
 . "$SCRIPT_DIR/lib/preflight.sh"
 # shellcheck source=lib/labels.sh
 # Label writes go through the REST helpers (no read:project scope needed). Every
-# human-handover path — CI repair AND both conflict paths — attaches the
-# needs-human label through these, via the shared _pr_mark_needs_human helper.
+# human-handover path — CI repair, both conflict paths, the merge-refusal hold
+# and the merge gates — attaches the needs-human label through these, via the
+# shared _pr_hold helper (which calls _pr_mark_needs_human).
 . "$SCRIPT_DIR/lib/labels.sh"
 # shellcheck source=lib/github-app-auth.sh
 # Opt-in GitHub App identity (same env vars as the orchestrator). gha_with_token
@@ -1257,10 +1258,11 @@ _conflict_resolution_clean() {
 # route to PR_OWNER_REPO when known (issue #33) and fall back to {owner}/{repo}
 # cwd inference when empty, so we keep the REPO_ROOT cwd.
 #
-# Shared by EVERY handover path — CI repair (_pr_ci_handover_to_human) AND both
-# conflict-path handovers (_pr_publish_and_revalidate, _pr_abort_to_human, issue
-# #276 symptom D) — so the hold flag is written ONE way, never copied (CLAUDE.md
-# §7). The label is what makes a handover FILTERABLE (CLAUDE.md §4: "pelkkä
+# Called only from _pr_hold, which EVERY handover path goes through — CI repair
+# (_pr_ci_handover_to_human), both conflict-path handovers
+# (_pr_publish_and_revalidate, _pr_abort_to_human, issue #276 symptom D), the
+# merge-refusal hold and the merge gates — so the hold flag is written ONE way,
+# never copied (CLAUDE.md §7). The label is what makes a handover FILTERABLE (CLAUDE.md §4: "pelkkä
 # kommentti ei riitä: se ei ole suodatettava") and, together with the run's
 # re-emission into scan_candidates, what lets watch_one's hold gate re-arm the
 # run once a human removes it.
@@ -1271,6 +1273,35 @@ _pr_mark_needs_human() {
     || log "could not ensure needs-human label for PR #$pr_num"
   ( cd "$REPO_ROOT" && labels_add "$PR_OWNER_REPO" "$pr_num" needs-human ) \
     || log "could not add needs-human label to PR #$pr_num"
+}
+
+# _pr_hold <pr-number> <reason> <head-sha> <comment-body> [<run-dir>]
+# The ONE way a PR is held for a human (issue #445, single-rule): the
+# needs-human label (_pr_mark_needs_human), a `pr_held` state.jsonl event
+# {pr, reason, head} when the run-dir exists, and the comment, whose FIRST line
+# is the machine-readable hold marker
+#   <!-- run-issues:pr-held reason=<reason> head=<sha> -->
+# followed by a blank line and <comment-body>. The marker is an interface:
+# status.sh --github reads it into human_queue.prs[].held (docs/troubleshooting.md).
+# The closed set of reasons:
+#   merge_failed             — GitHub refused the merge PR_WATCH_MERGE_FAIL_MAX times
+#   ci_red_after_resolution  — CI stayed red after the rebase was pushed
+#   rebase_conflict          — the AI could not resolve the rebase conflict
+#   ci_repair_failed         — the CI-repair agent could not turn CI green
+#   <gate>_gate_failed       — a merge gate held the PR (e.g. security_gate_failed)
+# An empty head becomes `unknown`. The caller keeps its own state_finalize and
+# path-specific event (their states and reasons differ, and scan_candidates
+# re-emits on them); pr_held comes in addition. All steps are best-effort.
+_pr_hold() {
+  local pr_num="$1" reason="$2" head="${3:-unknown}" body="$4" run_dir="${5:-}"
+  [ -n "$head" ] || head="unknown"
+  _pr_mark_needs_human "$pr_num"
+  if [ -n "$run_dir" ] && [ -d "$run_dir" ]; then
+    state_event "$run_dir" "pr_held" "pr=$pr_num" "reason=$reason" "head=$head"
+  fi
+  printf '%s\n\n%s' "<!-- run-issues:pr-held reason=$reason head=$head -->" "$body" \
+    | gh_route pr comment "$pr_num" --body-file - || \
+    log "failed to post $reason hold comment on PR #$pr_num"
 }
 
 # _pr_merge_failed <pr-number> <run-dir> <head-sha> <gh-output> — record one
@@ -1300,7 +1331,6 @@ _pr_merge_failed() {
     return 0
   fi
   log "PR #$pr_num: merge refused $fails times on head $head — holding for a human instead of retrying every poll"
-  _pr_mark_needs_human "$pr_num"
   state_finalize "$run_dir" "blocked" "merge_failed_pr_$pr_num"
   _pw_state_event "$run_dir" "pr_merge_held" "pr=$pr_num" "head=$head" "attempts=$fails" "why=$why"
   # The backticks are a literal Markdown code fence, not a command substitution.
@@ -1310,8 +1340,7 @@ _pr_merge_failed() {
     "$why" \
     "PR:ää **ei mergetty**, eikä samaa yritystä enää toisteta joka kierroksella. Korjaa syy (esimerkiksi haarasääntö, oikeudet tai PR:n tila) tai pushaa uusi commit, ja poista sitten \`needs-human\`-label: valvoja yrittää mergeä uudelleen." \
     "(Raja: \`PR_WATCH_MERGE_FAIL_MAX\` = $PR_WATCH_MERGE_FAIL_MAX kieltäytymistä samalla headilla.)")
-  printf '%s' "$body" | gh_route pr comment "$pr_num" --body-file - || \
-    log "failed to post merge-hold comment on PR #$pr_num"
+  _pr_hold "$pr_num" merge_failed "$head" "$body" "$run_dir"
 }
 
 # _pr_publish_and_revalidate <pr-number> <run-id> <run-dir> <worktree> <branch> [base-ref]
@@ -1341,8 +1370,7 @@ _pr_publish_and_revalidate() {
   fi
   log "CI not green after rebase for PR #$pr_num — stopping (human needed)"
   # Filterable handover (issue #276, symptom D): the same needs-human label the
-  # CI-repair path uses, so this conflict handover is not a bare comment.
-  _pr_mark_needs_human "$pr_num"
+  # CI-repair path uses, via _pr_hold, so this conflict handover is not a bare comment.
   [ -n "$run_dir" ] && [ -d "$run_dir" ] && {
     state_finalize "$run_dir" "pr_conflicted" "ci_red_after_resolution_pr_$pr_num"
     _pw_state_event "$run_dir" "pr_watch_skipped" "pr=$pr_num" "reason=ci_not_green_after_rebase"
@@ -1352,8 +1380,7 @@ _pr_publish_and_revalidate() {
     "PR-valvoja rebasesi haaran \`$branch\` \`$PR_ROUTE_REMOTE/$base_ref\`:n päälle (konfliktit ratkaistiin AI:lla, jos niitä oli), mutta **CI ei vihreytynyt** uudelleenajossa." \
     "Haara on pushattu rebasetussa tilassa — tarkista CI-lokit ja ratkaisun oikeellisuus worktreessä \`$worktree\`." \
     "PR:ää **ei mergetty**. Korjaa ja merkkaa PR uudelleen, tai aja valvoja uudelleen.")
-  printf '%s' "$body" | gh_route pr comment "$pr_num" --body-file - || \
-    log "failed to post ci-red comment on PR #$pr_num"
+  _pr_hold "$pr_num" ci_red_after_resolution "$pushed_sha" "$body" "$run_dir"
   return 6
 }
 
@@ -1370,8 +1397,7 @@ _pr_abort_to_human() {
 
   log "AI could not resolve conflict on PR #$pr_num — rebase aborted; asking for human resolution"
   # Filterable handover (issue #276, symptom D): the same needs-human label the
-  # CI-repair path uses, so this conflict handover is not a bare comment.
-  _pr_mark_needs_human "$pr_num"
+  # CI-repair path uses, via _pr_hold, so this conflict handover is not a bare comment.
   [ -n "$run_dir" ] && [ -d "$run_dir" ] && {
     state_finalize "$run_dir" "pr_conflicted" "rebase_conflict_pr_$pr_num"
     _pw_state_event "$run_dir" "pr_conflicted" "pr=$pr_num" "base_sha=$base_sha"
@@ -1382,8 +1408,10 @@ _pr_abort_to_human() {
     "Rebase peruttiin (\`git rebase --abort\`), joten haara \`$branch\` on ennallaan." \
     "Ratkaise konflikti manuaalisesti worktreessä \`$worktree\`, pushaa, ja merkkaa PR uudelleen." \
     "(AI-konfliktinratkaisu on päällä \`PR_WATCH_ENABLE_CONFLICT_RESOLUTION=1\` — tämä konflikti vaati ihmisen.)")
-  printf '%s' "$body" | gh_route pr comment "$pr_num" --body-file - || \
-    log "failed to post conflict comment on PR #$pr_num"
+  # The abort above left the branch unchanged, so its HEAD is the held head.
+  local head
+  head=$( cd "$worktree" && git rev-parse HEAD 2>/dev/null || true )
+  _pr_hold "$pr_num" rebase_conflict "$head" "$body" "$run_dir"
 }
 
 # pr_wait_ci_green <pr-number> <expected-sha> — poll the PR's statusCheckRollup
@@ -1762,8 +1790,6 @@ _pr_collect_ci_log() {
 _pr_ci_handover_to_human() {
   local pr_num="$1" run_dir="$2" worktree="$3" failed="$4" why="$5" kind="${6:-agent_ran}"
 
-  _pr_mark_needs_human "$pr_num"
-
   [ -n "$run_dir" ] && [ -d "$run_dir" ] && {
     state_finalize "$run_dir" "blocked" "ci_repair_failed_pr_$pr_num"
     _pw_state_event "$run_dir" "pr_ci_repair_handover" "pr=$pr_num" "reason=$why"
@@ -1786,8 +1812,9 @@ _pr_ci_handover_to_human() {
     "Punaiseksi jääneet checkit:"$'\n'"\`\`\`"$'\n'"${failed:-（ei listattavissa — tarkista PR:n checkit）}"$'\n'"\`\`\`" \
     "PR:ää **ei mergetty**. Tarkista CI-lokit ja korjauksen oikeellisuus, tai korjaa käsin ja aja valvoja uudelleen." \
     "(AI-CI-korjaus on päällä \`PR_WATCH_ENABLE_CI_REPAIR=1\`. Poista \`needs-human\`-label kun asia on hoidettu — valvoja käsittelee PR:n uudelleen ja mergaa sen kun CI on vihreä.)")
-  printf '%s' "$body" | gh_route pr comment "$pr_num" --body-file - || \
-    log "failed to post ci-repair comment on PR #$pr_num"
+  local head=""
+  [ -n "$worktree" ] && [ -d "$worktree" ] && head=$( cd "$worktree" && git rev-parse HEAD 2>/dev/null || true )
+  _pr_hold "$pr_num" ci_repair_failed "$head" "$body" "$run_dir"
 }
 
 # ===== P5c: Merge gates (issue #334) ======================================
@@ -2399,7 +2426,6 @@ _pr_gate_hold_to_human() {
   local gate="$1" pr_num="$2" run_dir="$3" worktree="$4" sha="$5" why="$6" findings="$7" kind="${8:-agent_ran}"
 
   log "merge gate '$gate': holding PR #$pr_num for a human — $why"
-  _pr_mark_needs_human "$pr_num"
   state_finalize "$run_dir" "blocked" "${gate}_gate_failed_pr_$pr_num"
   _pw_state_event "$run_dir" "merge_gate_held" "gate=$gate" "pr=$pr_num" "sha=$sha" "reason=$why"
 
@@ -2422,8 +2448,7 @@ _pr_gate_hold_to_human() {
     "$list" \
     "PR:ää **ei mergetty**. Haara on ennallaan worktreessä \`$worktree\`." \
     "(Merge-portti \`$gate\` $GATE_ON_BECAUSE. Korjaa ja pushaa, ja poista sitten \`needs-human\`-label: valvoja katselmoi uuden headin. Samaa headia ei katselmoida uudelleen, joten ilman uutta committia PR pidätetään taas. Hyväksytyt löydökset mergetään käsin.)")
-  printf '%s' "$body" | gh_route pr comment "$pr_num" --body-file - || \
-    log "failed to post $gate gate hold comment on PR #$pr_num"
+  _pr_hold "$pr_num" "${gate}_gate_failed" "$sha" "$body" "$run_dir"
 }
 
 # ----- The code review gate's trigger --------------------------------------

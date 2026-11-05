@@ -53,6 +53,8 @@
 set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=pr-held-assert.sh
+. "$HERE/pr-held-assert.sh"
 # Hermetic: never source this machine's real env file (CLAUDE.md §5.5, #358).
 export RUN_ISSUES_ENV_FILE="$HERE/.no-such-machine-env"
 # Hermetic: the watcher's tick log never reaches this machine's real log (#444).
@@ -123,7 +125,7 @@ case "\$1 \$2" in
     fi
     ;;
   "pr merge")   printf '%s\n' "\$*" >> "$WORK/merge.log"; echo "merged (mock)" ;;
-  "pr comment") { cat; echo; echo "-----"; } >> "$WORK/comments.log" ;;
+  "pr comment") cat > "$WORK/comment.md"; { cat "$WORK/comment.md"; echo; echo "-----"; } >> "$WORK/comments.log" ;;
   "issue view") echo '{"state":"CLOSED"}' ;;
   *) exit 0 ;;
 esac
@@ -248,6 +250,9 @@ grep -q 'f.txt:1' "$WORK/comments.log" || bad C "comment does not list the findi
 grep -q 'ei tuottanut korjaavaa committia' "$WORK/comments.log" || bad C "comment does not say why"
 [ "$(jq -r .status "$RD/run.json")" = blocked ] || bad C "status not blocked"
 [ "$(jq -r .blocked_reason "$RD/run.json")" = security_gate_failed_pr_55 ] || bad C "blocked_reason '$(jq -r .blocked_reason "$RD/run.json")'"
+# Issue #445: the hold marker and pr_held event, on the unchanged reviewed head.
+PROBLEMS=$(pr_held_problems "$WORK/comment.md" "$RD/state.jsonl" 55 security_gate_failed "$(git -C "$WT" rev-parse HEAD)")
+[ -z "$PROBLEMS" ] || bad C "hold: $PROBLEMS"
 [ "$(tr '\n' ' ' < "$WORK/calls.log")" = "REVIEW FIX " ] || bad C "calls '$(tr '\n' ' ' < "$WORK/calls.log")'"
 
 # Held: the needs-human label is on the PR -> skipped, nothing called.

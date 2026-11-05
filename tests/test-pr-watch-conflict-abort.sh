@@ -17,6 +17,8 @@
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=pr-held-assert.sh
+. "$HERE/pr-held-assert.sh"
 # Hermetic: never source this machine's real env file (CLAUDE.md §5.5, #358).
 export RUN_ISSUES_ENV_FILE="$HERE/.no-such-machine-env"
 # Hermetic: the watcher's tick log never reaches this machine's real log (#444).
@@ -75,7 +77,7 @@ case "\$1 \$2" in
 JSON
     ;;
   "pr comment")
-    cat > /dev/null   # consume --body-file - stdin
+    cat > "$WORK/comment.md"   # consume --body-file - stdin
     touch "$COMMENT_FLAG"
     ;;
   *) exit 0 ;;
@@ -111,6 +113,7 @@ export PR_WATCH_ENABLE_CONFLICT_RESOLUTION=1
 export RUN_ISSUES_CLAUDE_CMD="$CLAUDE_MOCK"
 export PR_WATCH_CONFLICT_TIMEOUT=30
 
+HEAD_BEFORE=$( cd "$WT" && git rev-parse HEAD )
 set +e
 OUT=$( "$PRWATCH" "$REPO" 888 2>&1 )
 RC=$?
@@ -143,6 +146,9 @@ grep -q '"event":"pr_conflict_resolution_started"' "$RD/state.jsonl" || { echo "
 # Issue #276 symptom D: the conflict handover must be filterable — the same
 # needs-human label the CI-repair path uses (shared _pr_mark_needs_human).
 grep -q 'labels\[\]=needs-human' "$LABELS_LOG" || { echo "FAIL needs-human label not attached on conflict abort"; FAIL=1; }
+# Issue #445: the hold marker and pr_held event, on the head the abort left as-is.
+PROBLEMS=$(pr_held_problems "$WORK/comment.md" "$RD/state.jsonl" 888 rebase_conflict "$HEAD_BEFORE")
+[ -z "$PROBLEMS" ] || { echo "FAIL hold: $PROBLEMS"; FAIL=1; }
 
 echo "----------------------------------------"
 [ "$FAIL" -eq 0 ] && echo "pr-watch-conflict-abort: all passed" || echo "pr-watch-conflict-abort: FAILURES"
