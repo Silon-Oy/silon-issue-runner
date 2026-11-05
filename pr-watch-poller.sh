@@ -56,6 +56,10 @@ RUN_ISSUES_HOME="${RUN_ISSUES_HOME:-$SCRIPT_DIR}"
 # host gate. Functions only; no top-level work.
 # shellcheck source=lib/paths.sh
 . "${RUN_ISSUES_HOME}/lib/paths.sh"
+# pr_watch_tick_log_path: the watcher writes the tick log, the poller rotates
+# it — both through the one function, so they cannot disagree about the path.
+# shellcheck source=lib/tick-log.sh
+. "${RUN_ISSUES_HOME}/lib/tick-log.sh"
 # shellcheck source=lib/git-repo.sh
 . "${RUN_ISSUES_HOME}/lib/git-repo.sh"
 
@@ -94,7 +98,8 @@ RUNS_LOG="${LOG_DIR}/pr-watch-poller.runs.log"
 
 # Size-based log rotation (issue #65). At tick start, before the first write and
 # before the exec redirect below, rotate any of the four log files past
-# RUN_ISSUES_LOG_MAX_BYTES (default 10 MB; 0 disables). One .1 generation kept.
+# RUN_ISSUES_LOG_MAX_BYTES (default 10 MB; 0 disables), plus the watchers' tick
+# log. One .1 generation kept.
 # pr-watch-poller.runs.log was the 190 MB file that motivated this. The
 # .stdout/.stderr rotation MUST precede the exec below.
 RUN_ISSUES_LOG_MAX_BYTES="${RUN_ISSUES_LOG_MAX_BYTES:-10485760}"
@@ -102,6 +107,13 @@ rotate_log_if_big "$LOG"                                   "$RUN_ISSUES_LOG_MAX_
 rotate_log_if_big "$RUNS_LOG"                              "$RUN_ISSUES_LOG_MAX_BYTES"
 rotate_log_if_big "${LOG_DIR}/pr-watch-poller.stdout.log"  "$RUN_ISSUES_LOG_MAX_BYTES"
 rotate_log_if_big "${LOG_DIR}/pr-watch-poller.stderr.log"  "$RUN_ISSUES_LOG_MAX_BYTES"
+# The watchers' tick log (issue #444). They append one line and close it, so a
+# rename here between ticks loses nothing. The resolved path is pinned into
+# PR_WATCH_TICK_LOG, which the PR_WATCH_* forwarding below hands to every
+# watcher: a tmux session does not inherit this process's RUN_ISSUES_LOG_DIR,
+# so without the pin the watcher could write a file the poller never rotates.
+PR_WATCH_TICK_LOG="$(pr_watch_tick_log_path)"
+rotate_log_if_big "$PR_WATCH_TICK_LOG"                     "$RUN_ISSUES_LOG_MAX_BYTES"
 
 # The plists carry no StandardOutPath/StandardErrorPath keys, because launchd
 # performs no variable expansion in them. The poller therefore owns all four of

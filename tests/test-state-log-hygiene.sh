@@ -25,6 +25,8 @@ set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # Hermetic: never source this machine's real env file (CLAUDE.md §5.5, #358).
 export RUN_ISSUES_ENV_FILE="$HERE/.no-such-machine-env"
+# Hermetic: the watcher's tick log never reaches this machine's real log (#444).
+export PR_WATCH_TICK_LOG=/dev/null
 ROOT="$(cd "$HERE/.." && pwd)"
 # The host name comes from the SAME primitive the code under test uses.
 # `hostname -s` is not portable — Windows' hostname has no -s — and issue #213
@@ -243,10 +245,12 @@ assert_before_exec() {
   fi
 }
 
-for P in poller.sh pr-watch-poller.sh; do
+# pr-watch-poller.sh also rotates the watchers' tick log (issue #444).
+for P in poller.sh:4 pr-watch-poller.sh:5; do
+  N="${P#*:}"; P="${P%%:*}"
   grep -q 'lib/log-rotate.sh' "$ROOT/$P" && ok "D $P sources log-rotate" || bad "D $P does not source log-rotate"
   grep -q 'RUN_ISSUES_LOG_MAX_BYTES:-10485760' "$ROOT/$P" && ok "D $P has 10 MB default" || bad "D $P missing default cap"
-  check "D $P has four rotate calls" "$(count_calls "$P")" "4"
+  check "D $P has $N rotate calls" "$(count_calls "$P")" "$N"
   assert_before_exec "$P"
 done
 

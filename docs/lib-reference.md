@@ -65,6 +65,7 @@ lukuihin.
 | `status-read.sh` | `status.sh`:n puhtaat luku- ja luokittelufunktiot. `_iso_to_epoch` asuu täällä, jotta poller ja näkymä laskevat iän identtisesti |
 | `teardown.sh` | Label-vetoisen purun turvaportit **kutsuttavana funktiona**: lukko, run-dir-inventaario, `completed`-ajon PR-portti, haaran PR-portti ja remote-haaran poisto (opt-in, `auto-reset`), `cleanup-run.sh`-delegaatti. `auto-clean.sh` ja `auto-reset.sh` ovat sen ohuita lopputuloskerroksia |
 | `test-skips.sh` | Haaran diffiin **lisätyt** testien ohitus- ja rajausmerkinnät (`.skip`, `.only`, `xit`, `markTestSkipped`, `@pytest.mark.skip`, bats-`skip` …) `tiedosto:rivi`-tarkkuudella ja perusteltu/perustelematon-luokituksella. Lukee paikallisen diffin, ei agentin raporttia. Orkestraattori tekee perustelemattomasta ohituksesta tai `.only`sta luonnos-PR:n (#410) |
+| `tick-log.sh` | PR-vahdin tikkiloki (#444): `pr_watch_tick_log_path` on tiedostopolun **ainoa** resolvointi (vahti kirjoittaa, poller rotatoi), ja `json_line_append` on geneerinen "yksi JSON-rivi lisäyksenä" -apuri: yksi `printf >>` per rivi, jotta rinnakkaiset kirjoittajat eivät lomitu, virhe stderriin ja aina rc 0. Rivin kentät kokoaa kutsuja |
 | `usage-limit.sh` | Clauden käyttörajan koneen laajuinen portti (#294): takarajan tallennus (myöhempi voittaa), voimassaolo ja `status.sh`:n kentät. Tunnistus asuu `claude-call.sh`:ssa kutsun vieressä |
 | `version.sh` | Ajossa olevan version ja submodule-pinnin näkyväksi teko. Fail-soft: puuttuva `.git` ⇒ `?` |
 | `worktree.sh` | Ajokohtaiset git-worktreet kohderepossa |

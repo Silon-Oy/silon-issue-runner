@@ -11,6 +11,11 @@
 #   pr-watch.sh <repo-root> scan          # iterate completed runs on this host
 #
 # Env:
+#   PR_WATCH_TICK_LOG                    default ${RUN_ISSUES_LOG_DIR}/pr-watch-ticks.jsonl
+#                                        (the platform log dir when unset; empty =
+#                                        default) — one JSON line per invocation
+#                                        with its counters (issue #444). A write
+#                                        failure goes to stderr, never the exit.
 #   PR_WATCH_AUTO                        default 0 — reserved for future
 #                                        non-interactive behaviour toggles.
 #   PR_WATCH_ENABLE_CONFLICT_RESOLUTION  default 0 — OFF. When 1, a BEHIND/DIRTY
@@ -257,6 +262,10 @@ machine_env_capture
 # pollers, so it must be able to trip the shared backoff. Functions only.
 # shellcheck source=lib/rate-limit.sh
 . "$SCRIPT_DIR/lib/rate-limit.sh"
+# pr_watch_tick_log_path + json_line_append (issue #444): the one-line-per-tick
+# JSON record. Needs default_log_dir, which rate-limit.sh has already sourced.
+# shellcheck source=lib/tick-log.sh
+. "$SCRIPT_DIR/lib/tick-log.sh"
 # shellcheck source=lib/claude-call.sh
 . "$SCRIPT_DIR/lib/claude-call.sh"
 # shellcheck source=lib/preflight.sh
@@ -352,6 +361,14 @@ is_git_repo_root "$REPO_ROOT" || { echo "pr-watch: not a git repo: $REPO_ROOT" >
 RUNS_DIR="$REPO_ROOT/.claude/run-issues"
 THIS_HOST="$(runner_host)"
 
+# ----- Tick record (issue #444) -------------------------------------------
+# One invocation is one tick: the poller starts one `scan` per (repo, remote).
+# The counters are bumped at the decision points below and written as ONE JSON
+# line by an EXIT trap, so every exit path — the gh gate's exit 9, an empty
+# scan's exit 2, and any exit added later — produces exactly one line.
+TICK_PRS=0 TICK_MERGE_ATTEMPTS=0 TICK_MERGED=0 TICK_STATE_CHANGES=0
+TICK_HELD=0 TICK_DRAFT_SKIPS=0 TICK_ERRORS=0
+
 # Per-PR routing (issues #33/#53), set at the top of watch_one from the run's OWN
 # remote recorded in run.json. PR_OWNER_REPO routes gh via `--repo owner/repo` so
 # a PR that lives in a non-origin org is addressed there instead of gh's cwd
@@ -363,6 +380,49 @@ PR_OWNER_REPO=""
 PR_ROUTE_REMOTE="origin"
 
 log() { printf '%s pr-watch: %s\n' "$(date -u +%FT%TZ)" "$*" >&2; }
+
+# _pw_state_event <run-dir> <event> [k=v …] — state_event plus the tick's
+# state-change count. A state change is any record OUTSIDE the observation trio
+# (pr_watch_started / pr_classified / pr_watch_skipped): those describe what the
+# watcher saw, change nothing, and are exactly what repeated while it was stuck.
+_pw_state_event() {
+  case "${2:-}" in
+    pr_watch_started|pr_classified|pr_watch_skipped) ;;
+    *) TICK_STATE_CHANGES=$((TICK_STATE_CHANGES + 1)) ;;
+  esac
+  state_event "$@"
+}
+
+# _tick_log_emit — EXIT trap: write the tick's one JSON line, keep the exit code.
+# Level: error when anything failed; warn on the stuck signature (merge attempts
+# with no merge and no state change); info otherwise. A write failure goes to
+# stderr only — the tick's own result is never changed by its log.
+_tick_log_emit() {
+  local rc=$? level=info line
+  set +e
+  if [ "$TICK_ERRORS" -gt 0 ]; then
+    level=error
+  elif [ "$TICK_MERGE_ATTEMPTS" -gt 0 ] && [ "$TICK_MERGED" -eq 0 ] && [ "$TICK_STATE_CHANGES" -eq 0 ]; then
+    level=warn
+  fi
+  if line=$(jq -cn \
+      --arg ts "$(date -u +%FT%TZ)" --arg taso "$level" --arg viesti "pr-watch tick" \
+      --arg repo "$REPO_ROOT" --arg remote "${REMOTE_FILTER:-all}" \
+      --argjson prs "$TICK_PRS" --argjson merge_yritykset "$TICK_MERGE_ATTEMPTS" \
+      --argjson mergetty "$TICK_MERGED" --argjson tilamuutokset "$TICK_STATE_CHANGES" \
+      --argjson pidatetty "$TICK_HELD" --argjson ohitettu_luonnos "$TICK_DRAFT_SKIPS" \
+      --argjson virheet "$TICK_ERRORS" --argjson exit "$rc" \
+      '{ts: $ts, taso: $taso, viesti: $viesti, repo: $repo, remote: $remote,
+        prs: $prs, merge_yritykset: $merge_yritykset, mergetty: $mergetty,
+        tilamuutokset: $tilamuutokset, pidatetty: $pidatetty,
+        ohitettu_luonnos: $ohitettu_luonnos, virheet: $virheet, exit: $exit}' 2>/dev/null); then
+    json_line_append "$(pr_watch_tick_log_path)" "$line"
+  else
+    printf 'pr-watch: could not build the tick log line\n' >&2
+  fi
+  exit "$rc"
+}
+trap _tick_log_emit EXIT
 
 # gh_route <gh-args…> — run gh in REPO_ROOT under the App token, appending
 # `--repo <owner/repo>` when the current PR's owner/repo is known (PR_OWNER_REPO)
@@ -395,6 +455,7 @@ gh_route() {
     cat "$err" >&2
     if [ "${PR_RATE_LIMITED:-0}" -eq 0 ] && rate_limit_matches "$(cat "$err" 2>/dev/null || printf '')"; then
       PR_RATE_LIMITED=1
+      TICK_ERRORS=$((TICK_ERRORS + 1))
       local info
       info="$(rate_limit_trip "$(rate_limit_state_file)")"
       log "GitHub rate limit hit — backing off ${info##* }s and stopping this scan"
@@ -559,6 +620,8 @@ watch_one() {
     run_blocked_reason=$(run_field "$rid" '.blocked_reason')
   fi
 
+  TICK_PRS=$((TICK_PRS + 1))
+
   # ----- Routing (issues #33/#53): address gh + git at the PR's OWN remote -----
   # The orchestrator records the run's remote and (for non-origin remotes) its
   # owner/repo in run.json. Route every gh call via `--repo owner/repo` and every
@@ -596,6 +659,7 @@ watch_one() {
   if ! pr_json=$(gh_route pr view "$pr_num" \
         --json state,mergeable,mergeStateStatus,labels,statusCheckRollup,isDraft,headRefName,headRefOid,baseRefName); then
     log "gh pr view failed for PR #$pr_num"
+    TICK_ERRORS=$((TICK_ERRORS + 1))
     _release
     return 4
   fi
@@ -634,13 +698,14 @@ watch_one() {
   case "$run_blocked_reason" in
     ci_repair_failed*|ci_red_after_resolution*|rebase_conflict*|*_gate_failed*|merge_failed*)
       if pr_has_label "$pr_json" needs-human; then
+        TICK_HELD=$((TICK_HELD + 1))
         if [ -n "$run_dir" ] && [ -d "$run_dir" ] \
            && pr_skip_is_repeat "$run_dir/state.jsonl" needs_human_held "$head_sha"; then
           : # already logged and recorded for this head
         else
           log "PR #$pr_num held by needs-human (automation handover) — skipping until a human removes the label"
           [ -n "$run_dir" ] && [ -d "$run_dir" ] && \
-            state_event "$run_dir" "pr_watch_skipped" "pr=$pr_num" "reason=needs_human_held" "head=$head_sha"
+            _pw_state_event "$run_dir" "pr_watch_skipped" "pr=$pr_num" "reason=needs_human_held" "head=$head_sha"
         fi
         _release
         return 4
@@ -700,8 +765,8 @@ watch_one() {
   fi
 
   if [ "$emit_events" = 1 ] && [ -n "$run_dir" ] && [ -d "$run_dir" ]; then
-    state_event "$run_dir" "pr_watch_started" "pr=$pr_num"
-    state_event "$run_dir" "pr_classified" "pr=$pr_num" "decision=$decision" "head=$head_sha"
+    _pw_state_event "$run_dir" "pr_watch_started" "pr=$pr_num"
+    _pw_state_event "$run_dir" "pr_classified" "pr=$pr_num" "decision=$decision" "head=$head_sha"
   fi
 
   # ----- P4: Decide -------------------------------------------------------
@@ -736,6 +801,7 @@ watch_one() {
       # regardless of emit_events); emit_events=0 keeps it out of state.jsonl so a
       # transient failure never becomes pr_last_decision history.
       log "PR #$pr_num: could not read PR state (empty/partial payload — fetch failed?); skipping this tick, not recording"
+      TICK_ERRORS=$((TICK_ERRORS + 1))
       _release
       return 4
       ;;
@@ -743,11 +809,13 @@ watch_one() {
       # Before every action: no rebase, CI repair, gate review or merge attempt
       # on a draft — GitHub refuses the merge, and retrying it every tick was
       # the loop this branch exists for. The record carries the head, so the
-      # next tick on the same head is silent (repeat_skip above).
+      # next tick on the same head is silent (repeat_skip above). The tick
+      # counter counts the silent repeats too.
+      TICK_DRAFT_SKIPS=$((TICK_DRAFT_SKIPS + 1))
       if [ "$emit_events" = 1 ]; then
         log "PR #$pr_num is a draft (head ${head_sha:-unknown}) — not rebasing, repairing or merging until it is marked ready for review"
         [ -n "$run_dir" ] && [ -d "$run_dir" ] && \
-          state_event "$run_dir" "pr_watch_skipped" "pr=$pr_num" "reason=SKIP_DRAFT" "head=$head_sha"
+          _pw_state_event "$run_dir" "pr_watch_skipped" "pr=$pr_num" "reason=SKIP_DRAFT" "head=$head_sha"
       fi
       _release
       return 4
@@ -756,13 +824,13 @@ watch_one() {
       # Third leg of the trio: suppressed together with the two above on a
       # repeated SKIP_CLOSED (emit_events=0). All other skips are logged.
       [ "$emit_events" = 1 ] && [ -n "$run_dir" ] && [ -d "$run_dir" ] && \
-        state_event "$run_dir" "pr_watch_skipped" "pr=$pr_num" "reason=$decision"
+        _pw_state_event "$run_dir" "pr_watch_skipped" "pr=$pr_num" "reason=$decision"
       _release
       return 4
       ;;
     WAIT_CI|WAIT_DIRTY)
       [ -n "$run_dir" ] && [ -d "$run_dir" ] && \
-        state_event "$run_dir" "pr_watch_skipped" "pr=$pr_num" "reason=$decision"
+        _pw_state_event "$run_dir" "pr_watch_skipped" "pr=$pr_num" "reason=$decision"
       _release
       return 4
       ;;
@@ -866,6 +934,7 @@ watch_one() {
   local -a head_args=()
   [ -n "$PR_GATE_HEAD_SHA" ] && head_args=(--match-head-commit "$PR_GATE_HEAD_SHA")
   log "merging PR #$pr_num (--rebase)"
+  TICK_MERGE_ATTEMPTS=$((TICK_MERGE_ATTEMPTS + 1))
   if ! merge_out=$(gh_route pr merge "$pr_num" --rebase ${head_args[@]+"${head_args[@]}"} 2>&1); then
     # A merge that reports failure may still have happened, and the fallback is
     # for a branch GitHub will not rebase (issue #41) — firing it at a merged PR
@@ -877,14 +946,22 @@ watch_one() {
       log "PR #$pr_num: gh reported an error but the PR is MERGED — continuing: ${merge_out:-<no output>}"
     else
       log "PR #$pr_num: rebase merge failed (merge commit on branch?) — retrying with --merge: ${merge_out:-<no output>}"
+      TICK_MERGE_ATTEMPTS=$((TICK_MERGE_ATTEMPTS + 1))
       if ! merge_out=$(gh_route pr merge "$pr_num" --merge ${head_args[@]+"${head_args[@]}"} 2>&1); then
         log "merge failed for PR #$pr_num: ${merge_out:-<no output>}"
+        # Not a tick error: GitHub refused an attempt the watcher may repeat
+        # every tick. Attempts with no merge and no state change is the stuck
+        # signature the tick level flags as warn — counting the refusal as an
+        # error would bury exactly that signal under "error".
         _pr_merge_failed "$pr_num" "$run_dir" "${PR_GATE_HEAD_SHA:-$head_sha}" "$merge_out"
         _release
         return 5
       fi
     fi
   fi
+
+  # The merge happened (gh succeeded, or the PR reads MERGED after an error).
+  TICK_MERGED=$((TICK_MERGED + 1))
 
   # ----- P6b: delete the REMOTE head branch -------------------------------
   # The half of --delete-branch that has no local ordering problem. Best effort
@@ -917,13 +994,14 @@ watch_one() {
     log "running post-merge migration: $migrate"
     if ! ( cd "$REPO_ROOT" && "$migrate" "$REPO_ROOT" "$pr_num" ); then
       log "post-merge migration FAILED for PR #$pr_num"
+      TICK_ERRORS=$((TICK_ERRORS + 1))
       [ -n "$run_dir" ] && [ -d "$run_dir" ] && \
-        state_event "$run_dir" "post_merge_migrate" "pr=$pr_num" "result=failed"
+        _pw_state_event "$run_dir" "post_merge_migrate" "pr=$pr_num" "result=failed"
       _release
       return 7
     fi
     [ -n "$run_dir" ] && [ -d "$run_dir" ] && \
-      state_event "$run_dir" "post_merge_migrate" "pr=$pr_num" "result=ok"
+      _pw_state_event "$run_dir" "post_merge_migrate" "pr=$pr_num" "result=ok"
   elif [ -e "$migrate" ]; then
     log "post-merge migration present but not executable — skipping: $migrate"
   fi
@@ -931,7 +1009,7 @@ watch_one() {
   # ----- P8: Finalize (BEFORE cleanup; I4 — never lose the merged record) -
   if [ -n "$run_dir" ] && [ -d "$run_dir" ]; then
     state_finalize "$run_dir" "merged"
-    state_event "$run_dir" "pr_merged" "pr=$pr_num"
+    _pw_state_event "$run_dir" "pr_merged" "pr=$pr_num"
   fi
 
   # ----- P8b: Close linked issue (always, if still OPEN) ------------------
@@ -951,7 +1029,7 @@ watch_one() {
   if [ -n "$run_host" ] && [ "$run_host" != "$THIS_HOST" ]; then
     log "run originated on '$run_host' (this host '$THIS_HOST') — NOT cleaning locally"
     log "to clean: ssh $run_host '~/.claude/scripts/run-issues/cleanup-run.sh --issue $issue_num --force --yes'"
-    [ -d "$run_dir" ] && state_event "$run_dir" "cleanup_done" "pr=$pr_num" "db_dropped=na"
+    [ -d "$run_dir" ] && _pw_state_event "$run_dir" "cleanup_done" "pr=$pr_num" "db_dropped=na"
     _release
     return 0
   fi
@@ -1017,7 +1095,7 @@ maybe_close_linked_issue() {
   body="Suljettu automaattisesti PR #$pr_num mergen jälkeen, koska GitHubin closing keyword ei laukennut (joko base ei ollut default-haara tai PR-kuvauksesta puuttui sulkeva avainsana)."
   if gh_route issue close "$issue_num" --comment "$body"; then
     [ -n "$run_dir" ] && [ -d "$run_dir" ] && \
-      state_event "$run_dir" "linked_issue_closed" "issue=$issue_num" "base=$base_ref"
+      _pw_state_event "$run_dir" "linked_issue_closed" "issue=$issue_num" "base=$base_ref"
   else
     log "gh issue close failed for issue #$issue_num (best-effort — merge unaffected)"
   fi
@@ -1049,7 +1127,7 @@ pr_resolve() {
   if [ -z "$worktree" ] || [ ! -d "$worktree" ]; then
     log "no usable worktree for PR #$pr_num (worktree='$worktree') — cannot rebase"
     [ -n "$run_dir" ] && [ -d "$run_dir" ] && \
-      state_event "$run_dir" "pr_watch_skipped" "pr=$pr_num" "reason=no_worktree"
+      _pw_state_event "$run_dir" "pr_watch_skipped" "pr=$pr_num" "reason=no_worktree"
     return 4
   fi
   if [ -z "$branch" ]; then
@@ -1074,7 +1152,7 @@ pr_resolve() {
   if ! _pr_fetch "$worktree" "$base_ref"; then
     log "git fetch $PR_ROUTE_REMOTE $base_ref failed for PR #$pr_num — retrying next poll"
     [ -n "$run_dir" ] && [ -d "$run_dir" ] && \
-      state_event "$run_dir" "pr_watch_skipped" "pr=$pr_num" "reason=fetch_failed"
+      _pw_state_event "$run_dir" "pr_watch_skipped" "pr=$pr_num" "reason=fetch_failed"
     return 4
   fi
 
@@ -1091,12 +1169,12 @@ pr_resolve() {
   # Conflict. Hand it to the AI agent to resolve in the worktree.
   log "rebase conflict on PR #$pr_num — attempting AI conflict resolution in $worktree"
   [ -n "$run_dir" ] && [ -d "$run_dir" ] && \
-    state_event "$run_dir" "pr_conflict_resolution_started" "pr=$pr_num"
+    _pw_state_event "$run_dir" "pr_conflict_resolution_started" "pr=$pr_num"
 
   if pr_resolve_conflict_ai "$pr_num" "$rid" "$run_dir" "$worktree" "$branch" "$base_ref"; then
     log "AI resolved conflicts for PR #$pr_num — rebase complete, publishing + revalidating CI"
     [ -n "$run_dir" ] && [ -d "$run_dir" ] && \
-      state_event "$run_dir" "pr_conflict_resolved" "pr=$pr_num"
+      _pw_state_event "$run_dir" "pr_conflict_resolved" "pr=$pr_num"
     _pr_publish_and_revalidate "$pr_num" "$rid" "$run_dir" "$worktree" "$branch" "$base_ref"
     return $?
   fi
@@ -1188,6 +1266,7 @@ _conflict_resolution_clean() {
 # run once a human removes it.
 _pr_mark_needs_human() {
   local pr_num="$1"
+  TICK_HELD=$((TICK_HELD + 1))
   ( cd "$REPO_ROOT" && labels_ensure "$PR_OWNER_REPO" needs-human B60205 "Vaatii ihmisen — automaatio luovutti" ) \
     || log "could not ensure needs-human label for PR #$pr_num"
   ( cd "$REPO_ROOT" && labels_add "$PR_OWNER_REPO" "$pr_num" needs-human ) \
@@ -1213,7 +1292,7 @@ _pr_merge_failed() {
   [ -n "$run_dir" ] && [ -d "$run_dir" ] || return 0
   # One bounded line: the record and the comment quote GitHub's own reason.
   why=$(printf '%s' "${out:-<no output>}" | tr '\n\r\t' '   ' | cut -c1-300)
-  state_event "$run_dir" "pr_watch_skipped" "pr=$pr_num" "reason=merge_failed" "head=$head" "why=$why"
+  _pw_state_event "$run_dir" "pr_watch_skipped" "pr=$pr_num" "reason=merge_failed" "head=$head" "why=$why"
   fails=$(pr_merge_failures "$run_dir/state.jsonl" "$head")
   [ -n "$head" ] || return 0
   if [ "$fails" -lt "$PR_WATCH_MERGE_FAIL_MAX" ]; then
@@ -1223,7 +1302,7 @@ _pr_merge_failed() {
   log "PR #$pr_num: merge refused $fails times on head $head — holding for a human instead of retrying every poll"
   _pr_mark_needs_human "$pr_num"
   state_finalize "$run_dir" "blocked" "merge_failed_pr_$pr_num"
-  state_event "$run_dir" "pr_merge_held" "pr=$pr_num" "head=$head" "attempts=$fails" "why=$why"
+  _pw_state_event "$run_dir" "pr_merge_held" "pr=$pr_num" "head=$head" "attempts=$fails" "why=$why"
   # The backticks are a literal Markdown code fence, not a command substitution.
   # shellcheck disable=SC2016
   body=$(printf '%s\n\n```\n%s\n```\n\n%s\n\n%s\n' \
@@ -1248,11 +1327,11 @@ _pr_publish_and_revalidate() {
   else
     log "force-push failed for PR #$pr_num after rebase"
     [ -n "$run_dir" ] && [ -d "$run_dir" ] && \
-      state_event "$run_dir" "pr_watch_skipped" "pr=$pr_num" "reason=push_failed"
+      _pw_state_event "$run_dir" "pr_watch_skipped" "pr=$pr_num" "reason=push_failed"
     return 6
   fi
   [ -n "$run_dir" ] && [ -d "$run_dir" ] && \
-    state_event "$run_dir" "pr_rebased" "pr=$pr_num"
+    _pw_state_event "$run_dir" "pr_rebased" "pr=$pr_num"
 
   local pushed_sha
   pushed_sha=$( cd "$worktree" && git rev-parse HEAD 2>/dev/null || true )
@@ -1266,7 +1345,7 @@ _pr_publish_and_revalidate() {
   _pr_mark_needs_human "$pr_num"
   [ -n "$run_dir" ] && [ -d "$run_dir" ] && {
     state_finalize "$run_dir" "pr_conflicted" "ci_red_after_resolution_pr_$pr_num"
-    state_event "$run_dir" "pr_watch_skipped" "pr=$pr_num" "reason=ci_not_green_after_rebase"
+    _pw_state_event "$run_dir" "pr_watch_skipped" "pr=$pr_num" "reason=ci_not_green_after_rebase"
   }
   local body
   body=$(printf '%s\n\n%s\n%s\n' \
@@ -1295,7 +1374,7 @@ _pr_abort_to_human() {
   _pr_mark_needs_human "$pr_num"
   [ -n "$run_dir" ] && [ -d "$run_dir" ] && {
     state_finalize "$run_dir" "pr_conflicted" "rebase_conflict_pr_$pr_num"
-    state_event "$run_dir" "pr_conflicted" "pr=$pr_num" "base_sha=$base_sha"
+    _pw_state_event "$run_dir" "pr_conflicted" "pr=$pr_num" "base_sha=$base_sha"
   }
   local body
   body=$(printf '%s\n\n%s\n%s\n%s\n' \
@@ -1542,7 +1621,7 @@ pr_fix_ci() {
   branch=$(run_field "$rid" '.branch')
   if [ -z "$worktree" ] || [ ! -d "$worktree" ]; then
     log "no usable worktree for PR #$pr_num (worktree='$worktree') — cannot repair CI"
-    state_event "$run_dir" "pr_watch_skipped" "pr=$pr_num" "reason=no_worktree"
+    _pw_state_event "$run_dir" "pr_watch_skipped" "pr=$pr_num" "reason=no_worktree"
     return 4
   fi
   if [ -z "$branch" ]; then
@@ -1579,8 +1658,8 @@ pr_fix_ci() {
   # Record the durable spend BEFORE running the agent (mirrors the restart
   # retry-count increment): a crash mid-repair must still count as one attempt,
   # so a no-op or wedged agent cannot loop.
-  state_event "$run_dir" "pr_ci_repair_attempted" "pr=$pr_num" "attempt=$((attempts + 1))"
-  state_event "$run_dir" "pr_ci_repair_started" "pr=$pr_num"
+  _pw_state_event "$run_dir" "pr_ci_repair_attempted" "pr=$pr_num" "attempt=$((attempts + 1))"
+  _pw_state_event "$run_dir" "pr_ci_repair_started" "pr=$pr_num"
 
   local head_before
   head_before=$( cd "$worktree" && git rev-parse HEAD 2>/dev/null || echo "" )
@@ -1630,21 +1709,21 @@ pr_fix_ci() {
       "AI-agentti jätti työpuun likaiseksi (committaamattomia muutoksia)"
     return 8
   fi
-  state_event "$run_dir" "pr_ci_repair_committed" "pr=$pr_num" "head=$head_after"
+  _pw_state_event "$run_dir" "pr_ci_repair_committed" "pr=$pr_num" "head=$head_after"
 
   # Publish + mandatory CI revalidation. CI is the real gate.
   if ! _pr_force_push "$worktree" "$branch"; then
     log "force-push failed after CI-repair for PR #$pr_num"
-    state_event "$run_dir" "pr_watch_skipped" "pr=$pr_num" "reason=push_failed"
+    _pw_state_event "$run_dir" "pr_watch_skipped" "pr=$pr_num" "reason=push_failed"
     _pr_ci_handover_to_human "$pr_num" "$run_dir" "$worktree" "$failed_checks" \
       "korjauksen push epäonnistui"
     return 8
   fi
-  state_event "$run_dir" "pr_ci_repair_pushed" "pr=$pr_num"
+  _pw_state_event "$run_dir" "pr_ci_repair_pushed" "pr=$pr_num"
 
   if pr_wait_ci_green "$pr_num" "$head_after"; then
     log "CI green after repair for PR #$pr_num — proceeding to merge"
-    state_event "$run_dir" "pr_ci_repaired" "pr=$pr_num"
+    _pw_state_event "$run_dir" "pr_ci_repaired" "pr=$pr_num"
     return 0
   fi
   log "CI still red after repair for PR #$pr_num — asking a human"
@@ -1687,7 +1766,7 @@ _pr_ci_handover_to_human() {
 
   [ -n "$run_dir" ] && [ -d "$run_dir" ] && {
     state_finalize "$run_dir" "blocked" "ci_repair_failed_pr_$pr_num"
-    state_event "$run_dir" "pr_ci_repair_handover" "pr=$pr_num" "reason=$why"
+    _pw_state_event "$run_dir" "pr_ci_repair_handover" "pr=$pr_num" "reason=$why"
   }
 
   # The opening sentence is the honest signal (issue #45, symptom A): a launch
@@ -1822,7 +1901,7 @@ pr_run_data_migration_gate() {
   if ! _pr_fetch "$REPO_ROOT" "$base_ref" "$branch"; then
     log "data-migration gate: git fetch failed for PR #$pr_num — not merging, retrying next poll"
     [ -n "$run_dir" ] && [ -d "$run_dir" ] && \
-      state_event "$run_dir" "pr_watch_skipped" "pr=$pr_num" "reason=fetch_failed"
+      _pw_state_event "$run_dir" "pr_watch_skipped" "pr=$pr_num" "reason=fetch_failed"
     return 4
   fi
   local sha
@@ -1859,6 +1938,7 @@ pr_run_data_migration_gate() {
 _pr_data_migration_hold() {
   local pr_num="$1" run_dir="$2" sha="$3" why="$4" hits="$5" has_label="${6:-0}"
   local label="$EPIC_MANUAL_MERGE_LABEL" n=0
+  TICK_HELD=$((TICK_HELD + 1))
   [ -n "$hits" ] && n=$(printf '%s\n' "$hits" | grep -c . || true)
   log "data-migration gate: holding PR #$pr_num for a manual merge — ${why:-$n data-destroying statement(s)}"
 
@@ -1897,7 +1977,7 @@ _pr_data_migration_hold() {
     "PR:lle on lisätty \`$label\`-label, eikä valvoja mergeä sitä. Mergeä PR käsin, kun olet tarkistanut muutoksen. (Portti on päällä \`PR_WATCH_ENABLE_DATA_MIGRATION_GATE=1\`; labelin poisto ei vapauta PR:ää, koska uusi skannaus osuu samaan muutokseen.)")
   if printf '%s' "$body" | gh_route pr comment "$pr_num" --body-file -; then
     [ "$have_dir" = 1 ] && \
-      state_event "$run_dir" "pr_data_migration_held" "pr=$pr_num" "sha=$sha" "hits=$n" "scan_failed=$([ -n "$why" ] && echo 1 || echo 0)"
+      _pw_state_event "$run_dir" "pr_data_migration_held" "pr=$pr_num" "sha=$sha" "hits=$n" "scan_failed=$([ -n "$why" ] && echo 1 || echo 0)"
   else
     log "failed to post data-migration hold comment on PR #$pr_num"
   fi
@@ -1946,7 +2026,7 @@ pr_run_merge_gate() {
     # Durable, not transient: nothing on a later tick brings the worktree back,
     # so returning 4 here would park the PR forever without telling anyone.
     log "merge gate '$gate': no usable worktree/branch for PR #$pr_num (worktree='$worktree') — not merging"
-    state_event "$run_dir" "pr_watch_skipped" "pr=$pr_num" "reason=no_worktree"
+    _pw_state_event "$run_dir" "pr_watch_skipped" "pr=$pr_num" "reason=no_worktree"
     _pr_gate_hold_to_human "$gate" "$pr_num" "$run_dir" "$worktree" "" \
       "ajon worktreetä tai haaraa ei löydy tältä koneelta, joten katselmusta ei voitu ajaa" "" launch_failed
     return 10
@@ -1958,7 +2038,7 @@ pr_run_merge_gate() {
   # the remote, which would leave unreviewed local commits under the review.
   if ! _pr_fetch "$worktree" "$base_ref" "$branch"; then
     log "merge gate '$gate': git fetch failed for PR #$pr_num — retrying next poll"
-    state_event "$run_dir" "pr_watch_skipped" "pr=$pr_num" "reason=fetch_failed"
+    _pw_state_event "$run_dir" "pr_watch_skipped" "pr=$pr_num" "reason=fetch_failed"
     return 4
   fi
   local sha remote_sha
@@ -1974,7 +2054,7 @@ pr_run_merge_gate() {
       # Durable too: a diverged or dirty worktree (a human rebase / force-push,
       # or a fix agent's leftovers) does not reconcile itself on a later tick.
       log "merge gate '$gate': worktree head '${sha:-?}' is not the PR head '${remote_sha:-?}' for PR #$pr_num — not reviewing a head GitHub would not merge"
-      state_event "$run_dir" "pr_watch_skipped" "pr=$pr_num" "reason=gate_head_mismatch"
+      _pw_state_event "$run_dir" "pr_watch_skipped" "pr=$pr_num" "reason=gate_head_mismatch"
       _pr_gate_hold_to_human "$gate" "$pr_num" "$run_dir" "$worktree" "${remote_sha:-?}" \
         "worktreen head (\`${sha:-?}\`) ei ole PR:n head eikä sitä voitu siirtää siihen (haara on erkaantunut tai worktree on likainen)" "" launch_failed
       return 10
@@ -1988,7 +2068,7 @@ pr_run_merge_gate() {
     GATE_BASE_SHA=$( cd "$worktree" && git rev-parse --verify -q "$PR_ROUTE_REMOTE/$base_ref" 2>/dev/null || true )
     if [ -z "$GATE_BASE_SHA" ]; then
       log "merge gate '$gate': base '$PR_ROUTE_REMOTE/$base_ref' does not resolve for PR #$pr_num — not merging"
-      state_event "$run_dir" "pr_watch_skipped" "pr=$pr_num" "reason=gate_base_unresolved"
+      _pw_state_event "$run_dir" "pr_watch_skipped" "pr=$pr_num" "reason=gate_base_unresolved"
       return 4
     fi
   fi
@@ -2003,7 +2083,7 @@ pr_run_merge_gate() {
       0) [ -s "$ctx" ] && GATE_CONTEXT_FILE="$ctx" ;;
       1)
         log "merge gate '$gate': nothing to review for PR #$pr_num head $sha — passing without an agent"
-        state_event "$run_dir" "merge_gate_not_triggered" "gate=$gate" "pr=$pr_num" "sha=$sha" "base_sha=$GATE_BASE_SHA"
+        _pw_state_event "$run_dir" "merge_gate_not_triggered" "gate=$gate" "pr=$pr_num" "sha=$sha" "base_sha=$GATE_BASE_SHA"
         PR_GATE_HEAD_SHA="$sha"
         return 0
         ;;
@@ -2012,7 +2092,7 @@ pr_run_merge_gate() {
         # forever would park the PR without telling anyone. One is not yet
         # proof (a fresh 404 can be replication lag): hold after it repeats.
         local fails
-        state_event "$run_dir" "pr_watch_skipped" "pr=$pr_num" "reason=gate_trigger_failed" \
+        _pw_state_event "$run_dir" "pr_watch_skipped" "pr=$pr_num" "reason=gate_trigger_failed" \
           "kind=permanent" "gate=$gate" "why=${GATE_TRIGGER_WHY:-}"
         fails=$(merge_gate_trigger_failures "$run_dir/state.jsonl" "$gate")
         case "$fails" in ''|*[!0-9]*) fails=0 ;; esac
@@ -2026,7 +2106,7 @@ pr_run_merge_gate() {
         ;;
       *)
         log "merge gate '$gate': trigger could not decide for PR #$pr_num (rc=$trc) — not merging, retrying next poll"
-        state_event "$run_dir" "pr_watch_skipped" "pr=$pr_num" "reason=gate_trigger_failed" \
+        _pw_state_event "$run_dir" "pr_watch_skipped" "pr=$pr_num" "reason=gate_trigger_failed" \
           "kind=transient" "gate=$gate"
         return 4
         ;;
@@ -2237,7 +2317,7 @@ _pr_gate_review() {
   [ "$GATE_RESULT" = "launch_failed" ] && log "merge gate '$gate': review of PR #$pr_num did not complete — $GATE_WHY"
   local -a base_kv=()
   [ -n "${GATE_BASE_SHA:-}" ] && base_kv=("base_sha=$GATE_BASE_SHA")
-  state_event "$run_dir" "merge_gate_reviewed" "gate=$gate" "pr=$pr_num" "sha=$sha" \
+  _pw_state_event "$run_dir" "merge_gate_reviewed" "gate=$gate" "pr=$pr_num" "sha=$sha" \
     "result=$GATE_RESULT" "holding=${GATE_HOLDING:-0}" "hold_min=$hold_min" \
     ${base_kv[@]+"${base_kv[@]}"}
 }
@@ -2253,7 +2333,7 @@ _pr_gate_fix() {
   GATE_KIND="agent_ran"
 
   # The spend is recorded BEFORE the call: a crash mid-fix still counts.
-  state_event "$run_dir" "merge_gate_fix_attempted" "gate=$gate" "pr=$pr_num" "sha=$sha" "attempt=$attempt"
+  _pw_state_event "$run_dir" "merge_gate_fix_attempted" "gate=$gate" "pr=$pr_num" "sha=$sha" "attempt=$attempt"
   log "merge gate '$gate': fix attempt $attempt for PR #$pr_num head $sha"
 
   local prompt_file="$run_dir/$GATE_FIX_STEP.prompt"
@@ -2290,7 +2370,7 @@ _pr_gate_fix() {
     GATE_WHY="CI ei vihreytynyt korjauksen jälkeen"
     return 1
   fi
-  state_event "$run_dir" "merge_gate_fix_pushed" "gate=$gate" "pr=$pr_num" "sha=$head_after"
+  _pw_state_event "$run_dir" "merge_gate_fix_pushed" "gate=$gate" "pr=$pr_num" "sha=$head_after"
   GATE_NEW_SHA="$head_after"
   return 0
 }
@@ -2321,7 +2401,7 @@ _pr_gate_hold_to_human() {
   log "merge gate '$gate': holding PR #$pr_num for a human — $why"
   _pr_mark_needs_human "$pr_num"
   state_finalize "$run_dir" "blocked" "${gate}_gate_failed_pr_$pr_num"
-  state_event "$run_dir" "merge_gate_held" "gate=$gate" "pr=$pr_num" "sha=$sha" "reason=$why"
+  _pw_state_event "$run_dir" "merge_gate_held" "gate=$gate" "pr=$pr_num" "sha=$sha" "reason=$why"
 
   local opening list
   if [ "$kind" = "launch_failed" ]; then
@@ -2532,6 +2612,7 @@ _pr_semantic_trigger() {
 pr_watch_gh_gate() {
   if ! preflight_have gh; then
     log "gh is not available on PATH — cannot watch any PR (fix: $(preflight_install_hint gh)); exit 9"
+    TICK_ERRORS=$((TICK_ERRORS + 1))
     exit 9
   fi
   if ! gh auth token >/dev/null 2>&1; then
@@ -2539,6 +2620,7 @@ pr_watch_gh_gate() {
       log "WARNING: gh has no personal auth token ($(preflight_install_hint gh-auth)) — proceeding on the GitHub App installation token"
     else
       log "gh is not authenticated — cannot watch any PR (fix: $(preflight_install_hint gh-auth)); exit 9"
+      TICK_ERRORS=$((TICK_ERRORS + 1))
       exit 9
     fi
   fi

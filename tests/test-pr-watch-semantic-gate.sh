@@ -39,6 +39,8 @@ set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # Hermetic: never source this machine's real env file (CLAUDE.md §5.5, #358).
 export RUN_ISSUES_ENV_FILE="$HERE/.no-such-machine-env"
+# Hermetic: the watcher's tick log never reaches this machine's real log (#444).
+export PR_WATCH_TICK_LOG=/dev/null
 PRWATCH="$HERE/../pr-watch.sh"
 STATE_LIB="$HERE/../lib/state.sh"
 
