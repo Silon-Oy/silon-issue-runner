@@ -906,6 +906,41 @@ _dispatch_audit_pass() {
   return 0
 }
 
+# _dispatch_epic_review_pass — starts the automatic review of ONE complete epic
+# (issue #446) when RUN_ISSUES_EPIC_AUTO_REVIEW=1. epic_process_one named the
+# due epics of this repo × remote in EPIC_REVIEW_DUE; the budget is one review
+# per TICK across every repo (EPIC_REVIEWS_STARTED). Reads REPO_PATH / REMOTE /
+# REPO_SLUG / GLOBAL_MAX / LOG / RUNS_LOG / ORCH_ENV from the loop scope.
+#
+# The review runs detached in tmux like an audit: the tick never waits for the
+# agent, epic-review.sh sources the machine env file this poller never reads
+# (CLAUDE.md §8), and the session name starts with `run-issues-` so it counts
+# against GLOBAL_MAX. Once-only is the script's own marker check on GitHub; a
+# launch failure (exit 5) writes nothing, so the epic is due again next tick.
+_dispatch_epic_review_pass() {
+  local epic session active close_arg=""
+  [ "${RUN_ISSUES_EPIC_AUTO_REVIEW:-0}" = "1" ] || return 0
+  [ "${EPIC_REVIEWS_STARTED:-0}" -lt 1 ] || return 0
+  epic="${EPIC_REVIEW_DUE%% *}"
+  [ -n "$epic" ] || return 0
+  if session=$(_running_session_name "run-issues-epic-review-" "$REMOTE" "$REPO_SLUG" "$epic"); then
+    echo "$(date -u +%FT%TZ) poller: epic-review session $session already running" >> "$LOG"
+    return 0
+  fi
+  session="run-issues-epic-review-$(session_suffix "$REMOTE" "$epic" "$REPO_SLUG")"
+  active=$(tmux ls 2>/dev/null | grep -c '^run-issues-') || active=0
+  if [ "$active" -ge "$GLOBAL_MAX" ]; then
+    echo "$(date -u +%FT%TZ) poller: at cap ($active/$GLOBAL_MAX), deferring review of epic $epic (remote=$REMOTE)" >> "$LOG"
+    return 0
+  fi
+  [ "${RUN_ISSUES_EPIC_AUTO_CLOSE_ON_MET:-0}" = "1" ] && close_arg=" --close-on-met"
+  EPIC_REVIEWS_STARTED=$((EPIC_REVIEWS_STARTED + 1))
+  echo "$(date -u +%FT%TZ) poller: reviewing epic $session for repo=$REPO_PATH epic=$epic remote=$REMOTE close_on_met=${RUN_ISSUES_EPIC_AUTO_CLOSE_ON_MET:-0}" >> "$LOG"
+  tmux new-session -d -s "$session" \
+    "$ORCH_ENV '${RUN_ISSUES_HOME}/epic-review.sh' '$epic' --repo '$REPO_PATH' --remote '$REMOTE'${close_arg} 2>&1 | tee -a '$RUNS_LOG'"
+  return 0
+}
+
 # _finished_log <message> — scan_finished's per-decision trace. Issue #107 AC7:
 # every gate decision must be CHECKABLE from the log rather than inferred from a
 # missing line, because "nothing was reconciled" and "the gate blocked it" look
@@ -1303,6 +1338,10 @@ if [ "$ACTIVE" -ge "$GLOBAL_MAX" ]; then
   exit 0
 fi
 
+# Automatic epic reviews started this tick, over every repo (issue #446): at
+# most one.
+EPIC_REVIEWS_STARTED=0
+
 # Iterate repos. We use a while-read loop instead of mapfile because
 # macOS ships bash 3.2 by default, which lacks the mapfile builtin.
 #
@@ -1499,6 +1538,9 @@ while IFS= read -r repo_json; do
     # the normal dependency-run picks up the chain. epic_process_one is entirely
     # best-effort (always returns 0) — a single epic's GitHub hiccup must not
     # abort the tick — and idempotent, so repeating it every tick is safe.
+    # It names the complete, not-yet-reviewed epics in EPIC_REVIEW_DUE (opt-in,
+    # issue #446); the review itself starts below, behind the usage-limit gate.
+    EPIC_REVIEW_DUE=""
     while IFS= read -r epic_num; do
       [ -n "$epic_num" ] || continue
       epic_process_one "$REPO_PATH" "$epic_num" "$LABELS_CSV" "$OWNER_REPO" "$REMOTE" \
@@ -1518,6 +1560,9 @@ while IFS= read -r repo_json; do
     for AUDIT_KIND in $(audit_kinds); do
       _dispatch_audit_pass "$AUDIT_KIND"
     done
+
+    # ----- Automatic epic review (issue #446, opt-in) ----------------------
+    _dispatch_epic_review_pass
 
     # ----- Pick a new candidate issue (per remote) -------------------------
     # The ONLY pickup search in the package lives in lib/issue.sh (issue #99): the

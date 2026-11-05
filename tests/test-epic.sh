@@ -15,6 +15,9 @@
 #     is IDEMPOTENT (already-labelled / wip / closed children are skipped),
 #     escalates a needs-human child to the epic exactly ONCE, and announces
 #     completion (summary comment + epic-complete label) exactly ONCE.
+#   - the opt-in automatic review (issue #446): defaults change nothing; with
+#     RUN_ISSUES_EPIC_AUTO_REVIEW=1 a complete epic without the review marker is
+#     named in EPIC_REVIEW_DUE, and a reviewed one never again.
 #
 # `gh` is a STATEFUL mock: labels added and comments posted are written back into
 # the fixture state, so a SECOND epic_process_one call on the same epic sees the
@@ -440,6 +443,88 @@ added_lacks 251 "auto-merge" && pass "epic opt-out #284: 251 does NOT get auto-m
 # 252 (already auto-run) → NO add: epic opted out, so there is no merge label to add.
 [ "$(added_for 252)" = 0 ] && pass "epic opt-out #284: already-labelled child 252 not re-added" \
   || fail "epic opt-out #284: 252 was re-labelled ($(added_for 252) times)"
+
+# ===========================================================================
+# 7. Automatic epic review is due (issue #446, opt-in)
+# epic_process_one only NAMES a complete, not-yet-reviewed epic in
+# EPIC_REVIEW_DUE; the poller starts the review. Defaults change nothing.
+# ===========================================================================
+seed_done_epic() {  # <n> <labels> — a complete epic with two closed children
+  seed_title "$1" "Epic $1"
+  seed_labels "$1" "$2"
+  : > "$STATE/comments/$1.jsonl"
+  seed_subissues "$1" "[
+    {\"number\":$(( $1 + 1 )),\"state\":\"closed\",\"title\":\"one\",\"labels\":[],\"repository_url\":\"https://api.github.com/repos/silon-oy/demo\"}
+  ]"
+}
+writes_snapshot() { cat "$REC/labels_add" "$REC/comment_post"; }
+
+# (a) defaults: nothing due, and the write set is the pre-#446 one (one
+# completion comment + one epic-complete add, nothing else).
+seed_done_epic 600 "epic,auto-run"
+EPIC_REVIEW_DUE=""
+before=$(writes_snapshot | wc -l | tr -d ' ')
+( unset RUN_ISSUES_EPIC_AUTO_REVIEW RUN_ISSUES_EPIC_AUTO_CLOSE_ON_MET
+  epic_process_one "$REPO" 600 "auto-run" "" origin
+  [ -z "$EPIC_REVIEW_DUE" ] && echo empty > "$WORK/due-a" )
+[ -f "$WORK/due-a" ] && pass "auto-review #446 (a): defaults name no epic as review due" \
+  || fail "auto-review #446 (a): EPIC_REVIEW_DUE set under defaults"
+after=$(writes_snapshot | wc -l | tr -d ' ')
+{ [ "$((after - before))" = 2 ] && [ "$(comments_for 600)" = 1 ]; } \
+  && pass "auto-review #446 (a): defaults keep the write set (1 comment + 1 label add)" \
+  || fail "auto-review #446 (a): write count rose by $((after - before))"
+grep -qF 'Runner **ei sulje epiciä**' "$STATE/comments/600.jsonl" \
+  && pass "auto-review #446 (a): default completion text unchanged" \
+  || fail "auto-review #446 (a): default completion text changed"
+# A second default tick stays silent too.
+EPIC_REVIEW_DUE=""
+( unset RUN_ISSUES_EPIC_AUTO_REVIEW; epic_process_one "$REPO" 600 "auto-run" "" origin
+  [ -z "$EPIC_REVIEW_DUE" ] && echo empty > "$WORK/due-a2" )
+[ -f "$WORK/due-a2" ] && pass "auto-review #446 (a): announced epic is not due under defaults" \
+  || fail "auto-review #446 (a): announced epic due under defaults"
+
+# (b) AUTO_REVIEW=1, epic-complete already on the epic, no marker → due.
+seed_done_epic 610 "epic,auto-run,epic-complete"
+EPIC_REVIEW_DUE=""
+RUN_ISSUES_EPIC_AUTO_REVIEW=1 epic_process_one "$REPO" 610 "auto-run" "" origin
+[ "$EPIC_REVIEW_DUE" = "610" ] && pass "auto-review #446 (b): complete unreviewed epic is due" \
+  || fail "auto-review #446 (b): EPIC_REVIEW_DUE='$EPIC_REVIEW_DUE'"
+[ "$(comments_for 610)" = 0 ] && pass "auto-review #446 (b): naming the epic writes nothing" \
+  || fail "auto-review #446 (b): comments on 610: $(comments_for 610)"
+
+# (c) the review marker present → not due (the review happens once).
+jq -cn '{body:"<!-- run-issues:epic-review -->\n## old review"}' >> "$STATE/comments/610.jsonl"
+EPIC_REVIEW_DUE=""
+RUN_ISSUES_EPIC_AUTO_REVIEW=1 epic_process_one "$REPO" 610 "auto-run" "" origin
+[ -z "$EPIC_REVIEW_DUE" ] && pass "auto-review #446 (c): reviewed epic (marker) is not due again" \
+  || fail "auto-review #446 (c): EPIC_REVIEW_DUE='$EPIC_REVIEW_DUE'"
+
+# (d) completion announced in the same call → due at once, and two due epics
+# accumulate in order (the poller takes the first).
+seed_done_epic 620 "epic,auto-run"
+seed_done_epic 630 "epic,auto-run"
+EPIC_REVIEW_DUE=""
+RUN_ISSUES_EPIC_AUTO_REVIEW=1 epic_process_one "$REPO" 620 "auto-run" "" origin
+RUN_ISSUES_EPIC_AUTO_REVIEW=1 epic_process_one "$REPO" 630 "auto-run" "" origin
+[ "$EPIC_REVIEW_DUE" = "620 630" ] && pass "auto-review #446 (d): epic announced in the same call is due" \
+  || fail "auto-review #446 (d): EPIC_REVIEW_DUE='$EPIC_REVIEW_DUE'"
+grep -qF 'Runner **ei sulje epiciä**' "$STATE/comments/620.jsonl" \
+  && pass "auto-review #446 (d): review without auto-close keeps the 'ei sulje' text" \
+  || fail "auto-review #446 (d): completion text changed without auto-close"
+
+# (e) AUTO_CLOSE_ON_MET=1 too → the completion text says the review may close.
+seed_done_epic 640 "epic,auto-run"
+EPIC_REVIEW_DUE=""
+RUN_ISSUES_EPIC_AUTO_REVIEW=1 RUN_ISSUES_EPIC_AUTO_CLOSE_ON_MET=1 epic_process_one "$REPO" 640 "auto-run" "" origin
+{ grep -qF 'runner sulkee epicin' "$STATE/comments/640.jsonl" \
+  && ! grep -qF 'Runner **ei sulje epiciä**' "$STATE/comments/640.jsonl"; } \
+  && pass "auto-review #446 (e): auto-close completion text names the conditional close" \
+  || fail "auto-review #446 (e): completion text: $(cat "$STATE/comments/640.jsonl")"
+
+# (f) single-rule: the marker literal lives only in lib/epic.sh.
+hits=$(grep -rlF 'run-issues:epic-review' "$HERE/../lib" "$HERE/../epic-review.sh" "$HERE/../poller.sh" | sed "s|^$HERE/../||")
+[ "$hits" = "lib/epic.sh" ] && pass "auto-review #446 (f): review marker defined once (lib/epic.sh)" \
+  || fail "auto-review #446 (f): marker literal in: $hits"
 
 echo "----------------------------------------"
 [ "$FAIL" -eq 0 ] && echo "epic: all passed" || echo "epic: FAILURES"

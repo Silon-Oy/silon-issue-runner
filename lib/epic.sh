@@ -31,6 +31,10 @@
 #      must verify), and GitHub's native auto-close wins if the repo enables it
 #      (§4.1, avoin päätös F; the cycle review pinned this additive form).
 #
+#   4. NAME a complete, not-yet-reviewed epic in EPIC_REVIEW_DUE when
+#      RUN_ISSUES_EPIC_AUTO_REVIEW=1 (issue #446). The poller starts epic-review.sh
+#      for it; closing on met criteria is that script's opt-in --close-on-met.
+#
 # Only functions are defined here — no work at source time — so it is safe to
 # source from the poller (which already has issue.sh / labels.sh loaded) and
 # from tests in isolation. It pulls in its own deps so a lone caller needs this
@@ -51,6 +55,12 @@ _EPIC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # run-epic that already source it.
 # shellcheck source=poller-config.sh
 . "$_EPIC_DIR/poller-config.sh"
+
+# EPIC_REVIEW_MARKER — the once-only marker of the epic review (epic-review.sh).
+# ONE definition: the review writes it and the poller's eligibility predicate
+# (_epic_review_due) reads it, so the two cannot disagree about whether an epic
+# has already been reviewed (issue #446).
+EPIC_REVIEW_MARKER="<!-- run-issues:epic-review -->"
 
 # _epic_log <message> — best-effort logger, same spirit as run-terminate.sh's
 # _run_terminate_log. orchestrate.sh/poller callers with a log() function get it;
@@ -416,15 +426,40 @@ EOF
   # 3. COMPLETION — every child closed, at least one child, announced once.
   if [ "$total" -gt 0 ] && [ "$closed" -eq "$total" ]; then
     local complete_marker="<!-- run-issues:epic-complete -->"
+    local announced_now=0
     if _epic_labels_have "$epic_json" "epic-complete" \
        || _epic_issue_has_comment_marker "$epic_json" "$complete_marker"; then
       : # already announced — do not repeat
     else
       _epic_announce_complete "$repo" "$epic" "$epic_title" "$children" "$owner_repo" "$remote" "$complete_marker"
+      announced_now=1
+    fi
+    # 4. REVIEW DUE (opt-in, issue #446): only NAME the epic; the poller starts
+    # the review detached (epic-review.sh in tmux), at most one per tick. Running
+    # it here would block the tick for the agent call and run it without the
+    # machine env file the poller never reads (CLAUDE.md §8).
+    if _epic_review_due "$epic_json" "$announced_now"; then
+      EPIC_REVIEW_DUE="${EPIC_REVIEW_DUE:+$EPIC_REVIEW_DUE }$epic"
+      _epic_log "epic #$epic: complete and not yet reviewed — review due"
     fi
   fi
 
   return 0
+}
+
+# _epic_review_due <epic-json-file> <announced-now> — 0 when the automatic epic
+# review should be started for this (complete) epic: RUN_ISSUES_EPIC_AUTO_REVIEW=1
+# (read at call time, CLAUDE.md §5.5), the epic carries epic-complete or was
+# announced complete in this very call, and no comment carries
+# EPIC_REVIEW_MARKER. The marker is what makes the review once-only: a launch
+# failure writes nothing, so the epic stays due and the next tick retries.
+_epic_review_due() {
+  local epic_json="$1" announced_now="${2:-0}"
+  [ "${RUN_ISSUES_EPIC_AUTO_REVIEW:-0}" = "1" ] || return 1
+  if [ "$announced_now" != "1" ] && ! _epic_labels_have "$epic_json" "epic-complete"; then
+    return 1
+  fi
+  ! _epic_issue_has_comment_marker "$epic_json" "$EPIC_REVIEW_MARKER"
 }
 
 # _epic_escalate_child <repo> <epic> <child> <child-ref> <child-title> <owner/repo> <remote> <marker>
@@ -476,7 +511,9 @@ _epic_post_attention() {
 
 # _epic_announce_complete <repo> <epic> <epic-title> <children-tsv> <owner/repo> <remote> <marker>
 # Post a one-time completion summary listing every child (and its PRs,
-# best-effort) and add the epic-complete label. Does NOT close the epic.
+# best-effort) and add the epic-complete label. Does NOT close the epic; with
+# both RUN_ISSUES_EPIC_AUTO_REVIEW and RUN_ISSUES_EPIC_AUTO_CLOSE_ON_MET at 1 the
+# text says the automatic review may close it (issue #446).
 _epic_announce_complete() {
   local repo="$1" epic="$2" epic_title="$3" children="$4" owner_repo="$5" remote="$6" marker="$7"
   local body_file
@@ -485,7 +522,11 @@ _epic_announce_complete() {
     echo "$marker"
     echo "## /run-issues — Epicin kaikki alaissueet valmiit"
     echo
-    echo "Epicin \`${epic_title:-#$epic}\` jokainen alaissue on suljettu. Runner **ei sulje epiciä** — sulkupäätös jää ihmiselle (epicin runko voi sisältää hyväksyntäkriteereitä, jotka on tarkistettava). Jos repo käyttää GitHubin natiivia auto-closea, se sulkee epicin itse."
+    if [ "${RUN_ISSUES_EPIC_AUTO_REVIEW:-0}" = "1" ] && [ "${RUN_ISSUES_EPIC_AUTO_CLOSE_ON_MET:-0}" = "1" ]; then
+      echo "Epicin \`${epic_title:-#$epic}\` jokainen alaissue on suljettu. Seuraavaksi automaattinen katselmus vertaa alaissueiden muutoksia epicin hyväksyntäkriteereihin: jos kriteerit täyttyvät, runner sulkee epicin, ja jos katselmus löytää puutteita, epic jää auki ja päätös jää ihmiselle."
+    else
+      echo "Epicin \`${epic_title:-#$epic}\` jokainen alaissue on suljettu. Runner **ei sulje epiciä** — sulkupäätös jää ihmiselle (epicin runko voi sisältää hyväksyntäkriteereitä, jotka on tarkistettava). Jos repo käyttää GitHubin natiivia auto-closea, se sulkee epicin itse."
+    fi
     echo
     echo "**Alaissueet:**"
     local line num title prs child_repo child_ref

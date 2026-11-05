@@ -1002,6 +1002,24 @@ comment_issue() {
   )
 }
 
+# close_issue_completed <repo> <issue-num> <comment-text> [<owner/repo>] [<remote>]
+# Close an issue as `completed` with a closing comment. The caller decides
+# WHETHER to close; this is only the write (issue #446: epic-review.sh
+# --close-on-met). Non-zero when gh refused.
+close_issue_completed() {
+  local repo="$1"
+  local n="$2"
+  local text="$3"
+  local owner_repo="${4:-}"
+  local remote="${5:-origin}"
+  (
+    cd "$repo"
+    # shellcheck disable=SC2046
+    _issue_gh --remote "$remote" -- \
+      issue close "$n" $(_repo_args "$owner_repo") --reason completed --comment "$text"
+  )
+}
+
 # build_marker <run-id> <issue-num> <iso-ts> [<round>]
 # Emits an HTML comment marker on stdout that uniquely identifies an
 # awaiting-answer situation comment. Invisible in rendered GitHub markdown.

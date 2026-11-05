@@ -2,7 +2,7 @@
 # epic-review.sh — review an epic against its acceptance criteria (issue #274).
 #
 # Usage:
-#   epic-review.sh <epic-N> [--repo <path>] [--remote <name>] [--dry-run]
+#   epic-review.sh <epic-N> [--repo <path>] [--remote <name>] [--dry-run] [--close-on-met]
 #
 # The operator surface of the epic review: it joins the material collection
 # (epic_review_collect, issue #272) and the review agent (epic_review_run,
@@ -21,7 +21,7 @@
 #   criteria_met → one comment (marker + "criteria met"), NO label — a clean
 #                  result is reported, not held
 # Once-only is read from GitHub, not from a state file (CLAUDE.md §5.7): when the
-# epic already carries the `<!-- run-issues:epic-review -->` marker in a comment,
+# epic already carries the review marker (EPIC_REVIEW_MARKER, lib/epic.sh) in a comment,
 # the agent is NOT called and nothing is written (one line, exit 0). One marker
 # per epic, whatever the earlier verdict — a fresh review needs that comment
 # deleted first.
@@ -30,8 +30,18 @@
 # the next run tries again. --dry-run runs the agent (the report needs the
 # verdict) and prints the same report, but writes nothing to GitHub.
 #
-# Scope: never closes the epic, never touches the children, no merge, no git
-# writes. Not called from the poller — a human-started opt-in surface.
+# Closing (issue #446): only with --close-on-met, only on criteria_met, and only
+# after the review comment landed — the epic is then closed as `completed` with
+# a comment that says the close came from the automatic review and that the
+# epic can be reopened. Findings or no verdict never close. Comment first, close
+# second: a failed close leaves the epic open (the safe direction), exit 8.
+# Without the flag the script never closes — a hand-run review cannot close by
+# surprise.
+#
+# Scope: never touches the children, no merge, no git writes. Started by hand,
+# or by the poller when its poller.env sets RUN_ISSUES_EPIC_AUTO_REVIEW=1 (one
+# review per tick, detached in tmux; RUN_ISSUES_EPIC_AUTO_CLOSE_ON_MET=1 adds
+# --close-on-met).
 #
 # Exit codes (own space — not run-epic's, not the orchestrator's):
 #   0  criteria met (recorded, or --dry-run), or the review is already recorded
@@ -47,6 +57,8 @@
 #   6  findings — recorded (comment + epic-attention), or would be (--dry-run)
 #   7  findings or criteria met, but a GitHub write failed (label and/or comment).
 #      The report names which; if the comment landed, the marker silences reruns
+#   8  criteria met and recorded, but closing the epic failed (--close-on-met).
+#      The epic stays open; the marker silences reruns, so close it by hand
 #
 # Run: epic-review.sh 101 --repo /path/to/repo
 #      epic-review.sh 101 --dry-run
@@ -65,8 +77,6 @@ machine_env_capture
 # shellcheck source=lib/git-repo.sh
 . "$SCRIPT_DIR/lib/git-repo.sh"
 
-REVIEW_MARKER="<!-- run-issues:epic-review -->"
-
 usage() {
   sed -n '3,5p' "$0" | sed 's/^# \{0,1\}//'
   exit "${1:-1}"
@@ -77,12 +87,14 @@ EPIC=""
 REPO_ROOT=""
 REMOTE=""
 DRY_RUN=0
+CLOSE_ON_MET=0
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --repo)    REPO_ROOT="${2:-}"; shift 2 || usage 1 ;;
     --remote)  REMOTE="${2:-}"; shift 2 || usage 1 ;;
     --dry-run) DRY_RUN=1; shift ;;
+    --close-on-met) CLOSE_ON_MET=1; shift ;;
     -h|--help) usage 0 ;;
     --*)       echo "epic-review: unknown flag '$1'" >&2; usage 1 ;;
     *)
@@ -129,6 +141,9 @@ source_machine_env 2>/dev/null
 # The libraries source with `set -e`; this script handles every failure as an
 # explicit exit code instead.
 set +e
+# The once-only marker has ONE definition, in lib/epic.sh (issue #446): the
+# poller's _epic_review_due reads the same one.
+REVIEW_MARKER="$EPIC_REVIEW_MARKER"
 
 WORK_DIR="$(mktemp -d -t epic-review.XXXXXX)"
 trap 'rm -rf "$WORK_DIR"' EXIT
@@ -230,6 +245,9 @@ esac
 
 if [ "$DRY_RUN" -eq 1 ]; then
   echo
+  if [ "$RESULT" = "criteria_met" ] && [ "$CLOSE_ON_MET" -eq 1 ]; then
+    echo "epic-review: dry-run — would close epic #$EPIC as completed (--close-on-met)."
+  fi
   echo "epic-review: dry-run complete — nothing was written."
   [ "$RESULT" = "findings" ] && exit 6
   exit 0
@@ -259,7 +277,11 @@ EOF
   else
     echo "## /run-issues — Epicin katselmus: kriteerit täyttyvät"
     echo
-    echo "Katselmus ei löytänyt hyväksyntäkriteeriä, jota alaissueiden muutokset eivät yhdessä täyttäisi. Runner **ei sulje epiciä** — sulkupäätös jää ihmiselle."
+    if [ "$CLOSE_ON_MET" -eq 1 ]; then
+      echo "Katselmus ei löytänyt hyväksyntäkriteeriä, jota alaissueiden muutokset eivät yhdessä täyttäisi. Runner sulkee epicin tämän katselmuksen perusteella."
+    else
+      echo "Katselmus ei löytänyt hyväksyntäkriteeriä, jota alaissueiden muutokset eivät yhdessä täyttäisi. Runner **ei sulje epiciä** — sulkupäätös jää ihmiselle."
+    fi
   fi
   echo
   echo "_Katselmus kirjataan epicille kerran. Uusi katselmus vaatii tämän kommentin poistamisen._"
@@ -273,7 +295,16 @@ if _epic_post_attention "$REPO_ROOT" "$EPIC" "$OWNER_REPO" "$REMOTE_EFF" "$BODY_
     exit 6
   fi
   echo "epic-review: recorded on epic #$EPIC — comment (no label: criteria met)."
-  exit 0
+  [ "$CLOSE_ON_MET" -eq 1 ] || exit 0
+  # Closed only here: criteria_met, the record landed, not a dry-run.
+  CLOSE_TEXT="Suljettu automaattisen katselmuksen perusteella: katselmus ei löytänyt hyväksyntäkriteeriä, jota alaissueiden muutokset eivät yhdessä täyttäisi. Jos sulku oli ennenaikainen, avaa epic uudelleen — sulku ei koske alaissueita."
+  if close_issue_completed "$REPO_ROOT" "$EPIC" "$CLOSE_TEXT" "$OWNER_REPO" "$REMOTE_EFF" >/dev/null 2>"$WORK_DIR/close.err"; then
+    echo "epic-review: closed epic #$EPIC as completed (--close-on-met)."
+    exit 0
+  fi
+  echo "epic-review: criteria met and recorded, but closing epic #$EPIC failed: $(head -n 1 "$WORK_DIR/close.err" 2>/dev/null)" >&2
+  echo "epic-review: the epic stays open and the review is not repeated — close it by hand." >&2
+  exit 8
 fi
 echo "epic-review: a GitHub write failed on epic #$EPIC — check the epic: the comment and/or the epic-attention label may be missing." >&2
 echo "epic-review: if the comment is missing, run again; if only the label is missing, add epic-attention by hand." >&2

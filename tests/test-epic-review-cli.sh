@@ -13,7 +13,12 @@
 #   (g) launch failure (agent rc 127) => exit 5, no writes;
 #   (h) unreadable child set => exit 4, no writes;
 #   (i) a failed label write => exit 7;
-#   (j) no `issue close`, no merge, no write to a child in any case.
+#   (j) no `issue close` without --close-on-met, no merge, no write to a child
+#       in any case;
+#   (k) --close-on-met (issue #446): criteria met => exactly one
+#       `issue close --reason completed` after the comment, naming the automatic
+#       review and the reopen; findings / launch failure / dry-run / marker
+#       present => no close; a failed close => exit 8, epic left open.
 #
 # gh is a PATH shim that logs every call; the agent is stubbed through
 # RUN_ISSUES_CLAUDE_CMD and the machine env file is /dev/null, so no real agent
@@ -61,6 +66,9 @@ case "\$1" in
   issue)
     case "\$2" in
       view) [ -f "\$STATE/epic.json" ] || { echo "not found" >&2; exit 1; }; cat "\$STATE/epic.json" ;;
+      close)
+        [ -e "\$STATE/fail/close" ] && { echo "close boom (HTTP 500)" >&2; exit 1; }
+        prev=""; for a in "\$@"; do case "\$prev" in --comment) printf '%s' "\$a" > "\$STATE/close-comment.txt";; esac; prev="\$a"; done ;;
       comment)
         [ -e "\$STATE/fail/comment" ] && { cat >/dev/null; echo "comment boom" >&2; exit 1; }
         cat > "\$STATE/comment-\$3.md" ;;
@@ -219,11 +227,73 @@ seed; printf '%s\n' "$REPLY_FINDINGS" > "$WORK/reply"; : > "$STATE/fail/labels"
 run_cli
 [ "$RC" -eq 7 ] && pass "i: failed write => exit 7" || fail "i: rc=$RC"
 
+# --- (k) --close-on-met (issue #446) -------------------------------------------
+closes() { grep -cE '^issue close 100 .*--reason completed' "$STATE/gh.log" 2>/dev/null || true; }
+any_close() { grep -cE '^issue close' "$STATE/gh.log" 2>/dev/null || true; }
+
+# k1: criteria met => recorded, then closed once as completed with the comment.
+seed; printf '%s\n' "$REPLY_MET" > "$WORK/reply"
+run_cli --close-on-met
+[ "$RC" -eq 0 ] && pass "k1: exit 0" || fail "k1: rc=$RC ($(cat "$WORK/stderr"))"
+[ "$(closes)" = "1" ] && [ "$(any_close)" = "1" ] && pass "k1: exactly one close --reason completed" \
+  || fail "k1: closes=$(closes) any=$(any_close)"
+grep -qF 'automaattisen katselmuksen' "$STATE/close-comment.txt" 2>/dev/null \
+  && grep -qF 'avaa epic uudelleen' "$STATE/close-comment.txt" 2>/dev/null \
+  && pass "k1: close comment names the automatic review and the reopen" \
+  || fail "k1: close comment: $(cat "$STATE/close-comment.txt" 2>/dev/null)"
+[ "$(grep -nE '^issue (comment|close)' "$STATE/gh.log" | head -1 | grep -c 'issue comment')" = "1" ] \
+  && pass "k1: review comment written before the close" || fail "k1: write order: $(grep -E '^issue' "$STATE/gh.log")"
+grep -qF 'Runner sulkee epicin' "$STATE/comment-100.md" 2>/dev/null \
+  && ! grep -qF 'ei sulje epiciä' "$STATE/comment-100.md" \
+  && pass "k1: review comment says the runner closes" || fail "k1: review body: $(cat "$STATE/comment-100.md" 2>/dev/null)"
+
+# k2: findings => recorded, never closed.
+seed; printf '%s\n' "$REPLY_FINDINGS" > "$WORK/reply"
+run_cli --close-on-met
+[ "$RC" -eq 6 ] && [ "$(any_close)" = "0" ] && pass "k2: findings => exit 6, epic not closed" \
+  || fail "k2: rc=$RC closes=$(any_close)"
+
+# k3: launch failure => no writes, no close, exit 5 (the next tick retries).
+seed; printf '%s\n' "$REPLY_MET" > "$WORK/reply"; echo 127 > "$WORK/rc"
+run_cli --close-on-met
+[ "$RC" -eq 5 ] && [ "$(writes)" = "0" ] && [ "$(any_close)" = "0" ] \
+  && pass "k3: launch failure => exit 5, no writes, no close" || fail "k3: rc=$RC writes=$(writes) closes=$(any_close)"
+
+# k4: criteria met WITHOUT the flag => the pre-#446 comment, no close.
+seed; printf '%s\n' "$REPLY_MET" > "$WORK/reply"
+run_cli
+[ "$RC" -eq 0 ] && [ "$(any_close)" = "0" ] && grep -qF 'Runner **ei sulje epiciä**' "$STATE/comment-100.md" \
+  && pass "k4: no flag => no close, comment unchanged" || fail "k4: rc=$RC closes=$(any_close)"
+
+# k5: a failed close => exit 8 (comment landed, epic stays open).
+seed; printf '%s\n' "$REPLY_MET" > "$WORK/reply"; : > "$STATE/fail/close"
+run_cli --close-on-met
+[ "$RC" -eq 8 ] && [ "$(comments)" = "1" ] && pass "k5: failed close => exit 8, comment recorded" \
+  || fail "k5: rc=$RC comments=$(comments)"
+grep -qF 'close it by hand' "$WORK/stderr" && pass "k5: the failure is reported" || fail "k5: stderr: $(cat "$WORK/stderr")"
+
+# k6: --dry-run => would close, nothing written.
+seed; printf '%s\n' "$REPLY_MET" > "$WORK/reply"
+run_cli --dry-run --close-on-met
+[ "$RC" -eq 0 ] && [ "$(writes)" = "0" ] && [ "$(any_close)" = "0" ] \
+  && printf '%s\n' "$OUT" | grep -qF 'would close epic #100' \
+  && pass "k6: dry-run => would close, no writes" || fail "k6: rc=$RC writes=$(writes) out=$OUT"
+
+# k7: marker already present => no agent, no close (once-only).
+seed OPEN '[{"name":"epic"},{"name":"epic-complete"}]' \
+  '[{"body":"<!-- run-issues:epic-review -->\n## old review","author":{"login":"bot"}}]'
+printf '%s\n' "$REPLY_MET" > "$WORK/reply"
+run_cli --close-on-met
+[ "$RC" -eq 0 ] && [ "$(agent_calls)" = "0" ] && [ "$(any_close)" = "0" ] \
+  && pass "k7: reviewed epic => no agent, no close" || fail "k7: rc=$RC agent=$(agent_calls) closes=$(any_close)"
+
 # --- usage ----------------------------------------------------------------------
 bash "$CLI" >/dev/null 2>&1; [ "$?" -eq 1 ] && pass "usage: no epic => exit 1" || fail "usage: no epic"
 bash "$CLI" 100 --bogus >/dev/null 2>&1; [ "$?" -eq 1 ] && pass "usage: unknown flag => exit 1" || fail "usage: flag"
 
-# --- (j) source-level: no close / merge / git writes ---------------------------
+# --- (j) source-level: no direct close / merge / git writes ---------------------
+# The only close goes through close_issue_completed (lib/issue.sh), behind
+# --close-on-met (k).
 if grep -nE 'issue close|pr merge|git (push|commit)' "$CLI" | grep -v '^[0-9]*:#' | grep -q .; then
   fail "j: epic-review.sh contains a close/merge/git write"
 else
