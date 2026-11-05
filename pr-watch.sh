@@ -1289,12 +1289,14 @@ _pr_mark_needs_human() {
 #   rebase_conflict          — the AI could not resolve the rebase conflict
 #   ci_repair_failed         — the CI-repair agent could not turn CI green
 #   <gate>_gate_failed       — a merge gate held the PR (e.g. security_gate_failed)
-# An empty head becomes `unknown`. The caller keeps its own state_finalize and
+# An empty or non-hex head becomes `unknown`. The caller keeps its own state_finalize and
 # path-specific event (their states and reasons differ, and scan_candidates
 # re-emits on them); pr_held comes in addition. All steps are best-effort.
 _pr_hold() {
   local pr_num="$1" reason="$2" head="${3:-unknown}" body="$4" run_dir="${5:-}"
-  [ -n "$head" ] || head="unknown"
+  # A non-hex head (empty, or a caller's `?` placeholder) would make the marker
+  # unparseable for status.sh, so it is normalised to the documented `unknown`.
+  case "$head" in ''|*[!0-9a-f]*) head="unknown" ;; esac
   _pr_mark_needs_human "$pr_num"
   if [ -n "$run_dir" ] && [ -d "$run_dir" ]; then
     state_event "$run_dir" "pr_held" "pr=$pr_num" "reason=$reason" "head=$head"
