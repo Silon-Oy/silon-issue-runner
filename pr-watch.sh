@@ -131,6 +131,14 @@
 #                                        failures (e.g. the sibling listing's
 #                                        403/404) in a row before the PR is held
 #                                        for a human instead of retried.
+#   PR_WATCH_MERGE_FAIL_MAX              default 3 — refused merge attempts
+#                                        (`gh pr merge` failing with both
+#                                        strategies) on the SAME head before the
+#                                        PR is held for a human (needs-human +
+#                                        one comment quoting GitHub's reason)
+#                                        instead of retried every tick. A new
+#                                        head starts from zero; removing
+#                                        needs-human re-arms the run.
 #   PR_WATCH_ENABLE_DATA_MIGRATION_GATE  default 0 — OFF. When 1, before the merge
 #                                        gates (issue #409) the PR's diff is
 #                                        scanned DETERMINISTICALLY (no agent) for
@@ -157,7 +165,9 @@
 #   2  scan found no candidate
 #   3  lock race lost (another watcher/orchestrator holds the issue)
 #   4  not mergeable yet (reporting; safe to retry next poll)
-#   5  merge failed
+#   5  merge failed — retried on the next poll; after PR_WATCH_MERGE_FAIL_MAX
+#      refusals on the same head the PR is held for a human instead
+#      (needs-human label + comment, run blocked/merge_failed_pr_<n>)
 #   6  conflict needs a human (AI could not resolve / CI red — rebase aborted or
 #      left for inspection, PR commented, needs-human label added)
 #   7  post-merge migration failed
@@ -299,6 +309,8 @@ PR_WATCH_REVIEW_HOLD_MIN_SEVERITY="${PR_WATCH_REVIEW_HOLD_MIN_SEVERITY:-medium}"
 PR_WATCH_GATE_TRIGGER_FAIL_MAX="${PR_WATCH_GATE_TRIGGER_FAIL_MAX:-3}"
 PR_WATCH_ENABLE_DATA_MIGRATION_GATE="${PR_WATCH_ENABLE_DATA_MIGRATION_GATE:-0}"
 case "$PR_WATCH_GATE_TRIGGER_FAIL_MAX" in ''|*[!0-9]*|0) PR_WATCH_GATE_TRIGGER_FAIL_MAX=3 ;; esac
+PR_WATCH_MERGE_FAIL_MAX="${PR_WATCH_MERGE_FAIL_MAX:-3}"
+case "$PR_WATCH_MERGE_FAIL_MAX" in ''|*[!0-9]*|0) PR_WATCH_MERGE_FAIL_MAX=3 ;; esac
 PR_WATCH_CODEX_CMD_DEFAULT="codex"
 PR_WATCH_CODEX_CMD="${PR_WATCH_CODEX_CMD:-$PR_WATCH_CODEX_CMD_DEFAULT}"
 PR_WATCH_MERGE_LABEL="${PR_WATCH_MERGE_LABEL:-auto-merge}"
@@ -440,6 +452,8 @@ scan_candidates() {
     host=$(run_field "$rid" '.host')
     # Emit completed runs, PLUS runs a handover left for a human to un-stick:
     #   - blocked / ci_repair_failed*      (issue #45, symptom B)
+    #   - blocked / merge_failed*          (a merge refused on the same head
+    #                                      PR_WATCH_MERGE_FAIL_MAX times)
     #   - pr_conflicted / ci_red_after_resolution* | rebase_conflict*
     #                                      (issue #276, symptom B)
     # Both must return to the scan so a PR whose CI has since gone green (human
@@ -477,9 +491,10 @@ scan_candidates() {
       blocked)
         reason=$(run_field "$rid" '.blocked_reason')
         case "$reason" in
-          # *_gate_failed*: a merge-gate hold (issue #334), re-armed like the
-          # CI-repair handover once a human removes needs-human.
-          ci_repair_failed*|*_gate_failed*) : ;;
+          # *_gate_failed*: a merge-gate hold (issue #334), and merge_failed*:
+          # the repeated-refusal hold — both re-armed like the CI-repair
+          # handover once a human removes needs-human.
+          ci_repair_failed*|*_gate_failed*|merge_failed*) : ;;
           *) continue ;;
         esac
         ;;
@@ -579,11 +594,17 @@ watch_one() {
   # error message" (see gh_route). Swallowing it here defeated exactly that — the
   # first call to fail was the one call whose reason went missing (issue #279).
   if ! pr_json=$(gh_route pr view "$pr_num" \
-        --json state,mergeable,mergeStateStatus,labels,statusCheckRollup,headRefName,baseRefName); then
+        --json state,mergeable,mergeStateStatus,labels,statusCheckRollup,isDraft,headRefName,headRefOid,baseRefName); then
     log "gh pr view failed for PR #$pr_num"
     _release
     return 4
   fi
+  # The head this snapshot describes. It keys the once-per-head skip records
+  # (pr_skip_is_repeat) and the refused-merge count (pr_merge_failures); empty
+  # (a payload without it) only means "never a repeat", so it fails towards
+  # logging and retrying, never towards silence or a hold.
+  local head_sha
+  head_sha=$(jq -r '.headRefOid // empty' <<<"$pr_json" 2>/dev/null || true)
   # Whether this PR had CI checks before any push this invocation makes: if it
   # did, the repo has CI and an empty rollup after the push is never "checkless"
   # (pr_ci_wait_state). Read once from the snapshot already in hand.
@@ -604,16 +625,27 @@ watch_one() {
   # identify the handover states (blocked/ci_repair_failed*, pr_conflicted/
   # ci_red_after_resolution*, pr_conflicted/rebase_conflict*), so gating on the
   # reason alone is sufficient.
+  #
+  # The hold is logged and recorded ONCE per head, not on every poll (§5.7): the
+  # watcher still has to read the PR each tick to see the label go, but an
+  # identical skip line + state.jsonl event every 300 s told nobody anything
+  # (measured: 945 such lines in three and a half days on one machine).
+  local rearmed=0
   case "$run_blocked_reason" in
-    ci_repair_failed*|ci_red_after_resolution*|rebase_conflict*|*_gate_failed*)
+    ci_repair_failed*|ci_red_after_resolution*|rebase_conflict*|*_gate_failed*|merge_failed*)
       if pr_has_label "$pr_json" needs-human; then
-        log "PR #$pr_num held by needs-human (automation handover) — skipping until a human removes the label"
-        [ -n "$run_dir" ] && [ -d "$run_dir" ] && \
-          state_event "$run_dir" "pr_watch_skipped" "pr=$pr_num" "reason=needs_human_held"
+        if [ -n "$run_dir" ] && [ -d "$run_dir" ] \
+           && pr_skip_is_repeat "$run_dir/state.jsonl" needs_human_held "$head_sha"; then
+          : # already logged and recorded for this head
+        else
+          log "PR #$pr_num held by needs-human (automation handover) — skipping until a human removes the label"
+          [ -n "$run_dir" ] && [ -d "$run_dir" ] && \
+            state_event "$run_dir" "pr_watch_skipped" "pr=$pr_num" "reason=needs_human_held" "head=$head_sha"
+        fi
         _release
         return 4
       fi
-      log "PR #$pr_num re-armed after handover (needs-human removed) — re-examining"
+      rearmed=1
       ;;
   esac
 
@@ -629,7 +661,18 @@ watch_one() {
   if [ "$decision" = "FIX_CI" ] && ! pr_ci_repair_preflight; then
     decision="WAIT_CI"
   fi
-  log "PR #$pr_num classified: $decision"
+  # A draft on a head already recorded as a draft is a pure repeat: nothing is
+  # logged or written (the first SKIP_DRAFT of each head was). Any other
+  # decision — the draft marked ready, a new head — is logged as before.
+  local repeat_skip=0
+  if [ "$decision" = "SKIP_DRAFT" ] && [ -n "$run_dir" ] && [ -d "$run_dir" ] \
+     && pr_skip_is_repeat "$run_dir/state.jsonl" SKIP_DRAFT "$head_sha"; then
+    repeat_skip=1
+  fi
+  if [ "$repeat_skip" != 1 ]; then
+    [ "$rearmed" = 1 ] && log "PR #$pr_num re-armed after handover (needs-human removed) — re-examining"
+    log "PR #$pr_num classified: $decision"
+  fi
 
   # state.jsonl noise gate (issue #65). A closed PR stays SKIP_CLOSED forever,
   # yet the pr_watch_started / pr_classified / pr_watch_skipped trio used to be
@@ -652,11 +695,13 @@ watch_one() {
   elif [ "$decision" = "SKIP_CLOSED" ] && [ -n "$run_dir" ] && [ -d "$run_dir" ] \
      && [ "$(pr_last_decision "$run_dir/state.jsonl")" = "SKIP_CLOSED" ]; then
     emit_events=0
+  elif [ "$repeat_skip" = 1 ]; then
+    emit_events=0
   fi
 
   if [ "$emit_events" = 1 ] && [ -n "$run_dir" ] && [ -d "$run_dir" ]; then
     state_event "$run_dir" "pr_watch_started" "pr=$pr_num"
-    state_event "$run_dir" "pr_classified" "pr=$pr_num" "decision=$decision"
+    state_event "$run_dir" "pr_classified" "pr=$pr_num" "decision=$decision" "head=$head_sha"
   fi
 
   # ----- P4: Decide -------------------------------------------------------
@@ -691,6 +736,19 @@ watch_one() {
       # regardless of emit_events); emit_events=0 keeps it out of state.jsonl so a
       # transient failure never becomes pr_last_decision history.
       log "PR #$pr_num: could not read PR state (empty/partial payload — fetch failed?); skipping this tick, not recording"
+      _release
+      return 4
+      ;;
+    SKIP_DRAFT)
+      # Before every action: no rebase, CI repair, gate review or merge attempt
+      # on a draft — GitHub refuses the merge, and retrying it every tick was
+      # the loop this branch exists for. The record carries the head, so the
+      # next tick on the same head is silent (repeat_skip above).
+      if [ "$emit_events" = 1 ]; then
+        log "PR #$pr_num is a draft (head ${head_sha:-unknown}) — not rebasing, repairing or merging until it is marked ready for review"
+        [ -n "$run_dir" ] && [ -d "$run_dir" ] && \
+          state_event "$run_dir" "pr_watch_skipped" "pr=$pr_num" "reason=SKIP_DRAFT" "head=$head_sha"
+      fi
       _release
       return 4
       ;;
@@ -821,8 +879,7 @@ watch_one() {
       log "PR #$pr_num: rebase merge failed (merge commit on branch?) — retrying with --merge: ${merge_out:-<no output>}"
       if ! merge_out=$(gh_route pr merge "$pr_num" --merge ${head_args[@]+"${head_args[@]}"} 2>&1); then
         log "merge failed for PR #$pr_num: ${merge_out:-<no output>}"
-        [ -n "$run_dir" ] && [ -d "$run_dir" ] && \
-          state_event "$run_dir" "pr_watch_skipped" "pr=$pr_num" "reason=merge_failed"
+        _pr_merge_failed "$pr_num" "$run_dir" "${PR_GATE_HEAD_SHA:-$head_sha}" "$merge_out"
         _release
         return 5
       fi
@@ -1135,6 +1192,47 @@ _pr_mark_needs_human() {
     || log "could not ensure needs-human label for PR #$pr_num"
   ( cd "$REPO_ROOT" && labels_add "$PR_OWNER_REPO" "$pr_num" needs-human ) \
     || log "could not add needs-human label to PR #$pr_num"
+}
+
+# _pr_merge_failed <pr-number> <run-dir> <head-sha> <gh-output> — record one
+# refused merge (both strategies failed) and, once PR_WATCH_MERGE_FAIL_MAX of
+# them sit on the same head, hold the PR for a human instead of retrying it.
+#
+# A refusal that repeats on an unchanged head does not change on the next tick
+# by itself (a branch rule, a missing permission, a PR condition the snapshot
+# does not show), so retrying it forever only feeds the log and the API quota:
+# before SKIP_DRAFT existed, one draft PR was merge-attempted 233 times this way.
+# One refusal is not yet proof (a transient GitHub error), hence the cap. The
+# count is per head (pr_merge_failures), so a push starts from zero, and the
+# hold is the CI-repair handover's idiom: needs-human, blocked with a reason
+# scan_candidates re-emits (merge_failed_pr_<n>), one comment. Removing the
+# label re-arms the run. Without a run-dir or a head nothing can be counted, and
+# the plain retry of rc 5 stays.
+_pr_merge_failed() {
+  local pr_num="$1" run_dir="$2" head="$3" out="$4" why fails body
+  [ -n "$run_dir" ] && [ -d "$run_dir" ] || return 0
+  # One bounded line: the record and the comment quote GitHub's own reason.
+  why=$(printf '%s' "${out:-<no output>}" | tr '\n\r\t' '   ' | cut -c1-300)
+  state_event "$run_dir" "pr_watch_skipped" "pr=$pr_num" "reason=merge_failed" "head=$head" "why=$why"
+  fails=$(pr_merge_failures "$run_dir/state.jsonl" "$head")
+  [ -n "$head" ] || return 0
+  if [ "$fails" -lt "$PR_WATCH_MERGE_FAIL_MAX" ]; then
+    log "PR #$pr_num: merge refused on head $head ($fails/$PR_WATCH_MERGE_FAIL_MAX) — retrying next poll"
+    return 0
+  fi
+  log "PR #$pr_num: merge refused $fails times on head $head — holding for a human instead of retrying every poll"
+  _pr_mark_needs_human "$pr_num"
+  state_finalize "$run_dir" "blocked" "merge_failed_pr_$pr_num"
+  state_event "$run_dir" "pr_merge_held" "pr=$pr_num" "head=$head" "attempts=$fails" "why=$why"
+  # The backticks are a literal Markdown code fence, not a command substitution.
+  # shellcheck disable=SC2016
+  body=$(printf '%s\n\n```\n%s\n```\n\n%s\n\n%s\n' \
+    "PR-valvoja yritti mergetä tämän PR:n headin \`$head\` $fails kertaa, ja GitHub kieltäytyi joka kerta:" \
+    "$why" \
+    "PR:ää **ei mergetty**, eikä samaa yritystä enää toisteta joka kierroksella. Korjaa syy (esimerkiksi haarasääntö, oikeudet tai PR:n tila) tai pushaa uusi commit, ja poista sitten \`needs-human\`-label: valvoja yrittää mergeä uudelleen." \
+    "(Raja: \`PR_WATCH_MERGE_FAIL_MAX\` = $PR_WATCH_MERGE_FAIL_MAX kieltäytymistä samalla headilla.)")
+  printf '%s' "$body" | gh_route pr comment "$pr_num" --body-file - || \
+    log "failed to post merge-hold comment on PR #$pr_num"
 }
 
 # _pr_publish_and_revalidate <pr-number> <run-id> <run-dir> <worktree> <branch> [base-ref]

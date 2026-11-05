@@ -76,7 +76,7 @@ seed_run() {
 }
 
 # A red, BLOCKED, labelled PR payload (=> FIX_CI when repair is ON).
-PR_VIEW_RED='{"state":"OPEN","mergeable":"MERGEABLE","mergeStateStatus":"BLOCKED",
+PR_VIEW_RED='{"state":"OPEN","isDraft":false,"mergeable":"MERGEABLE","mergeStateStatus":"BLOCKED",
  "labels":[{"name":"auto-merge"}],
  "statusCheckRollup":[{"__typename":"CheckRun","name":"e2e","status":"COMPLETED","conclusion":"FAILURE"}],
  "headRefName":"feature/x","baseRefName":"main"}'

@@ -82,7 +82,7 @@ case "$1 $2" in
       exit "${GH_PRVIEW_RC}"
     fi
     cat <<'JSON'
-{"state":"OPEN","mergeable":"MERGEABLE","mergeStateStatus":"CLEAN",
+{"state":"OPEN","isDraft":false,"mergeable":"MERGEABLE","mergeStateStatus":"CLEAN",
  "labels":[{"name":"auto-merge"}],"statusCheckRollup":[],"headRefName":"feature/x"}
 JSON
     ;;

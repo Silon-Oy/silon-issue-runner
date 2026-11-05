@@ -54,7 +54,13 @@
 #   RUN_ISSUES_DIGEST_MIN_CLASS   default --min-class
 #   RUN_ISSUES_DIGEST_MAX_ROWS    per-group row cap before "…ja M muuta" (10)
 #   RUN_ISSUES_DIGEST_SUBJECT_PREFIX  subject prefix (default "run-issues -kooste")
-#   RUN_ISSUES_DIGEST_GWS         gws command (default "gws"); test injection point
+#   RUN_ISSUES_DIGEST_GWS         send command (default "gws"): a command plus
+#                                 optional fixed leading arguments, split on
+#                                 whitespace into an argv (no eval, no globbing,
+#                                 no shell quoting) — so a wrapper that takes an
+#                                 account first works: "<wrapper> <account>".
+#                                 `gmail +send …` is appended. Test injection
+#                                 point too.
 #   RUN_ISSUES_DIGEST_STATE_FILE  fingerprint file (default
 #                                 ${XDG_STATE_HOME:-$HOME/.local/state}/run-issues/last-digest.sha)
 #   RUN_ISSUES_DIGEST_FIX_RATE    1 = --fix-rate on by default (default 0)
@@ -75,7 +81,8 @@ if [ -f "$DIGEST_ENV_FILE" ]; then
 fi
 
 usage() {
-  sed -n '2,62p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  # The header comment, up to the first blank line (no hard-coded line range).
+  sed -n '2,/^$/p' "${BASH_SOURCE[0]}" | sed -e '/^$/d' -e 's/^# \{0,1\}//'
 }
 die_usage() {
   printf 'status-digest.sh: %s\n' "$1" >&2
@@ -121,6 +128,12 @@ MAX_ROWS="${RUN_ISSUES_DIGEST_MAX_ROWS:-10}"
 case "$MAX_ROWS" in ''|*[!0-9]*) MAX_ROWS=10 ;; esac
 SUBJECT_PREFIX="${RUN_ISSUES_DIGEST_SUBJECT_PREFIX:-run-issues -kooste}"
 GWS_CMD="${RUN_ISSUES_DIGEST_GWS:-gws}"
+# The same token convention as the package's other command settings
+# (RUN_ISSUES_CLAUDE_CMD, PR_WATCH_CODEX_CMD): whitespace-separated words. `read
+# -a` splits without pathname expansion, so a word is never globbed into file
+# names, and nothing is eval'd. A blank value falls back to the default.
+read -r -a GWS_ARGV <<<"$GWS_CMD"
+[ "${#GWS_ARGV[@]}" -gt 0 ] || GWS_ARGV=(gws)
 STATE_FILE="${RUN_ISSUES_DIGEST_STATE_FILE:-${XDG_STATE_HOME:-$HOME/.local/state}/run-issues/last-digest.sha}"
 FIX_RATE="${OPT_FIX_RATE:-${RUN_ISSUES_DIGEST_FIX_RATE:-0}}"
 FIX_WINDOW_DAYS="${RUN_ISSUES_DIGEST_FIX_WINDOW_DAYS:-14}"
@@ -540,13 +553,18 @@ fi
 
 # Deliver. gws is opt-in: without it, or without a recipient, fall back to
 # stdout and treat that as a successful delivery to the pipe channel.
-if [ -n "$TO" ] && command -v "$GWS_CMD" >/dev/null 2>&1; then
-  if "$GWS_CMD" gmail +send --to "$TO" --subject "$SUBJECT" --body "$BODY" >/dev/null 2>&1; then
+if [ -n "$TO" ] && command -v "${GWS_ARGV[0]}" >/dev/null 2>&1; then
+  send_rc=0
+  "${GWS_ARGV[@]}" gmail +send --to "$TO" --subject "$SUBJECT" --body "$BODY" >/dev/null 2>&1 || send_rc=$?
+  if [ "$send_rc" -eq 0 ]; then
     write_state "$NOW_EPOCH" || true
     printf 'status-digest.sh: sent to %s\n' "$TO" >&2
     exit 0
   else
-    printf 'status-digest.sh: gws send failed — body follows on stdout\n' >&2
+    # The command and its exit code, not its output: gws can echo the
+    # recipient and account details, which stay out of the log.
+    printf 'status-digest.sh: gws send failed (%s exited %s) — body follows on stdout\n' \
+      "${GWS_ARGV[0]}" "$send_rc" >&2
     printf '%s\n' "$BODY"
     exit 3
   fi
@@ -556,7 +574,7 @@ else
   if [ -z "$TO" ]; then
     printf 'status-digest.sh: no recipient (set --to or RUN_ISSUES_DIGEST_TO) — body follows on stdout\n' >&2
   else
-    printf 'status-digest.sh: %s not found — body follows on stdout\n' "$GWS_CMD" >&2
+    printf 'status-digest.sh: %s not found — body follows on stdout\n' "${GWS_ARGV[0]}" >&2
   fi
   printf '%s\n' "$BODY"
   write_state "$NOW_EPOCH" || true

@@ -146,7 +146,8 @@ _STATUS_CLASSIFY_JQ='
             elif $v == "SKIP_NO_LABEL" then
               {class:"attention", class_reason:"pr_unlabelled", class_confidence:"high"}
             elif ($v == "WAIT_CI" or $v == "WAIT_DIRTY" or $v == "REBASE"
-                  or $v == "MERGE" or $v == "FIX_CI" or $v == "SKIP_BLOCKED") then
+                  or $v == "MERGE" or $v == "FIX_CI" or $v == "SKIP_BLOCKED"
+                  or $v == "SKIP_DRAFT") then
               {class:"pr_in_flight", class_reason:"pr_open_waiting", class_confidence:"high"}
             else
               {class:"pr_in_flight", class_reason:"pr_state_unknown", class_confidence:"low"}

@@ -307,7 +307,10 @@ Mitattu: 331 ajoa, 314 luokassa `cleanup`, **309 worktreetä levyllä = 166,9 GB
 
 Yksi rivi per ohitettu tikki, ei per kutsu: alkuperäinen häiriö kirjoitti **1754 identtistä
 riviä** eikä yksikään ollut signaali. Sama periaate: `SKIP_CLOSED`in ensimmäinen siirtymä
-kirjataan, toisto vaietaan.
+kirjataan, toisto vaietaan, ja headiin sidottu ohitus (luonnos, `needs-human`-pidätys) kirjataan
+kerran per head (`pr_skip_is_repeat`). **Luonnosta ei tunnista merge-tilasta:** GitHub raportoi
+luonnoksen `CLEAN`/`MERGEABLE`na, joten vain `isDraft` estää mergeyrityksen (mitattu 233
+torjuttua yritystä yhdelle PR:lle).
 
 **Poikkeus, joka on yhtä tärkeä:** epäonnistunut haku (`SKIP_UNKNOWN`) on aina lokitettava
 mutta **ei koskaan kirjattava `state.jsonl`iin päätöksenä**. Tyhjä payload tarkoittaa että haku

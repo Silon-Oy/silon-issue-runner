@@ -33,7 +33,7 @@ cat > "$BIN/gh" <<'SH'
 case "$1 $2" in
   "pr view")
     cat <<'JSON'
-{"state":"OPEN","mergeable":"MERGEABLE","mergeStateStatus":"CLEAN",
+{"state":"OPEN","isDraft":false,"mergeable":"MERGEABLE","mergeStateStatus":"CLEAN",
  "labels":[{"name":"auto-merge"}],"statusCheckRollup":[],"headRefName":"feature/x"}
 JSON
     ;;

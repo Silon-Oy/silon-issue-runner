@@ -224,6 +224,7 @@ if [ -f "$HTMLGH" ]; then
   presenti "verdict MERGE wording" "vahti mergeää seuraavalla tikillä" "$HTMLGH"
   presenti "verdict WAIT_CI wording" "odottaa CI:tä" "$HTMLGH"
   presenti "verdict SKIP_NO_LABEL wording" "ei auto-merge-labelia" "$HTMLGH"
+  presenti "verdict SKIP_DRAFT wording" "mergetään, kun PR merkitään valmiiksi" "$HTMLGH"
   presenti "CI green label" "CI vihreä" "$HTMLGH"
   presenti "CI red label" "CI punainen" "$HTMLGH"
 fi

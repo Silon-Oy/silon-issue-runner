@@ -3,8 +3,8 @@
 #
 # Pure decision logic, no GitHub access. Feeds mocked `gh pr view` JSON and
 # asserts the decision token. Enforces the core invariant: MERGE is only ever
-# returned when (merge label AND mergeable AND required-checks-green) all hold
-# together — where "required-checks-green" is ci==GREEN, or mergeStateStatus
+# returned when (merge label AND not a draft AND mergeable AND
+# required-checks-green) all hold together — where "required-checks-green" is ci==GREEN, or mergeStateStatus
 # UNSTABLE (GitHub's verdict that the required checks passed while a non-required
 # check is red/pending — issue #276, symptom C).
 #
@@ -21,11 +21,13 @@ export RUN_ISSUES_ENV_FILE="$HERE/.no-such-machine-env"
 PASS=0
 FAIL=0
 
-# mk <state> <mergeable> <mergeState> <label> <ci-conclusion>
+# mk <state> <mergeable> <mergeState> <label> <ci-conclusion> [<is-draft>]
 # Empty <label> => no labels; empty <ci> => empty rollup (= green, no checks).
+# <is-draft> is the JSON value of isDraft (default false).
 mk() {
-  jq -nc --arg s "$1" --arg m "$2" --arg ms "$3" --arg lbl "$4" --arg ci "$5" '
-    {state:$s, mergeable:$m, mergeStateStatus:$ms,
+  jq -nc --arg s "$1" --arg m "$2" --arg ms "$3" --arg lbl "$4" --arg ci "$5" \
+    --argjson d "${6:-false}" '
+    {state:$s, isDraft:$d, mergeable:$m, mergeStateStatus:$ms,
      labels: (if $lbl=="" then [] else [{name:$lbl}] end),
      statusCheckRollup: (if $ci=="" then [] else [{status:"COMPLETED", conclusion:$ci}] end)}'
 }
@@ -70,18 +72,37 @@ assert "partial-no-labels=SKIP_UNKNOWN" SKIP_UNKNOWN \
   '{"state":"OPEN","mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","statusCheckRollup":[]}' 0 "$L"
 assert "partial-no-rollup=SKIP_UNKNOWN" SKIP_UNKNOWN \
   '{"state":"OPEN","mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","labels":[]}'            0 "$L"
+# A payload without isDraft cannot say the PR is ready: a caller that did not
+# ask for the key must not read as "ready to merge".
+assert "partial-no-isDraft=SKIP_UNKNOWN" SKIP_UNKNOWN \
+  '{"state":"OPEN","mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","labels":[{"name":"auto-merge"}],"statusCheckRollup":[]}' 0 "$L"
 # Regression: genuine CLOSED/MERGED stay SKIP_CLOSED (blank state is the ONLY
 # unknown), and an OPEN PR with a COMPLETE payload but an empty labels array is
 # SKIP_NO_LABEL, NOT SKIP_UNKNOWN — an empty array is present, not missing.
 assert "genuine-closed=SKIP_CLOSED"    SKIP_CLOSED   "$(mk CLOSED MERGEABLE CLEAN $L SUCCESS)"  0 "$L"
 assert "open+empty-labels=SKIP_NO_LABEL" SKIP_NO_LABEL "$(mk OPEN MERGEABLE CLEAN '' SUCCESS)"  0 "$L"
 
+# --- drafts: GitHub reports a draft as CLEAN + MERGEABLE (its DRAFT merge state
+#     was retired), so isDraft alone holds it. A draft is never MERGE, never
+#     REBASE (no push onto a branch a human is still working on), never FIX_CI. ---
+assert "draft+clean+green=SKIP_DRAFT"     SKIP_DRAFT "$(mk OPEN MERGEABLE CLEAN  $L SUCCESS true)" 0 "$L"
+assert "draft+behind+resON=SKIP_DRAFT"    SKIP_DRAFT "$(mk OPEN MERGEABLE BEHIND $L SUCCESS true)" 1 "$L"
+assert "draft+red+repairON=SKIP_DRAFT"    SKIP_DRAFT "$(mk OPEN MERGEABLE CLEAN  $L FAILURE true)" 0 "$L" 1
+assert "draft+unstable=SKIP_DRAFT"        SKIP_DRAFT "$(mk OPEN MERGEABLE UNSTABLE $L FAILURE true)" 0 "$L" 1
+# Fail-closed: anything but an explicit false is a draft.
+assert "isDraft-null=SKIP_DRAFT"          SKIP_DRAFT "$(mk OPEN MERGEABLE CLEAN  $L SUCCESS null)" 0 "$L"
+# Ordering: closed and unlabelled keep their own verdicts on a draft.
+assert "draft+closed=SKIP_CLOSED"         SKIP_CLOSED   "$(mk CLOSED MERGEABLE CLEAN $L SUCCESS true)" 0 "$L"
+assert "draft+no-label=SKIP_NO_LABEL"     SKIP_NO_LABEL "$(mk OPEN MERGEABLE CLEAN '' SUCCESS true)" 0 "$L"
+# Marked ready: the same PR decides normally.
+assert "ready(was draft)=MERGE"           MERGE      "$(mk OPEN MERGEABLE CLEAN  $L SUCCESS false)" 0 "$L"
+
 # --- conflict resolution ON ---
 assert "label+behind+resON=REBASE" REBASE        "$(mk OPEN MERGEABLE BEHIND $L SUCCESS)"       1 "$L"
 assert "label+dirty+resON=REBASE"  REBASE        "$(mk OPEN CONFLICTING DIRTY $L SUCCESS)"      1 "$L"
 
 # --- pending CI check (real pending, not empty rollup) ---
-PENDING=$(jq -nc '{state:"OPEN",mergeable:"MERGEABLE",mergeStateStatus:"CLEAN",
+PENDING=$(jq -nc '{state:"OPEN",isDraft:false,mergeable:"MERGEABLE",mergeStateStatus:"CLEAN",
   labels:[{name:"auto-merge"}],statusCheckRollup:[{status:"IN_PROGRESS",conclusion:null}]}')
 assert "label+pending=WAIT_CI"     WAIT_CI       "$PENDING" 0 "$L"
 
@@ -116,29 +137,31 @@ assert "behind+red+resON+repairON=REBASE" REBASE "$(mk OPEN MERGEABLE BEHIND $L 
 # INVARIANT still holds with repair ON: FIX_CI is never MERGE.
 assert "red+repairON!=MERGE(is FIX)" FIX_CI "$(mk OPEN MERGEABLE CLEAN $L FAILURE)" 0 "$L" 1
 
-# --- INVARIANT: MERGE requires all three. Brute-force every combination of
-#     the three gate inputs and assert MERGE only with the all-true row. ---
-echo "--- invariant sweep: MERGE iff (label AND green AND mergeable) ---"
+# --- INVARIANT: MERGE requires all four. Brute-force every combination of
+#     the four gate inputs and assert MERGE only with the all-true row. ---
+echo "--- invariant sweep: MERGE iff (label AND not draft AND green AND mergeable) ---"
 for has_label in 0 1; do
-  for ci in SUCCESS FAILURE; do
-    for ms in CLEAN DIRTY; do
-      lbl=""; [ "$has_label" = "1" ] && lbl="$L"
-      mrg="MERGEABLE"; [ "$ms" = "DIRTY" ] && mrg="CONFLICTING"
-      j=$(mk OPEN "$mrg" "$ms" "$lbl" "$ci")
-      d=$(pr_decide "$j" 0 "$L")
-      should_merge=0
-      if [ "$has_label" = "1" ] && [ "$ci" = "SUCCESS" ] && [ "$ms" = "CLEAN" ]; then
-        should_merge=1
-      fi
-      if [ "$should_merge" = "1" ] && [ "$d" = "MERGE" ]; then
-        PASS=$((PASS + 1))
-      elif [ "$should_merge" = "0" ] && [ "$d" != "MERGE" ]; then
-        PASS=$((PASS + 1))
-      else
-        FAIL=$((FAIL + 1))
-        printf 'FAIL  invariant label=%s ci=%s ms=%s -> %s (should_merge=%s)\n' \
-          "$has_label" "$ci" "$ms" "$d" "$should_merge"
-      fi
+  for draft in true false; do
+    for ci in SUCCESS FAILURE; do
+      for ms in CLEAN DIRTY; do
+        lbl=""; [ "$has_label" = "1" ] && lbl="$L"
+        mrg="MERGEABLE"; [ "$ms" = "DIRTY" ] && mrg="CONFLICTING"
+        j=$(mk OPEN "$mrg" "$ms" "$lbl" "$ci" "$draft")
+        d=$(pr_decide "$j" 0 "$L")
+        should_merge=0
+        if [ "$has_label" = "1" ] && [ "$draft" = "false" ] && [ "$ci" = "SUCCESS" ] && [ "$ms" = "CLEAN" ]; then
+          should_merge=1
+        fi
+        if [ "$should_merge" = "1" ] && [ "$d" = "MERGE" ]; then
+          PASS=$((PASS + 1))
+        elif [ "$should_merge" = "0" ] && [ "$d" != "MERGE" ]; then
+          PASS=$((PASS + 1))
+        else
+          FAIL=$((FAIL + 1))
+          printf 'FAIL  invariant label=%s draft=%s ci=%s ms=%s -> %s (should_merge=%s)\n' \
+            "$has_label" "$draft" "$ci" "$ms" "$d" "$should_merge"
+        fi
+      done
     done
   done
 done
@@ -225,7 +248,7 @@ SH
 # Empty payload (soft fetch failure) => SKIP_UNKNOWN, not recorded.
 run_unknown_case "empty payload -> not recorded"   ""                                        0
 # Genuine closed PR => SKIP_CLOSED, IS recorded (first transition) — the contrast.
-run_unknown_case "closed PR -> recorded (contrast)" '{"state":"CLOSED","mergeable":"UNKNOWN","mergeStateStatus":"UNKNOWN","labels":[],"statusCheckRollup":[]}' 1
+run_unknown_case "closed PR -> recorded (contrast)" '{"state":"CLOSED","isDraft":false,"mergeable":"UNKNOWN","mergeStateStatus":"UNKNOWN","labels":[],"statusCheckRollup":[]}' 1
 
 echo "----------------------------------------"
 printf 'pr-watch-decision: %d passed, %d failed\n' "$PASS" "$FAIL"

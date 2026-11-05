@@ -61,7 +61,7 @@ tarkoittaa ja miten symlink-koetus toimii Windowsissa: [`README.md`](../README.m
 | 2 | Skannaus ei löytänyt ehdokasta |
 | 3 | Lukkokilpailu hävitty (toinen vahti tai orkestraattori pitää issueta) |
 | 4 | Ei vielä mergettävissä (turvallista yrittää seuraavalla kierroksella) |
-| 5 | Merge epäonnistui |
+| 5 | Merge epäonnistui — yritetään seuraavalla kierroksella. Kun GitHub on torjunut mergen samalla headilla `PR_WATCH_MERGE_FAIL_MAX` kertaa (oletus 3), PR pidätetään ihmiselle: `needs-human`-label, kommentti GitHubin syyllä ja ajo `blocked/merge_failed_pr_<n>`. Korjaa syy tai pushaa uusi commit ja poista label. Luonnos-PR:ää ei yritetä mergetä lainkaan (`SKIP_DRAFT`, exit 4), vaan se mergetään, kun se merkitään valmiiksi |
 | 6 | Konflikti vaatii ihmisen — AI ei ratkaissut tai CI punainen (`needs-human`-label + kommentti) |
 | 7 | Merge-jälkeinen migraatio epäonnistui |
 | 8 | Punainen CI vaatii ihmisen — AI ei korjannut, CI jäi punaiseksi tai yrityskatto täyttyi (`needs-human`-label + kommentti) |

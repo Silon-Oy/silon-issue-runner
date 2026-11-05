@@ -90,7 +90,7 @@ assert "SKIP_CLOSED=cleanup/pr_not_open" "cleanup pr_not_open high" $S \
   "$(mk status='"completed"' pr_local_verdict='"SKIP_CLOSED"')"
 assert "SKIP_NO_LABEL=attention/unlabelled" "attention pr_unlabelled high" $S \
   "$(mk status='"completed"' pr_local_verdict='"SKIP_NO_LABEL"')"
-for v in WAIT_CI WAIT_DIRTY REBASE MERGE FIX_CI SKIP_BLOCKED; do
+for v in WAIT_CI WAIT_DIRTY REBASE MERGE FIX_CI SKIP_BLOCKED SKIP_DRAFT; do
   assert "$v=pr_in_flight/pr_open_waiting" "pr_in_flight pr_open_waiting high" $S \
     "$(mk status='"completed"' pr_local_verdict="\"$v\"")"
 done
