@@ -564,15 +564,17 @@ lähde on koodin `${VAR:-oletus}`.
 | Muuttuja | Oletus | Vaikutus |
 |---|---|---|
 | `RUN_ISSUES_POLLER_ENV_FILE` | `$HOME/.config/run-issues/poller.env` | Konfiguraatiotiedoston polku |
-| `RUN_ISSUES_POLLER_HOSTS` | *(ei oletusta — pakollinen)* | Glob-kuviot, joita verrataan koneen lyhyeen konenimeen (`runner_host`, `lib/host.sh`). `*` sallii kaikki. Ei osumaa ⇒ poller exittaa 0. Asettamatta poller ei aja millään koneella, ja kertoo siitä yhdellä rivillä |
+| `RUN_ISSUES_POLLER_HOSTS` | *(ei oletusta — pakollinen)* | Glob-kuviot, joita verrataan koneen lyhyeen konenimeen. `*` sallii kaikki. Ei osumaa ⇒ poller exittaa 0. Asettamatta poller ei aja millään koneella, ja kertoo siitä yhdellä rivillä |
 | `RUN_ISSUES_WATCHLIST` | *(tyhjä)* | Watchlistin polku; asetettuna ainoa ehdokas |
-| `RUN_ISSUES_LOG_DIR` | macOS: `$HOME/Library/Logs`; muut: `${XDG_STATE_HOME:-$HOME/.local/state}/run-issues/logs` | Pollerien lokihakemisto. Oletus haarautuu `uname -s`:llä (`lib/paths.sh`) |
+| `RUN_ISSUES_LOG_DIR` | macOS: `$HOME/Library/Logs`; muut: `${XDG_STATE_HOME:-$HOME/.local/state}/run-issues/logs` | Pollerien lokihakemisto |
 | `RUN_ISSUES_CLEAN_LABEL` | `auto-clean` | Label, joka laukaisee siivouksen |
 | `RUN_ISSUES_RESET_LABEL` | `auto-reset` | Label, joka laukaisee nollauksen: sama purku kuin siivouksessa, mutta issue jää auki |
 | `RUN_ISSUES_PICK_BLOCKED_PROBES` | `20` | Montako poimintaehdokasta enintään tarkistetaan estojen varalta per tikki (#133) |
 | `RUN_ISSUES_RATE_LIMIT_BACKOFF` | `1` | `0` poistaa GitHubin kutsurajan perääntymisen käytöstä (#126). Oletuksena pollerit odottavat kasvavan ajan (5→60 min) rajaan törmättyään, koska torjuttu pyyntö pidentää estoa |
-| `RUN_ISSUES_CLEAN_SCAN_LIMIT` | `200` | Purkulabelin (`auto-clean` ja `auto-reset`) repo-laajuisen listauksen rivikatto (#124); ylittyessä kattamattomat issuet luetaan yksitellen ja lokiin tulee WARNING |
+| `RUN_ISSUES_CLEAN_SCAN_LIMIT` | `200` | Purkulabelin (`auto-clean` ja `auto-reset`) repo-laajuisen listauksen rivikatto (#124) |
 | `RUN_ISSUES_STALE_AFTER` | `3600` | Kuinka vanha ajo tulkitaan jumiutuneeksi ja tapetaan (6.6 f) |
+| `RUN_ISSUES_EPIC_AUTO_REVIEW` | `0` | `1` = valmis epic arvioidaan automaattisesti kerran |
+| `RUN_ISSUES_EPIC_AUTO_CLOSE_ON_MET` | `0` | `1` = täyttyneet kriteerit sulkevat epicin |
 | `RUN_ISSUES_SECURITY_AUDIT_INTERVAL_DAYS` | *(ei ajastusta)* | `security-audit.sh`-ajojen väli päivinä per repo. Repon `.security.audit_interval_days` voittaa (`0` = pois). Lasketaan `global_max_concurrent`-kattoon |
 
 ### PR-vahti

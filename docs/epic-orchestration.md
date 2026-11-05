@@ -483,8 +483,11 @@ muutokset **yhdessä** epicin hyväksyntäkriteerit. `epic-review.sh <N>` (komen
 `/issue-runner:epic-review`) vastaa siihen: se kokoaa aineiston (`epic_review_collect`, #272),
 ajaa katselmusagentin (`epic_review_run`, #273) ja kirjaa tuloksen epicille.
 
-- **Ihmisen käynnistämä opt-in-pinta.** Poller ei kutsu sitä: `epic_process_one` ja
-  `scan_epics` ovat ennallaan, eikä `epic-complete` käynnistä katselmusta.
+- **Opt-in-pinta.** Oletuksena ihminen käynnistää sen. Kun `poller.env` asettaa
+  `RUN_ISSUES_EPIC_AUTO_REVIEW=1` (#446), `epic_process_one` nimeää valmiin, vielä
+  arvioimattoman epicin, ja poller käynnistää `epic-review.sh`:n tmuxiin enintään kerran tikissä
+  (`global_max_concurrent`- ja käyttörajaportin takana). Tikki ei odota agenttia, ja skripti
+  lukee koneen env-tiedoston itse, koska poller ei lue sitä.
 - **Suunnittele–sovella.** Epic olemassa, avoin, `epic`-label, lapsia ≥ 1, aineisto luettavissa
   ja agentilta tuomio — vasta sitten ensimmäinen kirjoitus. Yksikin kieltäytyminen ⇒ nolla
   muutosta. `--dry-run` ajaa agentin (raportti tarvitsee tuomion) muttei kirjoita mitään.
@@ -497,7 +500,11 @@ ajaa katselmusagentin (`epic_review_run`, #273) ja kirjaa tuloksen epicille.
   kirjoiteta. Uusi katselmus vaatii kommentin poistamisen.
 - **Käynnistysvirhe ei ole tuomio** (CLAUDE.md §9): ei kommenttia, ei labelia — seuraava ajo
   yrittää uudelleen.
-- Ei sulje epiciä, ei koske lapsiin, ei mergeä eikä tee git-kirjoituksia. Exit-koodit:
+- **Sulku vain lipulla `--close-on-met`** (poller välittää sen, kun
+  `RUN_ISSUES_EPIC_AUTO_CLOSE_ON_MET=1`): kriteerit täyttyvät ⇒ ensin katselmuskommentti, sitten
+  sulku tilaan `completed` kommentilla, joka kertoo automaattisesta arviosta ja uudelleenavauksesta.
+  Löydökset tai käynnistysvirhe eivät sulje koskaan; epäonnistunut sulku jättää epicin auki (exit 8).
+- Ei koske lapsiin, ei mergeä eikä tee git-kirjoituksia. Exit-koodit:
   [`docs/troubleshooting.md`](troubleshooting.md).
 
 ## 5. `/issue-runner:run-epic`-komennon UX

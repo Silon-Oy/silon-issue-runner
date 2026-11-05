@@ -446,6 +446,8 @@ virhe.** Tämä on koko listan kantava sääntö.
 | `PR_WATCH_ENABLE_DATA_MIGRATION_GATE` | poller nostaa `1`:ksi | datan tuhoava migraatio mergeytyy ilman ihmistä |
 | Auditointilöydösten tarkistus | poller nostaa `RUN_ISSUES_AUDIT_VERIFY=1` | löydös kirjoitetaan tarkistamatta |
 | Cycle reviewn havaintoissuet | poller nostaa `RUN_ISSUES_OBSERVED_DEFECTS=1` | havainto jää vain `.out`-tiedostoon |
+| Epicin automaattinen arvio | `RUN_ISSUES_EPIC_AUTO_REVIEW=1` | valmis epic odottaa käsin ajettua `epic-review.sh`:ta |
+| Epicin sulku täyttyneillä kriteereillä | `RUN_ISSUES_EPIC_AUTO_CLOSE_ON_MET=1` | arvio kirjataan, epic jää auki |
 | Tietoturva-auditoinnin ajastus | `security_audit_interval_days`: repo > watchlist > `poller.env` | repoa ei auditoida |
 | Koherenssiauditoinnin ajastus | `coherence_audit_interval_days`: sama ketju | repoa ei auditoida |
 | Laatuauditoinnin ajastus | `quality_audit_interval_days`: sama ketju | repoa ei auditoida |

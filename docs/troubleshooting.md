@@ -175,9 +175,11 @@ lapsiajot delegoimalla `stop-run.sh`:lle ja vapauttaa jonossa olevat poistamalla
 | 5 | Ei tuomiota — katselmusagentti ei käynnistynyt, aikakatkesi tai ei tuottanut jäsennettävää tulosta. Mitään ei kirjoitettu, joten uusi ajo yrittää uudelleen |
 | 6 | Löydöksiä — kommentti ja `epic-attention` kirjattu, tai kirjattaisiin (`--dry-run`) |
 | 7 | Tuomio saatiin, mutta GitHub-kirjoitus epäonnistui (label ja/tai kommentti). Jos kommentti ehti perille, marker vaientaa uudelleenajot — lisää puuttuva label käsin |
+| 8 | Kriteerit täyttyvät ja tulos kirjattiin, mutta epicin sulkeminen epäonnistui (`--close-on-met`). Epic jää auki, eikä marker päästä arviota toistumaan — sulje epic käsin |
 
-`epic-review.sh` on ihmisen käynnistämä: poller ei kutsu sitä. Se **ei sulje epiciä**, ei koske
-lapsiin eikä mergeä. Rakenne ja kertaluontoisuus: [`epic-orchestration.md`](epic-orchestration.md) §4.4.
+`epic-review.sh` on oletuksena ihmisen käynnistämä. Poller käynnistää sen vain, kun
+`poller.env` asettaa `RUN_ISSUES_EPIC_AUTO_REVIEW=1` (#446). Epiciä se sulkee vain lipulla
+`--close-on-met` ja vain, kun kriteerit täyttyvät; lapsiin se ei koske eikä mergeä. Rakenne ja kertaluontoisuus: [`epic-orchestration.md`](epic-orchestration.md) §4.4.
 
 ### Julkaisu julkiseen peiliin (`publish-release.sh`)
 
