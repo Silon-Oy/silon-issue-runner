@@ -40,6 +40,10 @@
 #                      manual-merge or needs-human, oldest first, with the time
 #                      they have waited since the label (from the PR's events;
 #                      created_at when unavailable, waiting_source "created").
+#                      A needs-human PR whose newest hold comment carries the
+#                      watcher's marker (issue #445) also gets held:
+#                      {reason, head} — one comments read per such PR on a
+#                      cache miss; no field without a readable marker.
 #                      {prs[], repos_failed[], repos_truncated[]}; null without
 #                      --github, so "not asked" differs from "no queue".
 #   --github-full      with --github: also split each NOT_OPEN PR into MERGED vs
@@ -884,7 +888,8 @@ if [ "$GITHUB_MODE" -eq 1 ]; then
   # Runner PRs waiting for a human (manual-merge / needs-human) in EVERY
   # watchlist repo — also repos without a local run, which the sweep above never
   # asks. One paged REST listing per repo plus one events read per queued PR
-  # whose labelling time is not cached (lib/status-github.sh). The cache lives
+  # whose labelling time is not cached, plus one comments read per needs-human
+  # PR for its hold marker (lib/status-github.sh). The cache lives
   # under the cache file's `human_queue` key, per owner, on the same TTL; a
   # labelling time read from the events is carried across a miss while the PR
   # keeps the same queue labels, because it cannot change while they stay.
@@ -938,17 +943,27 @@ if [ "$GITHUB_MODE" -eq 1 ]; then
               and .waiting_source == "labeled"
               and ((.labels // []) | sort) == ($pr.labels | sort)) ]
           | .[0].waiting_since // empty' <<<"$hq_carry" 2>/dev/null || true)"
+        hq_num="$(jq -r '.number' <<<"$hq_pr")"
         if [ -z "$hq_since" ] && [ "$HQ_LIMITED" -ne 1 ]; then
-          hq_num="$(jq -r '.number' <<<"$hq_pr")"
           hq_labels="$(jq -c '.labels' <<<"$hq_pr")"
           if ! hq_since="$(status_github_label_since "$hq_owner" "$hq_num" "$hq_labels" "$HQ_DIR" "$HQ_PAGES" </dev/null)"; then
             hq_since=""
             rate_limit_file_matches "$HQ_DIR/events.err" && HQ_LIMITED=1
           fi
         fi
-        jq -c --arg s "$hq_since" '
+        # The watcher's hold marker (issue #445): read only for needs-human PRs,
+        # never carried. A failed read drops only `held`, never the repo.
+        hq_held=""
+        if [ "$HQ_LIMITED" -ne 1 ] && jq -e 'any(.labels[]; . == "needs-human")' <<<"$hq_pr" >/dev/null 2>&1; then
+          if ! hq_held="$(status_github_pr_hold "$hq_owner" "$hq_num" "$HQ_DIR" "$HQ_PAGES" </dev/null)"; then
+            hq_held=""
+            rate_limit_file_matches "$HQ_DIR/comments.err" && HQ_LIMITED=1
+          fi
+        fi
+        jq -c --arg s "$hq_since" --arg h "$hq_held" '
           . + (if $s != "" then {waiting_since: $s, waiting_source: "labeled"}
-               else {waiting_since: .created_at, waiting_source: "created"} end)' \
+               else {waiting_since: .created_at, waiting_source: "created"} end)
+            + (if $h != "" then {held: ($h | fromjson)} else {} end)' \
           <<<"$hq_pr" >> "$HQ_PRS" 2>/dev/null || true
       done < <(jq -c '.[]' <<<"$hq_sel" 2>/dev/null)
       hq_entry="$(jq -sc --argjson fe "$NOW_EPOCH" --arg fa "$GENERATED_AT" --argjson t "$hq_trunc" \

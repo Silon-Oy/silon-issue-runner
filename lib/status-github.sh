@@ -438,7 +438,11 @@ status_github_issue_only_object() {
 # Cost (§5.2, §5.4): one REST listing of open PRs per repo, paged, plus one REST
 # events read per QUEUED PR whose labelling time is not cached yet — the time a
 # label was added does not change while the label stays, so it is carried
-# across cache misses. Never `gh pr list --label` / `--search`.
+# across cache misses — plus one REST comments read per `needs-human` PR on a
+# cache miss, for its hold marker (issue #445). A hold is NOT carried: a new
+# hold on a new head changes it while the label stays. `manual-merge` PRs are
+# never read: the watcher writes no hold marker for them. Never
+# `gh pr list --label` / `--search`.
 #
 # Needs runner-pr.sh (RUNNER_BRANCH_PREFIX, runner_rest_list), poller-config.sh
 # (EPIC_MANUAL_MERGE_LABEL) and github-app-auth.sh (gha_gh), all sourced by
@@ -501,6 +505,42 @@ status_github_label_since() {
     status_github_label_since_pick "$labels" < "$tmp/events.json"
   fi
   rm -f "$tmp/events.json"
+  [ "$rc" -eq 1 ] && return 1
+  return 0
+}
+
+# status_github_pick_hold — pure: an issue comments array on stdin; print the
+# newest comment's hold marker (issue #445) as {reason, head}, or nothing. Only a
+# comment whose FIRST line is exactly
+#   <!-- run-issues:pr-held reason=<[a-z0-9_]+> head=<hex | unknown> -->
+# counts — the format pr-watch.sh's _pr_hold writes (docs/troubleshooting.md).
+# The object is built from the two captured fields only (allowlist), so the
+# comment's body never reaches the payload, and a broken marker yields nothing.
+status_github_pick_hold() {
+  jq -c '
+    [ (if type == "array" then .[] else empty end)
+      | {at: (.created_at // ""),
+         m: ((.body // "") | split("\n")[0] | sub("\r$"; "")
+             | capture("^<!-- run-issues:pr-held reason=(?<reason>[a-z0-9_]+) head=(?<head>[0-9a-f]+|unknown) -->$")?)}
+      | select(.m != null) ]
+    | sort_by(.at) | last | .m // empty
+    | {reason, head}' 2>/dev/null
+}
+
+# status_github_pr_hold <owner/repo> <pr-number> <tmp-dir> <max-pages>
+# Read the PR's comments (REST, paged) and print status_github_pick_hold's
+# answer, or nothing when the list is cut at <max-pages> — the newest comments
+# are on the last page, so a cut list could name a superseded hold.
+# rc 0 read (even if nothing) · 1 the read failed (stderr in <tmp-dir>/comments.err).
+status_github_pr_hold() {
+  local repo="$1" num="$2" tmp="$3" max="$4" rc
+  runner_rest_list gha_gh "repos/$repo/issues/$num/comments" false "$max" \
+    "$tmp/comments.json" "$tmp/comments.err"
+  rc=$?
+  if [ "$rc" -eq 0 ]; then
+    status_github_pick_hold < "$tmp/comments.json"
+  fi
+  rm -f "$tmp/comments.json"
   [ "$rc" -eq 1 ] && return 1
   return 0
 }

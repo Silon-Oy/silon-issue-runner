@@ -10,7 +10,10 @@
 # 0; REST only (no `pr list --label` / `--search`); the call count is one
 # listing per page per repo plus one events read per queued PR, a cache hit
 # makes zero calls, and a cache miss carries a labelling time (zero events
-# reads); a page cap marks the repo truncated; local mode emits null.
+# reads); a page cap marks the repo truncated; local mode emits null. Issue
+# #445: a needs-human PR's newest hold marker becomes held {reason, head}, a
+# broken marker gives none, a manual-merge-only PR's comments are never read,
+# and the comments read is one per needs-human PR on a miss, zero on a hit.
 #
 # Run: bash tests/test-status-human-queue.sh   (exit 0 = all pass)
 
@@ -68,6 +71,21 @@ JSON
     # The label was added twice; the LAST labelled event counts.
     echo '[{"event":"labeled","label":{"name":"manual-merge"},"created_at":"2026-10-02T00:00:00Z"},{"event":"unlabeled","label":{"name":"manual-merge"},"created_at":"2026-10-03T00:00:00Z"},{"event":"labeled","label":{"name":"manual-merge"},"created_at":"2026-10-05T00:00:00Z"},{"event":"labeled","label":{"name":"auto-run"},"created_at":"2026-09-01T00:00:00Z"}]' ;;
   repos/o/repo-a/issues/2/events*) echo '[]' ;;
+  repos/o/repo-a/issues/2/comments*)
+    # An older hold, the newest hold, then a human's reply: the newest MARKER wins.
+    cat <<'JSON'
+[
+ {"created_at":"2026-10-11T00:00:00Z","body":"<!-- run-issues:pr-held reason=merge_failed head=aaaa111 -->\n\nold"},
+ {"created_at":"2026-10-12T00:00:00Z","body":"<!-- run-issues:pr-held reason=security_gate_failed head=bbbb222 -->\n\nPR:ää **ei mergetty**."},
+ {"created_at":"2026-10-13T00:00:00Z","body":"Katson tämän."}
+]
+JSON
+    ;;
+  repos/o/repo-a/issues/1/comments*)
+    echo '[{"created_at":"2026-10-11T00:00:00Z","body":"<!-- run-issues:pr-held reason=merge_failed head=aaaa111 -->"}]' ;;
+  repos/o/repo-b/issues/7/comments*)
+    # Broken markers only: an unknown reason shape, a non-hex head, not the first line.
+    echo '[{"created_at":"2026-09-21T00:00:00Z","body":"<!-- run-issues:pr-held reason=Merge-Failed head=aaaa111 -->"},{"created_at":"2026-09-22T00:00:00Z","body":"<!-- run-issues:pr-held reason=merge_failed head=zzz -->"},{"created_at":"2026-09-23T00:00:00Z","body":"hi\n<!-- run-issues:pr-held reason=merge_failed head=aaaa111 -->"}]' ;;
   repos/o/repo-b/pulls\?state=open*)
     echo '[{"number":7,"html_url":"https://github.com/o/repo-b/pull/7","title":"Oldest","created_at":"2026-08-01T00:00:00Z","head":{"ref":"auto-run/b-7"},"labels":[{"name":"needs-human"},{"name":"manual-merge"}]}]' ;;
   repos/o/repo-b/issues/7/events*)
@@ -115,6 +133,12 @@ check "#2 source created" "$(hq o/repo-a 2 | jq -r '.waiting_source')" "created"
 check "#7 earliest of the two labels" "$(hq o/repo-b 7 | jq -r '.waiting_since')" "2026-09-15T00:00:00Z"
 check "human's branch not queued" "$(hq o/repo-a 3 | wc -l | tr -d ' ')" "0"
 check "unlabelled runner PR not queued" "$(hq o/repo-a 4 | wc -l | tr -d ' ')" "0"
+check "#2 held from the newest marker" "$(hq o/repo-a 2 | jq -c '.held')" '{"reason":"security_gate_failed","head":"bbbb222"}'
+check "#2 held carries only reason and head" "$(hq o/repo-a 2 | jq -c '.held | keys')" '["head","reason"]'
+check "#7 broken markers give no held" "$(hq o/repo-b 7 | jq -c 'has("held")')" "false"
+check "#1 manual-merge only: no held" "$(hq o/repo-a 1 | jq -c 'has("held")')" "false"
+check "#1 manual-merge only: comments never read" "$(count 'issues/1/comments')" "0"
+check "one comments read per needs-human PR (2)" "$(count '/comments')" "2"
 
 # Cost: one listing per repo (one page each) + one events read per queued PR.
 check "one pulls listing per repo (3)" "$(count '/pulls?state=open')" "3"
@@ -126,6 +150,8 @@ check "no search-routed calls" "$(count -e '--label' -e '--search' -e 'search/')
 run_status --json --github > "$FX/out2.json" 2>/dev/null
 check "cache hit: no pulls listing for cached repos (only failed repo-c)" "$(count '/pulls?state=open')" "1"
 check "cache hit: no events reads" "$(count '/events')" "0"
+check "cache hit: no comments reads" "$(count '/comments')" "0"
+check "cache hit: held kept" "$(jq -c '.human_queue.prs[] | select(.number == 2) | .held.reason' "$FX/out2.json")" '"security_gate_failed"'
 check "cache hit: same queue" "$(jq -c '[.human_queue.prs[] | .number]' "$FX/out2.json")" '[7,1,2]'
 
 # ---- cache miss: listing again, labelling time carried (only #2 re-read) ----
@@ -133,6 +159,7 @@ check "cache hit: same queue" "$(jq -c '[.human_queue.prs[] | .number]' "$FX/out
 run_status --json --github --cache-ttl 0 > "$FX/out3.json" 2>/dev/null
 check "cache miss: pulls listed again (3)" "$(count '/pulls?state=open')" "3"
 check "cache miss: only the created-fallback PR re-read (1)" "$(count '/events')" "1"
+check "cache miss: hold not carried, needs-human PRs re-read (2)" "$(count '/comments')" "2"
 check "cache miss: carried time kept" \
   "$(jq -r '.human_queue.prs[] | select(.number == 7) | .waiting_since' "$FX/out3.json")" "2026-09-15T00:00:00Z"
 

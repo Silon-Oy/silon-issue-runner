@@ -309,3 +309,46 @@ Koodit 0–4 tarkoittavat samaa kuin tietoturva-auditoinnissa. Skannerikoodeja 5
 | 1 | Käyttövirhe (tuntematon lippu, puuttuva arvo, `--issues` ja `--label` yhdessä tai kumpikin puuttuu, `--at` ei ole commit) |
 | 2 | `--repo` ei ole git-työpuu, remote ei ole github.com-remote, `<remote>/HEAD` ei resolvoidu ilman `--at`-lippua (⇒ `git remote set-head <remote> -a`), tai `git`/`gh`/`jq` puuttuu |
 | 3 | Issueiden luku GitHubista epäonnistui |
+
+---
+
+## PR-pidätyksen merkki (rajapinta)
+
+Kun PR-vahti pidättää PR:n ihmiselle `needs-human`-labelilla (exit 5 kattorajalla, 6, 8 ja 10
+yllä), se kirjoittaa pidätyksen yhdellä funktiolla (`pr-watch.sh`:n `_pr_hold`). Pidätyksessä
+syntyy kolme koneluettavaa jälkeä. Niiden muoto on **rajapinta**: muut työkalut saavat lukea
+niitä, ja muutos niihin on rikkova muutos.
+
+**1. PR-kommentin ensimmäinen rivi** on täsmälleen
+
+```
+<!-- run-issues:pr-held reason=<syy> head=<sha> -->
+```
+
+Sen jälkeen tulee tyhjä rivi ja ihmiselle kirjoitettu selitys. `<sha>` on pidätetyn headin
+täysi tai lyhyt heksamuotoinen commit-tunniste, tai `unknown`, jos headia ei saatu luettua.
+`<syy>` on yksi seuraavista:
+
+| Syy | Milloin | Ajon `blocked_reason` |
+|---|---|---|
+| `merge_failed` | GitHub torjui mergen `PR_WATCH_MERGE_FAIL_MAX` kertaa samalla headilla | `merge_failed_pr_<n>` |
+| `ci_red_after_resolution` | Rebase pushattiin, mutta CI ei vihreytynyt | `ci_red_after_resolution_pr_<n>` |
+| `rebase_conflict` | AI ei ratkaissut rebase-konfliktia; rebase peruttiin | `rebase_conflict_pr_<n>` |
+| `ci_repair_failed` | CI-korjausagentti ei saanut CI:tä vihreäksi, ei käynnistynyt tai yrityskatto täyttyi | `ci_repair_failed_pr_<n>` |
+| `<portti>_gate_failed` | Merge-portti pidätti PR:n, esim. `security_gate_failed`, `semantic_gate_failed`, `review_gate_failed` | `<portti>_gate_failed_pr_<n>` |
+
+Syy on aina muotoa `[a-z0-9_]+`. Jos PR pidätetään uudelleen, uusin merkillinen kommentti on
+voimassa. Datamigraation pidätys (`manual-merge`, merkki `<!-- run-issues:data-migration-gate -->`)
+ei ole `needs-human`-pidätys eikä käytä tätä merkkiä.
+
+**2. `state.jsonl`-tapahtuma `pr_held`** kentillä `pr`, `reason` ja `head`, joiden arvot ovat
+samat kuin merkissä. Tapahtuma kirjoitetaan vain, jos ajolla on run-dir. Polkukohtaiset vanhat
+tapahtumat (`pr_merge_held`, `pr_conflicted`, `pr_ci_repair_handover`, `merge_gate_held`)
+kirjoitetaan edelleen sen rinnalla.
+
+**3. `status.sh --json --github`:** `human_queue.prs[]`-rivi saa kentän
+`held: {reason, head}`, kun PR:llä on `needs-human`-label ja sen uusimman merkillisen
+kommentin merkki jäsentyy. Muuten kenttää ei ole. Kommentit luetaan vain `needs-human`-PR:iltä
+välimuistin ohittuessa, yksi paginoitu REST-luku per PR. Jos luku epäonnistuu tai katkeaa
+sivukattoon (`RUN_ISSUES_STATUS_HUMAN_QUEUE_PAGES`), vain `held` jää pois: repo ei päädy
+`repos_failed`-listaan.
