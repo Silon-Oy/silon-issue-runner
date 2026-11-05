@@ -1299,7 +1299,7 @@ _pr_hold() {
   case "$head" in ''|*[!0-9a-f]*) head="unknown" ;; esac
   _pr_mark_needs_human "$pr_num"
   if [ -n "$run_dir" ] && [ -d "$run_dir" ]; then
-    state_event "$run_dir" "pr_held" "pr=$pr_num" "reason=$reason" "head=$head"
+    _pw_state_event "$run_dir" "pr_held" "pr=$pr_num" "reason=$reason" "head=$head"
   fi
   printf '%s\n\n%s' "<!-- run-issues:pr-held reason=$reason head=$head -->" "$body" \
     | gh_route pr comment "$pr_num" --body-file - || \
