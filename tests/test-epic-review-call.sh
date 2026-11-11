@@ -12,7 +12,12 @@
 #   (g) the system prompt carries both principles pages (call_claude seam);
 #   (h) the prompt names the three failure modes and forbids patches;
 #   (i) no material => rc != 0 and no agent call;
-#   (j) the timeout variable is read at call time with a numeric fallback.
+#   (j) the timeout variable is read at call time with a numeric fallback;
+#   (k) an epic whose criteria live only in its children (issue #457): the
+#       collected material carries each child's criteria under a sub-heading
+#       naming the child, reaches the rendered prompt and can end criteria_met;
+#       no criteria anywhere => the explicit "none in the epic or any child"
+#       line; an unreadable child body => rc != 0 and empty stdout.
 #
 # The agent is stubbed through RUN_ISSUES_CLAUDE_CMD — no real agent is ever
 # launched (CLAUDE.md §5.5).
@@ -211,5 +216,101 @@ tmo() { env "$@" bash -c '. "$1" && epic_review_timeout' _ "$REVIEW_LIB" 2>/dev/
 # Set AFTER sourcing: read at call time, not source time.
 [ "$(bash -c '. "$1"; RUN_ISSUES_EPIC_REVIEW_TIMEOUT=7 epic_review_timeout' _ "$REVIEW_LIB" 2>/dev/null)" = "7" ] \
   && pass "j: read at call time" || fail "j: frozen at source time"
+
+# --- (k) criteria only in the children (issue #457) ---------------------------
+# A minimal gh stub for epic_review_collect: issue bodies from $KSTATE/body/<n>,
+# the child set from $KSTATE/subissues, no PRs, and $KSTATE/fail-view-<n>
+# makes `issue view <n>` fail.
+KSTATE="$WORK/kstate"; KBIN="$WORK/kbin"; KREPO="$WORK/krepo"
+mkdir -p "$KSTATE/body" "$KBIN" "$KREPO"
+cat > "$KBIN/gh" <<SH
+#!/usr/bin/env bash
+set -u
+KSTATE="$KSTATE"
+expr=""; prev=""
+for a in "\$@"; do case "\$prev" in --jq) expr="\$a";; esac; prev="\$a"; done
+case "\$1" in
+  repo) printf 'silon-oy/demo\n' ;;
+  issue)
+    n="\$3"
+    [ -e "\$KSTATE/fail-view-\$n" ] && { echo "view boom" >&2; exit 1; }
+    jq -n --arg t "Title \$n" --arg b "\$(cat "\$KSTATE/body/\$n" 2>/dev/null)" \\
+      '{title:\$t, body:\$b, labels:[], comments:[], state:"OPEN", author:{login:"tester"}}' ;;
+  api)
+    for a in "\$@"; do
+      case "\$a" in
+        graphql)
+          jq -n '{data:{repository:{issue:{closedByPullRequestsReferences:{nodes:[]}}}}}' | jq -r "\${expr:-.}"
+          exit 0 ;;
+        repos/*/sub_issues) cat "\$KSTATE/subissues"; exit 0 ;;
+      esac
+    done ;;
+esac
+exit 0
+SH
+chmod +x "$KBIN/gh"
+kchild() { printf '{"number":%s,"state":"closed","title":"Child %s","labels":[],"repository_url":"https://api.github.com/repos/silon-oy/demo"}' "$1" "$1"; }
+printf '[%s,%s]' "$(kchild 101)" "$(kchild 102)" > "$KSTATE/subissues"
+kcollect() {
+  env PATH="$KBIN:$PATH" bash -c '. "$1" && epic_review_collect "$2" 100 silon-oy/demo' _ "$REVIEW_LIB" "$KREPO" 2>/dev/null
+}
+printf '%s' '## Tavoite
+
+Epic without criteria, the shape /issue-runner:new-epic writes.' > "$KSTATE/body/100"
+printf '%s' '## Tavoite
+
+First.
+
+## Hyväksyntäkriteerit
+
+- [ ] child one criterion
+
+## Rajaukset
+
+- not a criterion' > "$KSTATE/body/101"
+printf '%s' '## Hyväksyntäkriteerit
+
+- [ ] child two criterion' > "$KSTATE/body/102"
+
+kmat=$(kcollect); rc=$?
+[ "$rc" -eq 0 ] && pass "k: rc 0 with child criteria" || fail "k: rc=$rc"
+for want in '#### #101 — Child 101' '- [ ] child one criterion' \
+            '#### #102 — Child 102' '- [ ] child two criterion' \
+            'alla alaissueiden kriteerit'; do
+  printf '%s\n' "$kmat" | grep -qF -- "$want" && pass "k: material has '$want'" || fail "k: material lacks '$want'"
+done
+printf '%s\n' "$kmat" | grep -qF 'not a criterion' && fail "k: child criteria leaked past next heading" \
+  || pass "k: child criteria stop at the child's next heading"
+printf '%s\n' "$kmat" | grep -qF 'eikä yhdenkään alaissueen' && fail "k: 'no criteria anywhere' line with child criteria" \
+  || pass "k: no 'no criteria anywhere' line when children have criteria"
+# Child 101's criteria come before child 102's (child-list order).
+[ "$(printf '%s\n' "$kmat" | grep -n '^#### ' | head -n 1 | grep -c '#101')" = "1" ] \
+  && pass "k: child order kept" || fail "k: child order wrong"
+
+# The collected material reaches the rendered prompt and can end criteria_met.
+reset_stub; reply 'EPIC_REVIEW_RESULT: CRITERIA_MET'
+MATERIAL="$kmat"
+review
+[ "$RES" = "criteria_met" ] && pass "k: child criteria review => criteria_met" || fail "k: got '$RES'"
+grep -qF -- '- [ ] child two criterion' "$RD/09-epic-review.prompt" \
+  && grep -qF '#### #101 — Child 101' "$RD/09-epic-review.prompt" \
+  && pass "k: child criteria in the rendered prompt" || fail "k: child criteria missing from prompt"
+
+# No criteria anywhere => the explicit line, nothing invented.
+printf '%s' 'No criteria here.' > "$KSTATE/body/101"
+printf '%s' 'Nor here.' > "$KSTATE/body/102"
+kmat=$(kcollect); rc=$?
+[ "$rc" -eq 0 ] && pass "k: rc 0 without any criteria" || fail "k: rc=$rc"
+printf '%s\n' "$kmat" | grep -qF 'Epicin rungossa ei ole hyväksyntäkriteerejä, eikä yhdenkään alaissueen rungossa' \
+  && pass "k: 'no criteria anywhere' said out loud" || fail "k: missing 'no criteria anywhere' line"
+printf '%s\n' "$kmat" | grep -q '^- \[ \]' && fail "k: invented criteria" || pass "k: no criteria lines"
+printf '%s\n' "$kmat" | grep -q '^#### ' && fail "k: empty child sub-heading" || pass "k: no child sub-headings"
+
+# An unreadable child body => fail-closed.
+: > "$KSTATE/fail-view-102"
+kmat=$(kcollect); rc=$?
+[ "$rc" -ne 0 ] && pass "k: unreadable child body => rc != 0 ($rc)" || fail "k: rc 0 on unreadable child body"
+[ -z "$kmat" ] && pass "k: unreadable child body => empty stdout" || fail "k: partial output: $kmat"
+rm -f "$KSTATE/fail-view-102"
 
 if [ "$FAIL" -eq 0 ]; then echo "ALL PASS"; else exit 1; fi

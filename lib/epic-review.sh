@@ -3,18 +3,27 @@
 # the review agent over it (issue #273).
 #
 # Answers "what did the epic ask for, and what did its children produce
-# together": the epic body's acceptance criteria, the child set (number, title,
-# state), each child's PR references and the children's combined change surface
-# (files changed by those PRs). The material is printed as ONE markdown block on
-# stdout; a later step hands it to a review agent.
+# together": the acceptance criteria (epic body, else the children), the child
+# set (number, title, state), each child's PR references and the children's
+# combined change surface (files changed by those PRs). The material is printed
+# as ONE markdown block on stdout; a later step hands it to a review agent.
 #
 # FAIL-CLOSED, ALL OR NOTHING. Partial material would yield a confident review of
 # missing material — the exact failure the epic review exists to catch. Every
 # read happens before anything is printed; any unreadable epic, child set,
-# child PR reference list or PR file list => rc 1 and EMPTY stdout.
+# child PR reference list, child body or PR file list => rc 1 and EMPTY stdout.
 #
-# MISSING CRITERIA ARE SAID OUT LOUD. An epic body without an acceptance-criteria
-# heading gets an explicit line saying so; criteria are never invented.
+# WHERE THE CRITERIA LIVE (issue #457; canonical description:
+# docs/epic-orchestration.md §1.1). The epic's own criteria section wins when it
+# exists. Without one — the shape /issue-runner:new-epic writes — the criteria
+# are collected from each child body's criteria section, under a sub-heading
+# naming the child, through the same parser (_epic_review_criteria) as the epic
+# body. A child body read is part of the fail-closed collection: any unreadable
+# child body => rc 1 and EMPTY stdout.
+#
+# MISSING CRITERIA ARE SAID OUT LOUD. When neither the epic nor any child has an
+# acceptance-criteria heading, an explicit line says so; criteria are never
+# invented.
 #
 # SIZE CAP. RUN_ISSUES_EPIC_REVIEW_MAX (bytes, default 60000) bounds the block.
 # The change surface is cut first (it is the tail and the least essential part);
@@ -128,7 +137,10 @@ epic_review_collect() {
   local children
   children=$(list_epic_children "$repo" "$epic" "$owner_repo" --body "$body") || return 1
 
-  # 3. Per child: PR references. Nothing is printed yet.
+  # 3. Per child: PR references and — only when the epic body has no criteria
+  # section — the child's own criteria. Nothing is printed yet.
+  local criteria child_criteria="" cjson cbody ccrit
+  criteria=$(_epic_review_criteria "$body")
   local child_lines="" pr_set="" line num state ctitle child_repo child_ref prs pr
   while IFS= read -r line; do
     [ -n "$line" ] || continue
@@ -139,6 +151,12 @@ epic_review_collect() {
     child_ref="$(_epic_child_ref "$child_repo" "$owner_repo" "$num")"
     prs=$(_epic_child_pr_refs "$repo" "$num" "$child_repo") || return 1
     child_lines+="- ${child_ref} (${state:-?}) — ${ctitle} — PR: ${prs:-ei PR-viitteitä}"$'\n'
+    if [ -z "$criteria" ]; then
+      cjson=$(fetch_issue_json "$repo" "$num" "$child_repo" 2>/dev/null) || return 1
+      cbody=$(printf '%s' "$cjson" | jq -r '.body // ""' 2>/dev/null) || return 1
+      ccrit=$(_epic_review_criteria "$cbody")
+      [ -z "$ccrit" ] || child_criteria+="#### ${child_ref} — ${ctitle}"$'\n\n'"${ccrit}"$'\n\n'
+    fi
     for pr in $prs; do
       pr_set+="${child_repo}"$'\t'"${pr#\#}"$'\t'"${child_ref}"$'\n'
     done
@@ -152,13 +170,15 @@ CHILDREN
   file_lines=$(printf '%s' "$pr_set" | review_pr_surface) || return 1
 
   # 5. Assemble.
-  local criteria head
-  criteria=$(_epic_review_criteria "$body")
+  local head
   head="## Epic #${epic}: ${title}"$'\n\n'"### Hyväksyntäkriteerit"$'\n\n'
   if [ -n "$criteria" ]; then
     head+="${criteria}"$'\n\n'
+  elif [ -n "$child_criteria" ]; then
+    head+="_Epicin rungossa ei ole hyväksyntäkriteerejä — alla alaissueiden kriteerit, koottuna kunkin alaissueen rungosta._"$'\n\n'
+    head+="$child_criteria"
   else
-    head+="_Epicin rungossa ei ole hyväksyntäkriteerejä — niitä ei ole keksitty._"$'\n\n'
+    head+="_Epicin rungossa ei ole hyväksyntäkriteerejä, eikä yhdenkään alaissueen rungossa — niitä ei ole keksitty._"$'\n\n'
   fi
   head+="### Alaissueet"$'\n\n'
   if [ -n "$child_lines" ]; then
