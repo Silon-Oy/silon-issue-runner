@@ -412,3 +412,135 @@ pr_merge_failures() {
   case "$n" in ''|*[!0-9]*) n=0 ;; esac
   printf '%s' "$n"
 }
+
+# ----- Read-only review guard ------------------------------------------------
+# A merge gate's reviewer only reads, but it may run the target repo's tests,
+# and a test tool can leave a new untracked file behind (e.g. `uv` writing
+# uv.lock). That is not a change to the code under review, so it must not void
+# the review (issue #453). Anything else still does, fail-closed: a moved head,
+# any change to a tracked file (worktree or index), or a new path that cannot be
+# removed as a plain file. One rule for every gate (`single-rule`): the snapshot
+# is taken before the call, the check after it.
+
+# _pr_wt_untracked <worktree> <out-file> — the worktree's untracked, not ignored
+# paths, one per line, byte-sorted. rc 1 if git fails or a path holds a newline
+# (it could not be listed unambiguously, so the caller refuses).
+_pr_wt_untracked() {
+  local wt="$1" out="$2" raw p rc=0
+  raw=$(mktemp "${TMPDIR:-/tmp}/pr-wt-untracked.XXXXXX") || return 1
+  if ! git -C "$wt" ls-files -z --others --exclude-standard > "$raw" 2>/dev/null; then
+    rm -f "$raw"
+    return 1
+  fi
+  : > "$out" || { rm -f "$raw"; return 1; }
+  while IFS= read -r -d '' p; do
+    case "$p" in *$'\n'*) rc=1; break ;; esac
+    printf '%s\n' "$p" >> "$out"
+  done < "$raw"
+  rm -f "$raw"
+  [ "$rc" -eq 0 ] || return 1
+  LC_ALL=C sort -o "$out" "$out"
+}
+
+# pr_worktree_snapshot <worktree> <snap-file> — record the head (line 1) and the
+# untracked paths (the rest) before a read-only call. rc 1 if either cannot be
+# read; the caller must then not trust any later check against this snapshot.
+pr_worktree_snapshot() {
+  local wt="$1" snap="$2" head list
+  head=$(git -C "$wt" rev-parse HEAD 2>/dev/null) || return 1
+  [ -n "$head" ] || return 1
+  list=$(mktemp "${TMPDIR:-/tmp}/pr-wt-snap.XXXXXX") || return 1
+  if ! _pr_wt_untracked "$wt" "$list"; then rm -f "$list"; return 1; fi
+  { printf '%s\n' "$head"; cat "$list"; } > "$snap" || { rm -f "$list"; return 1; }
+  rm -f "$list"
+}
+
+# pr_worktree_readonly_check <worktree> <snap-file> <expected-head>
+# rc 0: the call left the code under review as it was. Untracked paths that did
+# not exist at snapshot time are removed (exactly those, nothing else) and listed
+# in PR_WT_CLEANED, one per line. rc 1: the call changed the worktree; PR_WT_WHY
+# says how, in Finnish, for the PR comment. Paths that existed before are never
+# touched, and the result is re-checked after the removal, so an interrupted or
+# partial removal can only end in rc 1.
+pr_worktree_readonly_check() {
+  local wt="$1" snap="$2" expected="$3"
+  PR_WT_CLEANED=""
+  PR_WT_WHY=""
+  local head_after tracked
+  head_after=$(git -C "$wt" rev-parse HEAD 2>/dev/null || true)
+  if [ -z "$head_after" ] || [ "$head_after" != "$expected" ] \
+     || [ "$(head -n 1 "$snap" 2>/dev/null)" != "$expected" ]; then
+    PR_WT_WHY="katselmointiagentti siirsi headia (\`${head_after:-?}\`), vaikka sen piti vain lukea, joten katselmusta ei hyväksytty"
+    return 1
+  fi
+  if ! tracked=$(git -C "$wt" -c core.quotepath=false status --porcelain=v1 --untracked-files=no 2>/dev/null); then
+    PR_WT_WHY="worktreen tilaa ei voitu lukea katselmuksen jälkeen, joten katselmusta ei hyväksytty"
+    return 1
+  fi
+  if [ -n "$tracked" ]; then
+    PR_WT_WHY="katselmointiagentti muutti seurattuja tiedostoja, vaikka sen piti vain lukea ($(printf '%s\n' "$tracked" | head -n 5 | sed 's/^ *//' | _pr_join_comma)), joten katselmusta ei hyväksytty"
+    return 1
+  fi
+
+  local tmp before after new p
+  tmp=$(mktemp -d "${TMPDIR:-/tmp}/pr-wt-check.XXXXXX") || {
+    PR_WT_WHY="worktreen tilaa ei voitu verrata katselmusta edeltäneeseen, joten katselmusta ei hyväksytty"
+    return 1
+  }
+  before="$tmp/before"; after="$tmp/after"; new="$tmp/new"
+  tail -n +2 "$snap" > "$before"
+  if ! _pr_wt_untracked "$wt" "$after"; then
+    rm -rf "$tmp"
+    PR_WT_WHY="katselmuksen jälkeisiä seuraamattomia tiedostoja ei voitu listata yksiselitteisesti, joten katselmusta ei hyväksytty"
+    return 1
+  fi
+  LC_ALL=C comm -13 "$before" "$after" > "$new"
+  # Refuse before removing anything: a new nested repository (git lists it with
+  # a trailing slash) or anything that is not a plain file or a symlink.
+  while IFS= read -r p; do
+    case "$p" in
+      */|'') PR_WT_WHY="katselmointiagentti loi worktreehen polun \`$p\`, jota ei voi poistaa tavallisena tiedostona, joten katselmusta ei hyväksytty"
+             rm -rf "$tmp"; return 1 ;;
+    esac
+    if [ ! -L "$wt/$p" ] && [ ! -f "$wt/$p" ]; then
+      PR_WT_WHY="katselmointiagentti loi worktreehen polun \`$p\`, jota ei voi poistaa tavallisena tiedostona, joten katselmusta ei hyväksytty"
+      rm -rf "$tmp"; return 1
+    fi
+  done < "$new"
+  while IFS= read -r p; do
+    rm -f -- "$wt/$p"
+  done < "$new"
+
+  # Re-check: the worktree must now be exactly as it was before the call.
+  if ! _pr_wt_untracked "$wt" "$after" || ! cmp -s "$before" "$after"; then
+    rm -rf "$tmp"
+    PR_WT_WHY="katselmuksen aikana syntyneitä seuraamattomia tiedostoja ei saatu poistettua, joten katselmusta ei hyväksytty"
+    return 1
+  fi
+  tracked=$(git -C "$wt" status --porcelain=v1 --untracked-files=no 2>/dev/null) || tracked="?"
+  if [ -n "$tracked" ] || [ "$(git -C "$wt" rev-parse HEAD 2>/dev/null)" != "$expected" ]; then
+    rm -rf "$tmp"
+    PR_WT_WHY="worktree muuttui siivouksen aikana, joten katselmusta ei hyväksytty"
+    return 1
+  fi
+  PR_WT_CLEANED=$(cat "$new")
+  rm -rf "$tmp"
+  return 0
+}
+
+# _pr_join_comma — join stdin lines with ", " (a path may itself hold a comma).
+_pr_join_comma() {
+  awk 'NR > 1 { printf ", " } { printf "%s", $0 }'
+}
+
+# pr_worktree_cleaned_note <paths> — one Finnish sentence for a PR comment's
+# technical part naming the removed paths (newline-separated), at most 20 of
+# them. Empty input prints nothing.
+pr_worktree_cleaned_note() {
+  local paths="$1" n shown
+  [ -n "$paths" ] || return 0
+  n=$(printf '%s\n' "$paths" | grep -c .)
+  shown=$(printf '%s\n' "$paths" | head -n 20 | tr '`' "'" | sed 's/.*/`&`/' | _pr_join_comma)
+  [ "$n" -gt 20 ] && shown="$shown ja $((n - 20)) muuta"
+  printf 'Katselmuksen aikana syntyneet seuraamattomat tiedostot poistettiin worktreestä: %s.' "$shown"
+}

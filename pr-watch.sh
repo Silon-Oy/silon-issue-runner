@@ -2039,6 +2039,7 @@ pr_run_merge_gate() {
   GATE_CONTEXT_FILE=""
   GATE_CONTEXT_SUMMARY=""
   GATE_TRIGGER_WHY=""
+  GATE_CLEANED=""
   _merge_gate_spec "$gate" || return 4
 
   # The per-head record lives in the run-dir: without it a head could be reviewed
@@ -2196,6 +2197,7 @@ pr_run_merge_gate() {
             return 10
             ;;
           clean)
+            _pr_gate_cleaned_comment "$gate" "$pr_num" "$sha"
             PR_GATE_HEAD_SHA="$sha"
             return 0
             ;;
@@ -2242,14 +2244,16 @@ _merge_gate_context() {
 
 # _pr_gate_review <gate> <pr> <run-dir> <worktree> <branch> <base-ref> <sha> <hold-min>
 # One review call in a fresh context. Sets GATE_RESULT (clean | findings |
-# launch_failed), GATE_FINDINGS, GATE_HOLDING and GATE_WHY, and records the
-# result against the head in state.jsonl.
+# launch_failed), GATE_FINDINGS, GATE_HOLDING, GATE_WHY and GATE_CLEANED (the
+# untracked paths the review created and the watcher removed, one per line), and
+# records the result against the head in state.jsonl.
 _pr_gate_review() {
   local gate="$1" pr_num="$2" run_dir="$3" worktree="$4" branch="$5" base_ref="$6" sha="$7" hold_min="$8"
   GATE_RESULT="launch_failed"
   GATE_FINDINGS=""
   GATE_HOLDING=0
   GATE_WHY=""
+  GATE_CLEANED=""
 
   # Preflight BEFORE the call, so a CLI that cannot start is reported as exactly
   # that (CLAUDE.md §9) — and, unlike FIX_CI, it holds: there is no "wait" for a
@@ -2273,6 +2277,15 @@ _pr_gate_review() {
       GATE_WHY="katselmoija \`$reviewer\` on tuntematon (sallitut: \`claude\`, \`codex\`), joten katselmusta ei ajettu"
       ;;
   esac
+  # The worktree's state before the review: the read-only check after it tells a
+  # change to the code under review (rejected) from a new untracked file a test
+  # tool left behind (removed). Without a snapshot there is nothing to tell them
+  # apart against, so no review (fail-closed).
+  local wt_snap="$run_dir/$GATE_REVIEW_STEP.wt-snapshot"
+  if [ "$ready" -eq 1 ] && ! pr_worktree_snapshot "$worktree" "$wt_snap"; then
+    ready=0
+    GATE_WHY="worktreen tilaa ei voitu tallentaa ennen katselmusta, joten katselmusta ei ajettu"
+  fi
   if [ "$ready" -eq 1 ]; then
     log "merge gate '$gate': reviewing PR #$pr_num head $sha with $reviewer (hold threshold '$hold_min')"
     # Deterministic scanners run first, by the watcher itself, and write only
@@ -2304,12 +2317,14 @@ _pr_gate_review() {
     log "merge gate '$gate': $reviewer review call for PR #$pr_num returned rc=$arc"
 
     local out="$run_dir/$GATE_REVIEW_STEP.out"
-    local head_after
-    head_after=$( cd "$worktree" && git rev-parse HEAD 2>/dev/null || true )
-    if [ "$head_after" != "$sha" ] || ( cd "$worktree" && git status --porcelain 2>/dev/null | grep -q . ); then
+    if ! pr_worktree_readonly_check "$worktree" "$wt_snap" "$sha"; then
       # A read-only review that wrote is not a review of $sha.
-      GATE_WHY="katselmointiagentti muutti worktreetä, vaikka sen piti vain lukea (head \`${head_after:-?}\`), joten katselmusta ei hyväksytty"
+      GATE_WHY="$PR_WT_WHY"
     else
+      if [ -n "$PR_WT_CLEANED" ]; then
+        GATE_CLEANED="$PR_WT_CLEANED"
+        log "merge gate '$gate': removed $(printf '%s\n' "$GATE_CLEANED" | grep -c .) untracked file(s) the review created for PR #$pr_num: $(printf '%s\n' "$GATE_CLEANED" | _pr_join_comma)"
+      fi
       GATE_RESULT=$(merge_gate_parse "$out" "$run_dir/$GATE_REVIEW_STEP.exit")
       # A failed call is never a verdict, whatever the files say.
       [ "$arc" -ne 0 ] && GATE_RESULT="launch_failed"
@@ -2346,9 +2361,24 @@ _pr_gate_review() {
   [ "$GATE_RESULT" = "launch_failed" ] && log "merge gate '$gate': review of PR #$pr_num did not complete — $GATE_WHY"
   local -a base_kv=()
   [ -n "${GATE_BASE_SHA:-}" ] && base_kv=("base_sha=$GATE_BASE_SHA")
+  [ -n "$GATE_CLEANED" ] && base_kv+=("cleaned=$(printf '%s\n' "$GATE_CLEANED" | grep -c .)")
   _pw_state_event "$run_dir" "merge_gate_reviewed" "gate=$gate" "pr=$pr_num" "sha=$sha" \
     "result=$GATE_RESULT" "holding=${GATE_HOLDING:-0}" "hold_min=$hold_min" \
     ${base_kv[@]+"${base_kv[@]}"}
+}
+
+# _pr_gate_cleaned_comment <gate> <pr> <sha> — a clean review that removed
+# untracked files posts no other comment, so the removal is told here. Once per
+# head (a reviewed head is never reviewed again), best-effort.
+_pr_gate_cleaned_comment() {
+  local gate="$1" pr_num="$2" sha="$3"
+  [ -n "${GATE_CLEANED:-}" ] || return 0
+  local body
+  body=$(printf '%s\n\n%s\n' \
+    "$GATE_TITLE (head \`$sha\`) ei löytänyt pidätettävää, ja PR mergetään." \
+    "($(pr_worktree_cleaned_note "$GATE_CLEANED") Ne eivät olleet osa katselmoitavaa koodia, joten katselmus hyväksyttiin. Merge-portti \`$gate\` $GATE_ON_BECAUSE.)")
+  printf '%s' "$body" | gh_route pr comment "$pr_num" --body-file - || \
+    log "failed to post $gate gate cleanup note on PR #$pr_num"
 }
 
 # _pr_gate_fix <gate> <pr> <run-dir> <worktree> <branch> <base-ref> <sha> <findings> <attempt>
@@ -2415,6 +2445,7 @@ _pr_gate_report() {
     "$GATE_TITLE (head \`$sha\`) löysi havaintoja, jotka jäävät pidätysrajan \`$hold_min\` alle. PR mergetään, mutta tarkista nämä:" \
     "$(merge_gate_format_findings "$findings")" \
     "(Merge-portti \`$gate\` $GATE_ON_BECAUSE. Pidätysraja: kohderepon \`.claude/run-issues.json\` \`.$gate.hold_min_severity\` tai koneen asetus.)")
+  [ -n "${GATE_CLEANED:-}" ] && body="$body"$'\n'"($(pr_worktree_cleaned_note "$GATE_CLEANED"))"
   printf '%s' "$body" | gh_route pr comment "$pr_num" --body-file - || \
     log "failed to post $gate gate report on PR #$pr_num"
 }
@@ -2450,6 +2481,7 @@ _pr_gate_hold_to_human() {
     "$list" \
     "PR:ää **ei mergetty**. Haara on ennallaan worktreessä \`$worktree\`." \
     "(Merge-portti \`$gate\` $GATE_ON_BECAUSE. Korjaa ja pushaa, ja poista sitten \`needs-human\`-label: valvoja katselmoi uuden headin. Samaa headia ei katselmoida uudelleen, joten ilman uutta committia PR pidätetään taas. Hyväksytyt löydökset mergetään käsin.)")
+  [ -n "${GATE_CLEANED:-}" ] && body="$body"$'\n'"($(pr_worktree_cleaned_note "$GATE_CLEANED"))"
   _pr_hold "$pr_num" "${gate}_gate_failed" "$sha" "$body" "$run_dir"
 }
 

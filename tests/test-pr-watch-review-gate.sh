@@ -17,6 +17,9 @@
 #                               in a comment, merged, no fix
 #   F) heavy, finding fixed  -> review, fix, review -> merge on the fixed head;
 #                               the fix prompt carries the finding and the issue
+#   G) heavy, review leaves  -> the test tool's new untracked file is removed and
+#      an untracked file        the review accepted (issue #453): same read-only
+#                               check as the security gate, merge
 #
 # The agent is stubbed through RUN_ISSUES_CLAUDE_CMD (CLAUDE.md §5.5) and gh is a
 # PATH shim — no network. Runs use a FOREIGN host so P9 local cleanup is skipped
@@ -125,6 +128,7 @@ if printf '%s' "\$*" | grep -q 'koodikatselmuksen korjaaja'; then
   exit 0
 fi
 echo REVIEW >> "$WORK/calls.log"
+[ -f "$WORK/review-side.sh" ] && bash "$WORK/review-side.sh"
 n=\$(grep -c REVIEW "$WORK/calls.log")
 if [ -f "$WORK/review-\$n.txt" ]; then cat "$WORK/review-\$n.txt"; else cat "$WORK/review.txt"; fi
 exit 0
@@ -248,6 +252,20 @@ grep -q -- "--match-head-commit $SHA1" "$WORK/merge.log" 2>/dev/null || bad F "m
 grep -q 'f.txt:1' "$RD/17-code-review-fix.prompt" || bad F "fix prompt does not carry the finding"
 grep -q 'Pagination drops the last row' "$RD/17-code-review-fix.prompt" || bad F "fix prompt lacks the issue"
 [ "$FAIL" = "$P" ] && ok F "finding fixed, re-reviewed, merged"
+done_case
+
+# ===========================================================================
+echo "=== G: heavy-run, review leaves an untracked file -> removed, merge ==="
+P=$FAIL
+setup G
+printf 'echo lock > uv.lock\n' > "$WORK/review-side.sh"
+run_watch; show G
+[ "$RC" = 0 ] || bad G "rc $RC, want 0"
+merged || bad G "not merged"
+[ -e "$WT/uv.lock" ] && bad G "uv.lock not removed"
+echo "$OUT" | grep -q "merge gate 'review': removed 1 untracked file(s).*: uv.lock$" || bad G "removal not logged"
+grep -q '`uv.lock`' "$WORK/comments.log" || bad G "comment does not name uv.lock"
+[ "$FAIL" = "$P" ] && ok G "untracked file removed, review accepted, merged"
 done_case
 
 echo "----------------------------------------"

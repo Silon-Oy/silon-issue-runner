@@ -41,6 +41,12 @@
 #                               `medium` it holds, with no review or fix call
 #   W) threshold raised      -> held at `medium`; at `high` it merges, unreviewed
 #   X) findings file missing -> fail-closed: the head is reviewed again
+#   Y..AB) the read-only check after the review (issue #453); review-side.sh
+#      runs in the worktree during the review call:
+#   Y) new untracked file    -> removed, logged, named in a comment; merge
+#   Z) tracked file changed  -> hold (also when only staged into the index)
+#   AA) reviewer committed   -> hold (the head moved)
+#   AB) untracked before     -> left untouched; the new one removed; merge
 #
 # Scanners are hidden by default (RUN_ISSUES_*_BIN at a missing path), so a real
 # gitleaks / osv-scanner on the machine never runs here (issue #336).
@@ -145,6 +151,7 @@ if printf '%s' "\$*" | grep -q 'tietoturvakorjaaja'; then
   exit 0
 fi
 echo REVIEW >> "$WORK/calls.log"
+[ -f "$WORK/review-side.sh" ] && bash "$WORK/review-side.sh"
 n=\$(grep -c REVIEW "$WORK/calls.log")
 if [ -f "$WORK/review-\$n.txt" ]; then cat "$WORK/review-\$n.txt"; else cat "$WORK/review.txt"; fi
 [ -f "$WORK/review-rc" ] && exit "\$(cat "$WORK/review-rc")"
@@ -603,6 +610,78 @@ grep -q '{{SCANNER_RESULTS}}' "$RD/06-security-review.prompt" && bad U "placehol
 grep -q '"result":"clean"' "$RD/state.jsonl" || bad U "missing scanners changed a clean result"
 [ -s "$WORK/comments.log" ] && bad U "unexpected comment"
 [ "$FAIL" = "$FAIL_BEFORE" ] && ok U "missing scanners are a recorded no-op"
+[ -n "${KEEP:-}" ] || rm -rf "$WORK"
+
+# ===========================================================================
+echo "=== Y: review leaves a new untracked file -> removed, merge ==="
+FAIL_BEFORE=$FAIL
+setup Y
+printf 'echo lock > uv.lock\nmkdir -p .cache && echo x > .cache/run.db\n' > "$WORK/review-side.sh"
+SHA=$(git -C "$WT" rev-parse HEAD)
+run_watch; show Y
+[ "$RC" = 0 ] || bad Y "rc $RC, want 0"
+merged || bad Y "not merged"
+[ -e "$WT/uv.lock" ] && bad Y "uv.lock not removed"
+[ -e "$WT/.cache/run.db" ] && bad Y ".cache/run.db not removed"
+[ -z "$(git -C "$WT" status --porcelain)" ] || bad Y "worktree not clean after the removal: $(git -C "$WT" status --porcelain)"
+echo "$OUT" | grep -q "removed 2 untracked file(s) the review created for PR #55: .cache/run.db, uv.lock" || bad Y "removal not logged with the paths"
+grep -q '`uv.lock`' "$WORK/comments.log" || bad Y "comment does not name uv.lock"
+grep -q "\"event\":\"merge_gate_reviewed\".*\"sha\":\"$SHA\".*\"result\":\"clean\".*\"cleaned\":\"2\"" "$RD/state.jsonl" || bad Y "clean result with cleaned=2 not recorded"
+[ "$(events merge_gate_held)" = 0 ] || bad Y "unexpected hold"
+[ "$FAIL" = "$FAIL_BEFORE" ] && ok Y "new untracked file removed, review accepted, merged"
+[ -n "${KEEP:-}" ] || rm -rf "$WORK"
+
+# ===========================================================================
+echo "=== Z: review changes a tracked file -> hold ==="
+FAIL_BEFORE=$FAIL
+setup Z
+printf 'echo changed > f.txt\n' > "$WORK/review-side.sh"
+run_watch; show Z
+[ "$RC" = 10 ] || bad Z "rc $RC, want 10"
+merged && bad Z "merged a head whose review changed a tracked file"
+grep -q 'labels\[\]=needs-human' "$WORK/labels.log" || bad Z "needs-human not added"
+grep -q 'muutti seurattuja tiedostoja' "$WORK/comments.log" || bad Z "comment does not say a tracked file changed"
+grep -q '"result":"launch_failed"' "$RD/state.jsonl" || bad Z "not recorded as a review that did not happen"
+[ "$FAIL" = "$FAIL_BEFORE" ] && ok Z "changed tracked file holds"
+[ -n "${KEEP:-}" ] || rm -rf "$WORK"
+
+FAIL_BEFORE=$FAIL
+setup Z2
+printf 'echo new > added.txt\ngit add added.txt\n' > "$WORK/review-side.sh"
+run_watch; show Z2
+[ "$RC" = 10 ] || bad Z2 "rc $RC, want 10"
+merged && bad Z2 "merged a head whose review staged a file"
+[ -e "$WT/added.txt" ] || bad Z2 "a staged file was removed"
+grep -q 'muutti seurattuja tiedostoja' "$WORK/comments.log" || bad Z2 "comment does not say the index changed"
+[ "$FAIL" = "$FAIL_BEFORE" ] && ok Z2 "file added to the index holds"
+[ -n "${KEEP:-}" ] || rm -rf "$WORK"
+
+# ===========================================================================
+echo "=== AA: reviewer commits -> hold ==="
+FAIL_BEFORE=$FAIL
+setup AA
+printf 'echo moved > f.txt\ngit -c user.email=s@t.t -c user.name=s commit -qam moved\n' > "$WORK/review-side.sh"
+run_watch; show AA
+[ "$RC" = 10 ] || bad AA "rc $RC, want 10"
+merged && bad AA "merged after the reviewer moved the head"
+grep -q 'siirsi headia' "$WORK/comments.log" || bad AA "comment does not say the head moved"
+[ "$FAIL" = "$FAIL_BEFORE" ] && ok AA "moved head holds"
+[ -n "${KEEP:-}" ] || rm -rf "$WORK"
+
+# ===========================================================================
+echo "=== AB: untracked file from before the review stays untouched ==="
+FAIL_BEFORE=$FAIL
+setup AB
+printf 'mine, keep me\n' > "$WT/notes.txt"
+printf 'echo overwritten > notes.txt\necho lock > uv.lock\n' > "$WORK/review-side.sh"
+run_watch; show AB
+[ "$RC" = 0 ] || bad AB "rc $RC, want 0"
+merged || bad AB "not merged"
+[ -f "$WT/notes.txt" ] || bad AB "pre-existing untracked file removed"
+[ -e "$WT/uv.lock" ] && bad AB "new uv.lock not removed"
+echo "$OUT" | grep -q "removed 1 untracked file(s).*: uv.lock$" || bad AB "only uv.lock should be logged as removed"
+grep -q 'notes.txt' "$WORK/comments.log" && bad AB "pre-existing file named in the comment"
+[ "$FAIL" = "$FAIL_BEFORE" ] && ok AB "pre-existing untracked file kept, new one removed"
 [ -n "${KEEP:-}" ] || rm -rf "$WORK"
 
 # ===========================================================================
