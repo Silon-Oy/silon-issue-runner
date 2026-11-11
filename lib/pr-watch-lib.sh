@@ -41,8 +41,7 @@
 #   FIX_CI         — label present, CI is RED (a required/blocking check failed),
 #                    and CI repair is ON. The caller runs an AI agent in the
 #                    feature worktree to fix the failure, revalidates CI, and
-#                    only then merges. Never returned for a merge that is already
-#                    allowed (see UNSTABLE below).
+#                    only then merges.
 #   WAIT_DIRTY     — label present, mergeStateStatus DIRTY/BEHIND, but conflict
 #                    resolution is OFF (no rebase performed).
 #   REBASE         — label present, mergeStateStatus BEHIND/DIRTY, and conflict
@@ -56,24 +55,23 @@
 #      may be moot). This precedes FIX_CI so the rebase and CI-repair paths are
 #      mutually exclusive per invocation and never nest: a PR still red after a
 #      rebase is re-derived as CLEAN+red on the next poll and can then FIX_CI.
-#   2. UNSTABLE never enters FIX_CI, AND its non-required rollup does not gate
-#      the merge. mergeStateStatus == UNSTABLE is GitHub's own verdict that the
-#      REQUIRED checks are green and the PR is mergeable; a red/pending rollup
-#      entry there is a NON-required check. Repairing it would be wrong (no
-#      FIX_CI), and blocking the merge on it would be wrong too: in a repo with
-#      NO required checks (branch protection off), ANY red check yields UNSTABLE,
-#      so gating UNSTABLE on ci==GREEN left such a repo un-mergeable forever —
-#      WAIT_CI every tick (issue #276, symptom C; README §7.5 already promises
-#      UNSTABLE "ei estä mergeä"). So UNSTABLE falls through to the merge switch
-#      and MERGEs on mergeable, regardless of the non-required rollup. A red
-#      REQUIRED check yields BLOCKED (not UNSTABLE), which never merges here — so
-#      this never merges on a red required check.
+#   2. UNSTABLE gets NO exemption from the CI gate (issue #456). GitHub reports
+#      UNSTABLE for "mergeable, but the commit status is not passing" — and on a
+#      base branch WITHOUT required checks (branch protection off) a still-QUEUED
+#      or IN_PROGRESS check is "not passing" too. The earlier exemption (issue
+#      #276, symptom C) read UNSTABLE as "required checks green, only a
+#      non-required check red" and fell through to MERGE; in an unprotected repo
+#      that merged a PR whose CI had not finished (Silon-Oy/tyoalusta#131 merged
+#      while a job was still in_progress). So UNSTABLE is gated on pr_ci_state
+#      exactly like CLEAN: RED => FIX_CI (repair ON) / WAIT_CI, PENDING =>
+#      WAIT_CI. A red non-required check therefore no longer merges silently; it
+#      goes through CI repair and, if that gives up, to a human (issue #45).
 #
 # INVARIANT (enforced here, asserted by the unit test): the function NEVER
-# returns MERGE unless label AND not-a-draft AND mergeable AND the REQUIRED
-# checks are green are all true together. "Required checks green" means
-# ci==GREEN for a normal state, or mergeStateStatus==UNSTABLE (GitHub's verdict
-# that the required checks passed while a non-required check is red/pending).
+# returns MERGE unless label AND not-a-draft AND mergeable AND pr_ci_state ==
+# GREEN are all true together — every check on the head has COMPLETED with a
+# passing conclusion. No mergeStateStatus bypasses the CI gate: pr_ci_state is
+# the single definition of "green" (pr_ci_wait_state delegates to it too).
 # The FIX_CI path does not weaken
 # this — FIX_CI is a request to repair, not a merge; the merge only happens after
 # a fresh CI-green revalidation.
@@ -168,10 +166,9 @@ pr_decide() {
   # configured) is treated as green — there is nothing to wait for.
   ci=$(pr_ci_state "$json")
 
-  # RED + repair ON => FIX_CI, but only when the red check actually blocks the
-  # merge. UNSTABLE is excluded (ordering point 2): its red is non-required, so
-  # there is nothing to repair and it must not be blocked in FIX_CI.
-  if [ "$ci" = "RED" ] && [ "$merge_state" != "UNSTABLE" ]; then
+  # RED + repair ON => FIX_CI. Applies to every mergeStateStatus, UNSTABLE
+  # included (ordering point 2, issue #456).
+  if [ "$ci" = "RED" ]; then
     if [ "$enable_ci_repair" = "1" ]; then
       echo "FIX_CI"
     else
@@ -180,21 +177,17 @@ pr_decide() {
     return 0
   fi
 
-  # PENDING => wait; nothing to do yet. UNSTABLE is EXEMPT (issue #276, symptom
-  # C, ordering point 2): its red/pending rollup is non-required by definition,
-  # GitHub already deems the PR mergeable, so it must fall through to the merge
-  # switch instead of waiting on a check that never gates the merge.
-  if [ "$ci" != "GREEN" ] && [ "$merge_state" != "UNSTABLE" ]; then
+  # PENDING => wait; a queued or running check keeps the PR waiting whatever
+  # GitHub's mergeStateStatus says (issue #456).
+  if [ "$ci" != "GREEN" ]; then
     echo "WAIT_CI"
     return 0
   fi
 
   case "$merge_state" in
     CLEAN|HAS_HOOKS|UNSTABLE)
-      # UNSTABLE = mergeable but some non-required check is red/pending; GitHub's
-      # own verdict is that the REQUIRED checks passed, so it is still mergeable
-      # (the CI gate above is skipped for UNSTABLE precisely so a non-required red
-      # cannot block the merge — issue #276, symptom C).
+      # UNSTABLE reaches here only with ci == GREEN (the gate above), i.e. a
+      # status GitHub has not recomputed yet; the rollup is the authority.
       if [ "$mergeable" = "MERGEABLE" ]; then
         echo "MERGE"
       else

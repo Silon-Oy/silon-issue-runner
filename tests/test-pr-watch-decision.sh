@@ -4,9 +4,9 @@
 # Pure decision logic, no GitHub access. Feeds mocked `gh pr view` JSON and
 # asserts the decision token. Enforces the core invariant: MERGE is only ever
 # returned when (merge label AND not a draft AND mergeable AND
-# required-checks-green) all hold together — where "required-checks-green" is ci==GREEN, or mergeStateStatus
-# UNSTABLE (GitHub's verdict that the required checks passed while a non-required
-# check is red/pending — issue #276, symptom C).
+# ci==GREEN) all hold together. No mergeStateStatus bypasses the CI gate:
+# UNSTABLE is gated like CLEAN (issue #456 — on an unprotected base branch
+# GitHub reports UNSTABLE while a check is still queued or running).
 #
 # Run: bash tests/test-pr-watch-decision.sh   (exit 0 = all pass)
 
@@ -118,18 +118,59 @@ assert "red+blocked+repairOFF=WAIT"   WAIT_CI  "$(mk OPEN MERGEABLE BLOCKED $L F
 assert "red+clean+repairOFF=WAIT"     WAIT_CI  "$(mk OPEN MERGEABLE CLEAN   $L FAILURE)"  0 "$L" 0
 assert "pending+repairON=WAIT_CI"     WAIT_CI  "$PENDING"                                 0 "$L" 1
 
-# Edge (issue #276, symptom C): UNSTABLE means GitHub deems the REQUIRED checks
-# green and the PR mergeable; a non-required red must NOT be repaired (no FIX_CI)
-# and must NOT block the merge. In a repo with NO required checks (branch
-# protection off) EVERY red check yields UNSTABLE, so gating it on ci==GREEN left
-# such a repo un-mergeable forever. So UNSTABLE + red + MERGEABLE + label => MERGE
-# regardless of the CI-repair toggle — never FIX_CI, never WAIT_CI, and never a
-# merge on a red REQUIRED check (that is BLOCKED, tested above).
-assert "unstable+red+repairON=MERGE"  MERGE    "$(mk OPEN MERGEABLE UNSTABLE $L FAILURE)" 0 "$L" 1
-assert "unstable+red+repairOFF=MERGE" MERGE    "$(mk OPEN MERGEABLE UNSTABLE $L FAILURE)" 0 "$L" 0
-assert "unstable+green=MERGE"         MERGE    "$(mk OPEN MERGEABLE UNSTABLE $L SUCCESS)" 0 "$L" 1
+# Edge (issue #456, reverses #276 symptom C): UNSTABLE gets no CI exemption.
+# On a base branch without required checks GitHub reports UNSTABLE for ANY
+# non-passing status — a queued or running check included — so the exemption
+# merged a PR whose CI had not finished. UNSTABLE + red is gated like CLEAN +
+# red: FIX_CI with repair ON, WAIT_CI without.
+assert "unstable+red+repairON=FIX_CI"  FIX_CI   "$(mk OPEN MERGEABLE UNSTABLE $L FAILURE)" 0 "$L" 1
+assert "unstable+red+repairOFF=WAIT"   WAIT_CI  "$(mk OPEN MERGEABLE UNSTABLE $L FAILURE)" 0 "$L" 0
+assert "unstable+green=MERGE"          MERGE    "$(mk OPEN MERGEABLE UNSTABLE $L SUCCESS)" 0 "$L" 1
 # UNSTABLE but NOT mergeable (e.g. GitHub still computing) must not merge.
-assert "unstable+red+notmergeable=WAIT" WAIT_CI "$(mk OPEN CONFLICTING UNSTABLE $L FAILURE)" 0 "$L" 1
+assert "unstable+green+notmergeable=WAIT" WAIT_CI "$(mk OPEN CONFLICTING UNSTABLE $L SUCCESS)" 0 "$L" 1
+
+# --- issue #456 reproduction: one finished green job + one queued/running job.
+#     Silon-Oy/tyoalusta#131 was merged with `pytest` COMPLETED/SUCCESS while
+#     `kayttoliittyma` was still in_progress. Every variant must WAIT_CI, on
+#     UNSTABLE (what an unprotected branch reports) and CLEAN alike, with CI
+#     repair on or off — an unfinished check is not a red one.
+# mk_partial <mergeState> <second-rollup-entry-json>
+mk_partial() {
+  jq -nc --arg ms "$1" --argjson e "$2" '
+    {state:"OPEN", isDraft:false, mergeable:"MERGEABLE", mergeStateStatus:$ms,
+     labels:[{name:"auto-merge"}],
+     statusCheckRollup:[{__typename:"CheckRun", name:"pytest", status:"COMPLETED", conclusion:"SUCCESS"}, $e]}'
+}
+for entry in \
+  '{"__typename":"CheckRun","name":"kayttoliittyma","status":"IN_PROGRESS","conclusion":""}' \
+  '{"__typename":"CheckRun","name":"kayttoliittyma","status":"QUEUED","conclusion":""}' \
+  '{"__typename":"CheckRun","name":"kayttoliittyma","status":"IN_PROGRESS","conclusion":null}' \
+  '{"__typename":"StatusContext","context":"ci/legacy","state":"PENDING"}'; do
+  kind=$(jq -r '.status // .state' <<<"$entry")
+  for ms in UNSTABLE CLEAN; do
+    for repair in 0 1; do
+      assert "456:green+$kind+$ms+repair$repair=WAIT" WAIT_CI "$(mk_partial "$ms" "$entry")" 0 "$L" "$repair"
+    done
+  done
+done
+
+# server-state-guard: no mergeStateStatus GitHub can report turns a rollup with
+# an unfinished check into MERGE. The watcher, not GitHub's verdict on an
+# unprotected branch, is the gate.
+running='{"__typename":"CheckRun","name":"kayttoliittyma","status":"IN_PROGRESS","conclusion":""}'
+for ms in CLEAN HAS_HOOKS UNSTABLE BLOCKED UNKNOWN BEHIND DIRTY; do
+  for res in 0 1; do
+    for repair in 0 1; do
+      d=$(pr_decide "$(mk_partial "$ms" "$running")" "$res" "$L" "$repair")
+      if [ "$d" != "MERGE" ]; then
+        PASS=$((PASS + 1))
+      else
+        FAIL=$((FAIL + 1))
+        printf 'FAIL  456 sweep ms=%s res=%s repair=%s -> MERGE with a running check\n' "$ms" "$res" "$repair"
+      fi
+    done
+  done
+done
 
 # Edge: a PR that is both DIRTY and red rebases FIRST — REBASE (res ON) takes
 # precedence over FIX_CI, so the two paths never nest in one invocation.
@@ -145,13 +186,13 @@ echo "--- invariant sweep: MERGE iff (label AND not draft AND green AND mergeabl
 for has_label in 0 1; do
   for draft in true false; do
     for ci in SUCCESS FAILURE; do
-      for ms in CLEAN DIRTY; do
+      for ms in CLEAN UNSTABLE DIRTY; do
         lbl=""; [ "$has_label" = "1" ] && lbl="$L"
         mrg="MERGEABLE"; [ "$ms" = "DIRTY" ] && mrg="CONFLICTING"
         j=$(mk OPEN "$mrg" "$ms" "$lbl" "$ci" "$draft")
         d=$(pr_decide "$j" 0 "$L")
         should_merge=0
-        if [ "$has_label" = "1" ] && [ "$draft" = "false" ] && [ "$ci" = "SUCCESS" ] && [ "$ms" = "CLEAN" ]; then
+        if [ "$has_label" = "1" ] && [ "$draft" = "false" ] && [ "$ci" = "SUCCESS" ] && [ "$ms" != "DIRTY" ]; then
           should_merge=1
         fi
         if [ "$should_merge" = "1" ] && [ "$d" = "MERGE" ]; then
@@ -183,9 +224,9 @@ echo "--- pr-watch.sh integration: SKIP_UNKNOWN is not recorded ---"
 PRWATCH="$HERE/../pr-watch.sh"
 STATE_LIB="$HERE/../lib/state.sh"
 
-# run_unknown_case <name> <pr-view-payload> <expect-classified:0|1>
+# run_unknown_case <name> <pr-view-payload> <expect-classified:0|1> [<expect-merged:0|1|any>]
 run_unknown_case() {
-  local name="$1" payload="$2" expect_classified="$3"
+  local name="$1" payload="$2" expect_classified="$3" expect_merged="${4:-any}"
 
   local WORK; WORK=$(mktemp -d -t prwatch-unknown.XXXXXX)
   local REPO="$WORK/repo"
@@ -235,6 +276,7 @@ SH
   [ "$classified" = "$expect_classified" ] || ok=0
   # Fail-closed: an unknown payload must NEVER merge.
   [ "$expect_classified" = "0" ] && [ "$merged" = "1" ] && ok=0
+  [ "$expect_merged" != "any" ] && [ "$merged" != "$expect_merged" ] && ok=0
 
   if [ "$ok" = "1" ]; then
     PASS=$((PASS + 1)); printf 'PASS  %-44s -> classified=%s merged=%s\n' "$name" "$classified" "$merged"
@@ -251,6 +293,11 @@ SH
 run_unknown_case "empty payload -> not recorded"   ""                                        0
 # Genuine closed PR => SKIP_CLOSED, IS recorded (first transition) — the contrast.
 run_unknown_case "closed PR -> recorded (contrast)" '{"state":"CLOSED","isDraft":false,"mergeable":"UNKNOWN","mergeStateStatus":"UNKNOWN","labels":[],"statusCheckRollup":[]}' 1
+
+# Issue #456 end to end: an auto-merge PR on an unprotected branch (UNSTABLE)
+# whose rollup holds one finished green job and one still running. The watcher
+# classifies it (WAIT_CI is recorded) but `gh pr merge` never fires.
+run_unknown_case "456: running check -> no merge" '{"state":"OPEN","isDraft":false,"mergeable":"MERGEABLE","mergeStateStatus":"UNSTABLE","headRefOid":"67b108d17bed7fa93173c0ad2bf00514b3c8c523","labels":[{"name":"auto-merge"}],"statusCheckRollup":[{"__typename":"CheckRun","name":"pytest","status":"COMPLETED","conclusion":"SUCCESS"},{"__typename":"CheckRun","name":"kayttoliittyma","status":"IN_PROGRESS","conclusion":""}]}' 1 0
 
 echo "----------------------------------------"
 printf 'pr-watch-decision: %d passed, %d failed\n' "$PASS" "$FAIL"
