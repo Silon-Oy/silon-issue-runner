@@ -909,13 +909,8 @@ Turvamalli:
   Punainen CI, committamaton yritys tai täyttynyt yrityskatto (`PR_WATCH_MAX_CI_REPAIRS`,
   oletus `1`) ⇒ `needs-human`-label, PR-kommentti ja exit 8.
 - Yrityskatto johdetaan run-dirin tapahtumalogista, joten tilaton vahti ei jää silmukkaan.
-- **Merge vaatii aina, että jokainen headin tarkistus on valmistunut hyväksytysti**, eikä
-  GitHubin `mergeStateStatus` ohita tätä. `UNSTABLE` käsitellään kuten `CLEAN`: punainen
-  tarkistus laukaisee korjauksen (tai odotuksen, kun korjaus on pois päältä), ja jonossa tai
-  käynnissä oleva tarkistus pitää PR:n odottamassa. Suojaamattomassa päähaarassa GitHub
-  raportoi `UNSTABLE` myös kesken olevalla CI:llä, joten aiempi poikkeus mergesi PR:n ennen
-  CI:n valmistumista (#456). Seuraus: punainen ei-vaadittu tarkistus ei enää mergeydy, vaan
-  menee korjaukseen ja tarvittaessa ihmiselle. `DIRTY`+punainen rebasetaan ensin.
+- Merge vaatii, että jokainen tarkistus on valmis ja vihreä; `UNSTABLE` ei ohita tätä
+  (#456). `DIRTY`+punainen rebasetaan ensin.
 - **Agentin käynnistyvyys tarkistetaan ennen korjausyritystä.** Jos claude-CLI ei ole
   käytettävissä (osio 3.2), korjauspäätös alennetaan pelkäksi CI-odotukseksi. Yrityskatto ei
   siis kulu agenttiin joka ei koskaan käynnisty, ja PR palaa tarkasteluun seuraavalla tikillä.
