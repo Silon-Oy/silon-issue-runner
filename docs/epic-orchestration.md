@@ -90,7 +90,8 @@ sen "toteutus" on sen lasten toteutus.
 | **`epic`-label** | Pakollinen ja **kanoninen** epicin tunnus. Ihminen (tai `/issue-runner:run-epic`, §5) lisää sen. Tämä on ainoa signaali, jolla runner erottaa epicin lehti-issuesta — labelin nimi on kiinteä (ei konfiguroitava, ks. §6). |
 | **Natiivit sub-issuet** | Kanoninen tapa liittää alaissueet epiciin: GitHubin natiivi sub-issue-relaatio (parent → children). Luetaan API:sta `GET /repos/{owner}/{repo}/issues/{N}/sub_issues`; issue-objektissa on myös `sub_issues_summary` (`total`, `completed`, `percent_completed`) ja lapsi-issuessa `parent`-viittaus. |
 | **Alaissueiden väliset riippuvuudet** | GitHubin natiivi **`blocked_by`** -relaatio, sama jota S2b-portti (#28) lukee. Riippuvuudet ilmaisevat ajojärjestyksen; ilman niitä alaissueet ovat rinnakkaisia. Riippuvuus **ei** ole sub-issue-relaatio — ne ovat kaksi eri graafia (ks. §1.4). |
-| **Epic-issuen runko** | Sisältää: (a) epic-tason **tavoite**, (b) epic-tason **hyväksyntäkriteerit** (milloin koko epic on valmis), (c) keskeiset **päätökset** ja rajaukset. Runko on ihmiselle ja PR-katselmoijalle; runner ei toteuta sitä. |
+| **Epic-issuen runko** | Sisältää: (a) epic-tason **tavoite**, (b) keskeiset **päätökset** ja rajaukset, (c) alaissueiden luettelo. Runko on ihmiselle ja PR-katselmoijalle; runner ei toteuta sitä. |
+| **Hyväksyntäkriteerit** | **Kanoninen kuvaus siitä, missä epicin kriteerit ovat.** Kriteerit asuvat ensisijaisesti **alaissueissa**, kunkin rungon `## Hyväksyntäkriteerit`-osiossa — `/issue-runner:new-epic` kirjoittaa ne sinne eikä epicin runkoon, koska epic ei ole ajettava. Epic-tason kriteerit epicin rungossa ovat sallittuja. Valmistumiskatselmus (§4.4) lukee epicin rungon kriteerit, jos ne on kirjoitettu; muuten se kokoaa kriteerit alaissueiden rungoista ja merkitsee, mistä alaissueesta kukin tulee. Löydös `(ei kriteereitä)` syntyy vain, kun kriteerejä ei ole epicissä eikä yhdessäkään alaissueessa. |
 
 **Suositus (kanoninen minimi):** epicillä on `epic`-label **ja** ≥1 natiivi sub-issue. Muut
 elementit (riippuvuudet, runko-osiot) ovat suositeltuja mutta eivät estä ajoa.
@@ -481,7 +482,8 @@ Kaksi osaa, molemmat olemassa olevalla koneistolla:
 `epic-complete` kertoo vain, että jokainen lapsi on kiinni — ei sitä, täyttävätkö lasten
 muutokset **yhdessä** epicin hyväksyntäkriteerit. `epic-review.sh <N>` (komento
 `/issue-runner:epic-review`) vastaa siihen: se kokoaa aineiston (`epic_review_collect`, #272),
-ajaa katselmusagentin (`epic_review_run`, #273) ja kirjaa tuloksen epicille.
+ajaa katselmusagentin (`epic_review_run`, #273) ja kirjaa tuloksen epicille. Kriteerien
+lähde (epicin runko tai alaissueet) on kuvattu §1.1:ssä.
 
 - **Opt-in-pinta.** Oletuksena ihminen käynnistää sen. Kun `poller.env` asettaa
   `RUN_ISSUES_EPIC_AUTO_REVIEW=1` (#446), `epic_process_one` nimeää valmiin, vielä

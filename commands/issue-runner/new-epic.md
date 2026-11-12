@@ -115,7 +115,8 @@ Lue kuvaus ja perehdy repoon sen verran, että pilkkominen osuu todelliseen kood
 
 - **Epic:** otsikko ja runko. Runko kertoo mitä kokonaisuus on, miksi se tehdään ja listaa lapset.
   Epic **ei ole ajettava** — sen "toteutus" on alaissueiden toteutus, joten sen runkoon ei
-  kirjoiteta hyväksyntäkriteerejä toteutettavaksi.
+  kirjoiteta hyväksyntäkriteerejä toteutettavaksi. Kriteerit asuvat alaissueissa, ja epicin
+  valmistumiskatselmus kokoaa ne sieltä (kanoninen kuvaus: `docs/epic-orchestration.md` §1.1).
 - **Alaissueet:** kukin **itsenäisesti toteutettava** ja niin rajattu, että yksi ajo saa sen
   valmiiksi. Jokaisen runko noudattaa paketin omaa muotoa, koska implementer lukee juuri sen:
 

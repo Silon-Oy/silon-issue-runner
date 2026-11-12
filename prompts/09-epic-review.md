@@ -14,6 +14,12 @@ hyväksyntäkriteerit?**
 Alla on runnerin kokoama aineisto: epicin hyväksyntäkriteerit, alaissuet tiloineen, kunkin
 alaissuen PR-viitteet ja lasten yhdessä muuttamat tiedostot.
 
+Kriteerit tulevat epicin rungosta, jos siinä on ne. Muuten runner on koonnut ne alaissueiden
+rungoista, ja kunkin alaissuen kriteerit ovat sen viitteen ja otsikon nimeämän ali-otsikon
+alla. Sääntö siitä, missä epicin kriteerit ovat, on kuvattu tiedostossa
+`docs/epic-orchestration.md` §1.1. Alaissueista kootut kriteerit ovat epicin kriteerit:
+arvioi ne samoin kuin epicin rungon kriteerit, myös lasten väliset ristiriidat ja aukot.
+
 ```
 {{MATERIAL}}
 ```
@@ -43,9 +49,10 @@ yhteisvaikutuksena** ja jotka lapsikohtainen katselmus ei siksi voi nähdä. Nii
 Arvioi jokainen kriteeri erikseen. Jos alaissue on yhä auki tai siltä puuttuu PR-viite, sen
 osuutta ei ole toimitettu: kriteeri, joka nojaa siihen, ei täyty.
 
-**Jos aineisto sanoo, ettei epicillä ole hyväksyntäkriteerejä, älä keksi niitä.** Raportoi
-silloin yksi löydös kriteerillä `(ei kriteereitä)`. Katselmus ilman kriteerejä ei voi päättyä
-hyväksyntään.
+**Jos aineisto sanoo, ettei hyväksyntäkriteerejä ole epicissä eikä yhdessäkään alaissueessa,
+älä keksi niitä.** Raportoi silloin yksi löydös kriteerillä `(ei kriteereitä)`. Pelkkä epicin
+rungon kriteerien puuttuminen ei ole tämä löydös, kun kriteerit on koottu alaissueista.
+Katselmus ilman kriteerejä ei voi päättyä hyväksyntään.
 
 **Jos aineisto on katkaistu** (viimeinen rivi kertoo katkaisusta), älä oleta puuttuvan osan
 täyttävän kriteeriä. Kriteeri, jota ei voi todentaa näkyvästä aineistosta, on löydös.
