@@ -815,6 +815,13 @@ call_claude() {
   local use_profiles=0 profile="" profile_path="" tried="" token
   local last_deadline="" last_source=""
   claude_profiles_configured && use_profiles=1
+  # The pollers never read the env file this list lives in (CLAUDE.md §8), so
+  # its secret-free projection is published for their machine gate (#452).
+  if [ "$use_profiles" = 1 ]; then
+    claude_profiles_publish || true
+  else
+    claude_profiles_unpublish || true
+  fi
 
   local rc ul
   while :; do
@@ -883,7 +890,7 @@ call_claude() {
       if [ "$use_profiles" = 1 ]; then
         last_deadline="${ul%% *}"
         last_source="${ul#* }"
-        claude_profile_trip "$profile" "$last_deadline" "$last_source" || true
+        claude_profile_trip "$profile" "$last_deadline" "$last_source" "$profile_path" || true
         cp -f "$out_file" "$out_file.limited-$profile" 2>/dev/null || true
         _claude_call_log "usage limit hit in step $step_id on Claude profile '$profile' — profile full until $(date -u -r "$last_deadline" +%FT%TZ 2>/dev/null || date -u -d "@$last_deadline" +%FT%TZ 2>/dev/null || echo "$last_deadline") (source=$last_source); trying the next profile"
         _claude_profile_event "$run_dir" "$step_id" "claude_profile_limited" "profile=$profile" "reset_at=$last_deadline" "source=$last_source"

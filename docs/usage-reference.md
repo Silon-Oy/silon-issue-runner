@@ -520,13 +520,42 @@ RUN_ISSUES_CLAUDE_PROFILES="main=$HOME/.config/run-issues/claude-main.token
   launchd-ajot eivät riipu avainnipun avaamisesta.
 - Nimessä sallitaan `A-Z a-z 0-9 _ -`; polussa ei saa olla välilyöntejä.
 - `env` eikä `poller.env`: claude-kutsuja tekevät vain `orchestrate.sh` ja `pr-watch.sh`, jotka
-  lukevat `env`in. Pollerit eivät tarvitse tunnisteita.
+  lukevat `env`in. Pollerit eivät lue `env`iä eivätkä tarvitse tunnisteita. Jokainen
+  claude-kutsu julkaisee listasta salaisuudettoman kopion (vain nimet ja polut) tiedostoon
+  `$RUN_ISSUES_LOG_DIR/.claude-usage-limit.profiles`, ja poller lukee profiilit siitä. Ilman
+  profiileja tiedosto poistetaan. Jos `poller.env` asettaa `RUN_ISSUES_CLAUDE_PROFILES`in, se
+  voittaa julkaistun kopion. Tämä on hätävara: `env`iin tehty listamuutos näkyy pollerille vasta
+  seuraavan claude-kutsun jälkeen.
 - **Rikkinäinen profiili ohitetaan, ei korvata oletuskirjautumisella.** Puuttuva, lukukelvoton tai
   tyhjä tunnistetiedosto ⇒ lokirivi ja seuraava profiili. Jos yksikään profiili ei kelpaa, askel
   epäonnistuu sen sijaan että se ajettaisiin hiljaa koneen omalla kirjautumisella.
 - Profiilien tila on koneen ajojen yhteinen (`$RUN_ISSUES_LOG_DIR/.claude-usage-limit.profile-<nimi>`):
   täyttä profiilia ei käytetä ennen nollautumista, ja nollautumisen jälkeen ensisijainen profiili
   palaa käyttöön itsestään.
+- **Raja seuraa tilausta, ei profiilin nimeä.** Rajan laukaisuhetkellä tilatiedostoon kirjataan
+  tunnisteen sormenjälki: tunnisteen sha256-tiivisteen 12 ensimmäistä merkkiä. Rivin muoto on
+  `<takaraja> <lähde> fp=<12 heksamerkkiä>`. Tunnistetta itseään ei tallenneta minnekään. Jos
+  profiilin nykyisen tunnisteen sormenjälki eroaa tallennetusta, esimerkiksi kun kahden profiilin
+  tunnistetiedostot on vaihdettu keskenään, vanha raja ohitetaan. Tällöin ajon lokiin kirjataan
+  rivi `stale usage limit for Claude profile '<nimi>' ignored: token fingerprint changed (<vanha> → <uusi>)`,
+  jossa näkyvät vain sormenjäljet. Uuden tilauksen raja korvaa vanhan rivin, ja saman tilauksen
+  sisällä myöhempi takaraja voittaa. Ennen sormenjälkeä kirjoitettu tilatiedosto (ilman `fp=`-kenttää)
+  luetaan kuten ennenkin, ja raja sitoo profiilia nollautumiseen asti.
+- **Poller laskee koneen portin profiileista joka tikillä.** Koneen yhteistä tiedostoa
+  `.claude-usage-limit` ei silloin huomioida: portti on kiinni vain, jos yhdelläkään profiililla ei
+  ole käyttökelpoista tunnistetta ilman voimassa olevaa rajaa. Profiilin nollautuminen, tunnisteen
+  vaihto tai uusi tunnistetiedosto avaa portin seuraavalla tikillä ilman käsityötä. Samalla
+  `usage_limited`-ajo jatkuu, vaikka sen oma nollautumisaika ei ole vielä mennyt. Portin lokirivi
+  `run-issues-poller.log`issa nimeää profiilit:
+  `Claude usage limit in force until <ISO> — profiles: limited=main(until <ISO>) unusable=spare(missing) — starting no claude work this tick`.
+  Jos yksikään profiili ei ole rajalla eikä yksikään kelpaa, rivi alkaa `no usable Claude profile`.
+  Ohitetut vanhentuneet rajat näkyvät kentässä `stale-ignored=<nimet>`.
+- **Pollerin loki kertoo käyttökelvottomasta profiilista.** Poller tarkistaa jokaisen profiilin
+  tunnistetiedoston joka tikillä samalla funktiolla kuin profiilin valinta ja kirjaa tilan
+  muutoksen kerran, ei joka tikillä: `poller: Claude profile '<nimi>' unusable: <missing|unreadable|empty>`
+  ja korjautuessa `poller: Claude profile '<nimi>' usable again`. Ensimmäinen ohitettu vanhentunut
+  raja kirjataan riviksi `poller: stale usage limit for Claude profile '<nimi>' ignored: token fingerprint changed`.
+  Edellinen tila on tiedostossa `.claude-usage-limit.health`. Riveissä ei ole polkuja eikä tunnisteita.
 - Ajon `state.jsonl` kertoo, millä profiililla kukin askel ajettiin (`claude_profile`) ja missä
   raja täyttyi (`claude_profile_limited`). Rajaan osuneen yrityksen tuloste säilyy tiedostossa
   `<askel>.out.limited-<nimi>`.

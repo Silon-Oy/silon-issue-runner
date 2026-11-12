@@ -58,6 +58,12 @@ RUN_ISSUES_HOME="${RUN_ISSUES_HOME:-$SCRIPT_DIR}"
 # shellcheck source=lib/usage-limit.sh
 . "${RUN_ISSUES_HOME}/lib/usage-limit.sh"
 
+# claude_profiles_* (issue #452). With several Claude subscriptions the gate
+# below is computed from the per-profile state, not read from the machine file.
+# Sources usage-limit.sh again (idempotent). Defines functions only.
+# shellcheck source=lib/claude-profiles.sh
+. "${RUN_ISSUES_HOME}/lib/claude-profiles.sh"
+
 # host_gate_notice (issue #152 follow-up). Sourced here because the host gate
 # below runs before any log path is opened and still has to be able to report a
 # missing host list. Defines one function; no top-level work.
@@ -473,7 +479,11 @@ scan_usage_limited() {
     fi
     reset=$(jq -r '.usage_limit_reset_at // ""' "$rj" 2>/dev/null || echo "")
     case "$reset" in ''|*[!0-9]*) reset=0 ;; esac
-    [ "$reset" -le "$now" ] || continue
+    # A free Claude profile (issue #452) makes the run's own reset moot: the
+    # profile gate already decided claude work may start this tick.
+    if [ "${CLAUDE_PROFILES_FREE:-0}" != "1" ]; then
+      [ "$reset" -le "$now" ] || continue
+    fi
     inum=$(jq -r '.issue_number // empty' "$rj" 2>/dev/null || echo "")
     [ -n "$inum" ] && printf '%s %s\n' "$inum" "$(dirname "$rj")"
   done
@@ -1289,9 +1299,34 @@ done < <(jq -c '.repos[]?' "$WATCHLIST")
 # spend its retry budget doing so. Teardown, reconciliation, blocked-run
 # cleanup and epic propagation make no claude call and keep running; the
 # liveness sweep above already did. One log line per tick (§5.7).
+#
+# With Claude profiles (issue #452) the gate is COMPUTED from the profiles every
+# tick — the machine file is ignored, because a reset, a swapped token or a new
+# token file must free the machine with nothing to clear. The list comes from
+# poller.env when set there, else from the copy call_claude publishes (the env
+# file it lives in is never read here, §8). Each profile's token file is checked
+# every tick with the same function claude_profile_pick uses, and a change in
+# its health is logged once.
 USAGE_LIMIT_FILE="$(usage_limit_state_file)"
 CLAUDE_WORK_ALLOWED=1
-if usage_limit_active "$USAGE_LIMIT_FILE"; then
+CLAUDE_PROFILES_FREE=0
+claude_profiles_load_published
+if usage_limit_enabled && claude_profiles_configured; then
+  while IFS= read -r _health_line; do
+    [ -n "$_health_line" ] && echo "$(date -u +%FT%TZ) poller: $_health_line" >> "$LOG"
+  done < <(claude_profiles_health_changes "$USAGE_LIMIT_FILE.health")
+  claude_profiles_machine_status
+  if [ "$CLAUDE_PROFILES_FREE" != "1" ]; then
+    CLAUDE_WORK_ALLOWED=0
+    USAGE_LIMIT_DEADLINE="$CLAUDE_PROFILES_DEADLINE"
+    if [ "$USAGE_LIMIT_DEADLINE" -gt 0 ] 2>/dev/null; then
+      _gate_what="Claude usage limit in force until $(date -u -r "$USAGE_LIMIT_DEADLINE" +%FT%TZ 2>/dev/null || date -u -d "@$USAGE_LIMIT_DEADLINE" +%FT%TZ 2>/dev/null || echo "$USAGE_LIMIT_DEADLINE")"
+    else
+      _gate_what="no usable Claude profile"
+    fi
+    echo "$(date -u +%FT%TZ) poller: $_gate_what — profiles: $CLAUDE_PROFILES_SUMMARY — starting no claude work this tick" >> "$LOG"
+  fi
+elif usage_limit_active "$USAGE_LIMIT_FILE"; then
   CLAUDE_WORK_ALLOWED=0
   echo "$(date -u +%FT%TZ) poller: Claude usage limit in force until $(date -u -r "$USAGE_LIMIT_DEADLINE" +%FT%TZ 2>/dev/null || date -u -d "@$USAGE_LIMIT_DEADLINE" +%FT%TZ 2>/dev/null || echo "$USAGE_LIMIT_DEADLINE") — starting no claude work this tick" >> "$LOG"
 fi
