@@ -4,8 +4,8 @@
 # A `gh` shim on PATH (written into a mktemp bin dir) returns stored JSON
 # fixtures and counts its invocations, so the whole enrichment path runs with no
 # GitHub access. Covers: the confidence bump (low -> high on a confirmed PR), the
-# pr_ci_red path, the UNSTABLE edge (a non-required red does NOT become
-# pr_ci_red), a cache hit (the shim's call counter proves gh is NOT called), a
+# pr_ci_red path, the UNSTABLE edge (a red check on UNSTABLE is pr_ci_red too —
+# issue #456), a cache hit (the shim's call counter proves gh is NOT called), a
 # stale cache (--cache-ttl 0 refetches), a NOT_OPEN PR (=> cleanup), and one
 # repo whose fetch fails (repos_failed; the OTHER repo still enriches; exit 0).
 # Issue #78: also covers issue titles — github.issue_title joined per run (open
@@ -68,7 +68,7 @@ JSON
 
 run_json "$RUNS_A/r1" "$REPO_A" 1 1   # open, green, CLEAN     -> confidence bump
 run_json "$RUNS_A/r2" "$REPO_A" 2 2   # open, RED required      -> pr_ci_red
-run_json "$RUNS_A/r3" "$REPO_A" 3 3   # open, UNSTABLE red      -> NOT pr_ci_red
+run_json "$RUNS_A/r3" "$REPO_A" 3 3   # open, UNSTABLE red      -> pr_ci_red (#456)
 run_json "$RUNS_A/r5" "$REPO_A" 5 5   # PR not in open set      -> NOT_OPEN/cleanup
 run_json "$RUNS_A/r6" "$REPO_A" 6 6   # open, CHANGES_REQUESTED -> pr_changes_requested
 run_json "$RUNS_A/r7" "$REPO_A" 7 7   # open, draft, age > 7d   -> pr_draft_stale
@@ -395,10 +395,11 @@ check "#2 class attention"        "$(gi 2 | jq -r '.class')" "attention"
 check "#2 reason pr_ci_red"       "$(gi 2 | jq -r '.class_reason')" "pr_ci_red"
 check "#2 github.ci RED"          "$(gi 2 | jq -r '.github.ci')" "RED"
 
-# #3 UNSTABLE + non-required red => ci RED but NOT pr_ci_red (same edge as pr_decide).
+# #3 UNSTABLE + red => pr_ci_red: UNSTABLE gets no exemption (same rule as
+# pr_decide, issue #456 — the watcher no longer merges it, so it needs attention).
 check "#3 github.ci RED"                 "$(gi 3 | jq -r '.github.ci')" "RED"
 check "#3 merge_state UNSTABLE"          "$(gi 3 | jq -r '.github.merge_state_status')" "UNSTABLE"
-check "#3 reason is NOT pr_ci_red"       "$(gi 3 | jq -r '.class_reason != "pr_ci_red"')" "true"
+check "#3 reason pr_ci_red"              "$(gi 3 | jq -r '.class_reason')" "pr_ci_red"
 check "#3 confidence high (confirmed)"   "$(gi 3 | jq -r '.class_confidence')" "high"
 
 # #5 not in the open set => NOT_OPEN => cleanup/pr_not_open.

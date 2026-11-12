@@ -179,9 +179,9 @@ _STATUS_CLASSIFY_JQ='
 #   - pr_state OPEN      => confidence -> high (the PR state is now CONFIRMED,
 #       not inferred from state.jsonl), then three attention refinements, first
 #       match wins:
-#       * ci RED (and NOT merge_state UNSTABLE — same edge as pr_decide ordering
-#         point 2: an UNSTABLE red is a non-required check, not a blocker)
-#         => attention/pr_ci_red
+#       * ci RED => attention/pr_ci_red, whatever merge_state_status says —
+#         same rule as pr_decide ordering point 2 (issue #456): UNSTABLE gets
+#         no exemption, a red check blocks the merge there too
 #       * review_decision CHANGES_REQUESTED => attention/pr_changes_requested
 #       * is_draft AND run age > 7d (604800s) => attention/pr_draft_stale
 #       otherwise the local class stands, only its confidence rises.
@@ -208,7 +208,7 @@ _STATUS_GITHUB_RECLASSIFY_JQ='
             $r + {class:"cleanup", class_reason:"pr_not_open", class_confidence:"high"}
           elif ($g.pr_state // "") == "OPEN" then
             ($r + {class_confidence:"high"}) as $base
-            | if ($g.ci == "RED" and ($g.merge_state_status // "") != "UNSTABLE") then
+            | if ($g.ci == "RED") then
                 $base + {class:"attention", class_reason:"pr_ci_red"}
               elif ($g.review_decision == "CHANGES_REQUESTED") then
                 $base + {class:"attention", class_reason:"pr_changes_requested"}
