@@ -9,6 +9,9 @@
 #   S4) a REMOVED destructive line does not hit
 #   S5) invalid config / unresolvable ref -> rc 2, never rc 1
 #   S6) path matching: **/ also matches at the root
+#   S7) a foreign key's referential action (ON DELETE/UPDATE …) does not hit (#466)
+#   S8) DELETE FROM, UPDATE … SET, DO UPDATE SET, DROP TABLE and a line with both
+#       a referential action and a separate DELETE FROM / UPDATE … SET still hit
 #
 # PR watcher (gh is a PATH shim, no agent; FOREIGN host so the run-dir survives):
 #   W1) hit -> manual-merge label, one marker comment, no merge, exit 10
@@ -130,6 +133,42 @@ for p in migrations.sql db/migrations/1.php src/remigrations/1.sql; do
   data_migration_path_matches "$p" "$P" && bad S6 "'$p' should not match '$P'"
 done
 [ "$FAIL" = "$FB" ] && ok S6 "path patterns"
+
+# ---- S7 ---------------------------------------------------------------------
+FB=$FAIL
+R="$TMP/s7"; fixture "$R"
+{
+  printf 'CREATE TABLE `posts` (`id` int, `user_id` int);\n'
+  printf 'ALTER TABLE `posts` ADD CONSTRAINT `posts_user_id_users_id_fk` FOREIGN KEY (`user_id`) REFERENCES `users`(`id`) ON UPDATE no action ON DELETE cascade;\n'
+  printf 'ALTER TABLE posts ADD CONSTRAINT posts_editor_fk FOREIGN KEY (editor_id) REFERENCES users(id) ON DELETE SET NULL;\n'
+  printf 'ALTER TABLE posts ADD CONSTRAINT posts_x_fk FOREIGN KEY (x) REFERENCES x(id) on  delete\tset   default On Update RESTRICT;\n'
+} > "$R/db/migrations/002.sql"
+commit_head "$R"
+OUT=$(scan "$R"); RC=$?
+[ "$RC" = 1 ] || bad S7 "rc $RC, want 1 (out '$OUT')"
+[ -z "$OUT" ] || bad S7 "output '$OUT'"
+[ "$FAIL" = "$FB" ] && ok S7 "foreign key referential actions do not hit"
+
+# ---- S8 ---------------------------------------------------------------------
+FB=$FAIL
+R="$TMP/s8"; fixture "$R"
+{
+  printf 'DELETE FROM users;\n'
+  printf 'UPDATE users SET phone = NULL;\n'
+  printf 'INSERT INTO users (id) VALUES (1) ON CONFLICT (id) DO UPDATE SET id = 1;\n'
+  printf 'DROP TABLE sessions;\n'
+  printf 'ALTER TABLE a ADD CONSTRAINT a_fk FOREIGN KEY (b) REFERENCES b(id) ON DELETE CASCADE; DELETE FROM a;\n'
+  printf 'ALTER TABLE a ADD CONSTRAINT a_fk2 FOREIGN KEY (c) REFERENCES c(id) ON UPDATE NO ACTION; UPDATE a SET c = 0;\n'
+} > "$R/db/migrations/002.sql"
+commit_head "$R"
+OUT=$(scan "$R"); RC=$?
+[ "$RC" = 0 ] || bad S8 "rc $RC, want 0"
+for n in 1 2 3 4 5 6; do
+  printf '%s\n' "$OUT" | grep -q "^db/migrations/002.sql:$n"$'\t' || bad S8 "line $n did not hit (out '$OUT')"
+done
+[ "$(printf '%s\n' "$OUT" | wc -l | tr -d ' ')" = 6 ] || bad S8 "want 6 hits, got '$OUT'"
+case "$OUT" in *'ON DELETE CASCADE; DELETE FROM a;'*) ;; *) bad S8 "hit text not reported verbatim: '$OUT'" ;; esac
+[ "$FAIL" = "$FB" ] && ok S8 "destructive statements still hit next to a referential action"
 
 # ============================================================================
 # PR watcher

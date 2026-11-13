@@ -10,8 +10,12 @@
 # UPDATE and ALTER … TYPE.
 #
 # The detection is deliberately coarse — no SQL parsing, no ORM knowledge. A
-# false alarm costs one human review; a miss costs data. `ON DELETE CASCADE` in a
-# new table therefore hits, and that is accepted.
+# false alarm costs one human review; a miss costs data. The one exclusion is a
+# foreign key's referential action (`ON DELETE|UPDATE` followed by CASCADE,
+# RESTRICT, NO ACTION, SET NULL or SET DEFAULT, issue #466): it is table
+# definition, not a statement, and ORMs (Drizzle) write it on every foreign key,
+# so counting it would hold every PR that adds a table. It is removed from the
+# line before the word search; the rest of the line is checked as before.
 #
 # The scanner knows nothing about PRs: <base> <head> in, hits out. pr-watch.sh
 # (pr_run_data_migration_gate) holds a PR on a hit; any other caller (e.g. the
@@ -123,6 +127,7 @@ data_migration_scan() {
       plain = word("(drop[[:space:]]+(column|table)|truncate|delete|update)")
       alter = word("alter")
       type_ = word("type")
+      fk    = word("on[[:space:]]+(delete|update)[[:space:]]+(cascade|restrict|no[[:space:]]+action|set[[:space:]]+(null|default))")
     }
     /^\+\+\+ / { file = substr($0, 5); sub(/^b\//, "", file); next }
     /^@@ / {
@@ -131,6 +136,9 @@ data_migration_scan() {
     }
     /^\+/ {
       text = substr($0, 2); low = tolower(text)
+      # sub in a loop, not gsub: a match consumes the separator after it, so gsub
+      # would miss the second of two adjacent actions (ON UPDATE … ON DELETE …).
+      while (sub(fk, " ", low)) ;
       if (low ~ plain || (low ~ alter && low ~ type_)) {
         sub(/^[[:space:]]+/, "", text); sub(/[[:space:]]+$/, "", text)
         printf "%s:%d\t%s\n", file, line, substr(text, 1, 200)
