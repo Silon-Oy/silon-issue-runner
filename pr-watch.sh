@@ -1634,7 +1634,9 @@ _pr_call_codex() {
 #
 # Returns: 0 CI repaired + green (caller proceeds to merge)
 #          8 could not repair / CI still red / attempt cap reached (human asked)
-#          4 not actionable (no run-dir, no worktree, etc.)
+#          4 not actionable (no run-dir, no worktree, etc.), or the PR was
+#            merged or closed during the repair (_pr_ci_repair_pr_gone): nothing
+#            pushed, held or finalized — the next tick sees SKIP_CLOSED
 pr_fix_ci() {
   local pr_num="$1" rid="$2" run_dir="$3" pr_json="$4"
 
@@ -1671,7 +1673,7 @@ pr_fix_ci() {
   if [ "$attempts" -ge "$max" ]; then
     log "CI-repair attempt cap reached for PR #$pr_num ($attempts/$max) — asking a human"
     _pr_ci_handover_to_human "$pr_num" "$run_dir" "$worktree" "$failed_checks" \
-      "CI-korjauksen yrityskatto ($attempts/$max) täyttyi"
+      "CI-korjauksen yrityskatto ($attempts/$max) täyttyi" || return 4
     return 8
   fi
 
@@ -1718,7 +1720,7 @@ pr_fix_ci() {
     log "CI-repair agent could not be launched for PR #$pr_num (rc=127) — infrastructure failure, not an agent decision"
     _pr_ci_handover_to_human "$pr_num" "$run_dir" "$worktree" "$failed_checks" \
       "CI-korjausagenttia ei voitu käynnistää (rc=127); tarkista claude-CLI:n saatavuus pr-watchin ympäristössä" \
-      launch_failed
+      launch_failed || return 4
     return 8
   fi
 
@@ -1730,23 +1732,29 @@ pr_fix_ci() {
   if [ -z "$head_after" ] || [ "$head_after" = "$head_before" ]; then
     log "CI-repair agent produced no commit for PR #$pr_num — failed attempt"
     _pr_ci_handover_to_human "$pr_num" "$run_dir" "$worktree" "$failed_checks" \
-      "AI-agentti ei tuottanut korjaavaa committia"
+      "AI-agentti ei tuottanut korjaavaa committia" || return 4
     return 8
   fi
   if ( cd "$worktree" && git status --porcelain 2>/dev/null | grep -q . ); then
     log "CI-repair left the worktree dirty for PR #$pr_num — not publishing"
     _pr_ci_handover_to_human "$pr_num" "$run_dir" "$worktree" "$failed_checks" \
-      "AI-agentti jätti työpuun likaiseksi (committaamattomia muutoksia)"
+      "AI-agentti jätti työpuun likaiseksi (committaamattomia muutoksia)" || return 4
     return 8
   fi
   _pw_state_event "$run_dir" "pr_ci_repair_committed" "pr=$pr_num" "head=$head_after"
+
+  # The repair call can take tens of minutes: a human may have merged or closed
+  # the PR meanwhile, and a push onto a gone PR's branch is never wanted.
+  if _pr_ci_repair_pr_gone "$pr_num" "$run_dir" push; then
+    return 4
+  fi
 
   # Publish + mandatory CI revalidation. CI is the real gate.
   if ! _pr_force_push "$worktree" "$branch"; then
     log "force-push failed after CI-repair for PR #$pr_num"
     _pw_state_event "$run_dir" "pr_watch_skipped" "pr=$pr_num" "reason=push_failed"
     _pr_ci_handover_to_human "$pr_num" "$run_dir" "$worktree" "$failed_checks" \
-      "korjauksen push epäonnistui"
+      "korjauksen push epäonnistui" || return 4
     return 8
   fi
   _pw_state_event "$run_dir" "pr_ci_repair_pushed" "pr=$pr_num"
@@ -1758,7 +1766,7 @@ pr_fix_ci() {
   fi
   log "CI still red after repair for PR #$pr_num — asking a human"
   _pr_ci_handover_to_human "$pr_num" "$run_dir" "$worktree" "$failed_checks" \
-    "korjaus ei vihreyttänyt CI:tä"
+    "korjaus ei vihreyttänyt CI:tä" || return 4
   return 8
 }
 
@@ -1789,8 +1797,15 @@ _pr_collect_ci_log() {
 #            says so plainly instead of implying the agent tried (issue #45).
 # The blocked_reason recorded here (ci_repair_failed_pr_<n>) is what re-emits the
 # run into scan_candidates so a later CI-green PR is un-stuck (issue #45).
+# rc 0 = held; rc 1 = the PR was merged or closed meanwhile (_pr_ci_repair_pr_gone):
+# nothing was written, and the caller returns 4.
 _pr_ci_handover_to_human() {
   local pr_num="$1" run_dir="$2" worktree="$3" failed="$4" why="$5" kind="${6:-agent_ran}"
+
+  # A merged or closed PR is never held: no finalize, no label, no comment.
+  if _pr_ci_repair_pr_gone "$pr_num" "$run_dir" handover; then
+    return 1
+  fi
 
   [ -n "$run_dir" ] && [ -d "$run_dir" ] && {
     state_finalize "$run_dir" "blocked" "ci_repair_failed_pr_$pr_num"
@@ -1817,6 +1832,22 @@ _pr_ci_handover_to_human() {
   local head=""
   [ -n "$worktree" ] && [ -d "$worktree" ] && head=$( cd "$worktree" && git rev-parse HEAD 2>/dev/null || true )
   _pr_hold "$pr_num" ci_repair_failed "$head" "$body" "$run_dir"
+  return 0
+}
+
+# _pr_ci_repair_pr_gone <pr> <run-dir> <stage>
+# The CI-repair path's wrapper of _pr_is_gone, checked right before each late
+# write (<stage> = handover | push). rc 0 = the PR is verifiably MERGED or CLOSED:
+# pr_ci_repair_aborted is recorded and the caller must write nothing and return 4
+# without finalizing — the next tick classifies the PR SKIP_CLOSED and
+# scan_finished tears it down. rc 1 = open or unreadable (fail-closed).
+_pr_ci_repair_pr_gone() {
+  local pr_num="$1" run_dir="$2" stage="$3"
+  _pr_is_gone "$pr_num" || return 1
+  log "CI repair: PR #$pr_num is $PR_GONE_STATE — aborting the repair at '$stage', no hold/push"
+  [ -n "$run_dir" ] && [ -d "$run_dir" ] && \
+    _pw_state_event "$run_dir" "pr_ci_repair_aborted" "pr=$pr_num" "reason=$PR_GONE_REASON" "stage=$stage"
+  return 0
 }
 
 # ===== P5c: Merge gates (issue #334) ======================================
@@ -2463,25 +2494,41 @@ _pr_gate_report() {
     log "failed to post $gate gate report on PR #$pr_num"
 }
 
-# _pr_gate_pr_gone <gate> <pr> <run-dir> <sha>
-# The one rule for every late write of a merge gate (hold, fix push): the PR is
-# read again from GitHub, because the pr_json of the tick start can be tens of
-# minutes old by now (a review, a fix call). rc 0 = the PR is verifiably MERGED
-# or CLOSED; merge_gate_aborted is recorded and nothing must be written. rc 1 =
-# open, or the read failed — fail-closed: the caller holds or pushes as before.
-# The run is not finalized: the next tick classifies the PR SKIP_CLOSED like any
-# PR merged elsewhere, and scan_finished tears it down.
-_pr_gate_pr_gone() {
-  local gate="$1" pr_num="$2" run_dir="$3" sha="$4" state reason
+# _pr_is_gone <pr>
+# The one rule "the PR is verifiably MERGED or CLOSED", shared by every late write
+# of the watcher (merge-gate hold / fix push, CI-repair handover / push): the PR
+# is read again from GitHub, because the pr_json of the tick start can be tens of
+# minutes old by now (a review, a fix call, a CI wait). rc 0 = gone; sets
+# PR_GONE_STATE (MERGED|CLOSED) and PR_GONE_REASON (pr_merged|pr_closed). rc 1 =
+# open, or the read failed / was empty — fail-closed: the caller writes as before.
+# Writes nothing itself; each caller records its own event.
+_pr_is_gone() {
+  local pr_num="$1" state
+  PR_GONE_STATE=""
+  PR_GONE_REASON=""
   state=$(gh_route pr view "$pr_num" --json state --jq '.state' 2>/dev/null || true)
   case "$state" in
-    MERGED) reason=pr_merged ;;
-    CLOSED) reason=pr_closed ;;
+    MERGED) PR_GONE_REASON=pr_merged ;;
+    CLOSED) PR_GONE_REASON=pr_closed ;;
     *) return 1 ;;
   esac
-  log "merge gate '$gate': PR #$pr_num is $state — aborting the gate, no hold/push"
+  PR_GONE_STATE="$state"
+  return 0
+}
+
+# _pr_gate_pr_gone <gate> <pr> <run-dir> <sha>
+# The merge gate's wrapper of _pr_is_gone for every late write (hold, fix push).
+# rc 0 = the PR is verifiably MERGED or CLOSED; merge_gate_aborted is recorded
+# and nothing must be written. rc 1 = open, or the read failed — fail-closed:
+# the caller holds or pushes as before. The run is not finalized: the next tick
+# classifies the PR SKIP_CLOSED like any PR merged elsewhere, and scan_finished
+# tears it down.
+_pr_gate_pr_gone() {
+  local gate="$1" pr_num="$2" run_dir="$3" sha="$4"
+  _pr_is_gone "$pr_num" || return 1
+  log "merge gate '$gate': PR #$pr_num is $PR_GONE_STATE — aborting the gate, no hold/push"
   [ -n "$run_dir" ] && [ -d "$run_dir" ] && \
-    _pw_state_event "$run_dir" "merge_gate_aborted" "gate=$gate" "pr=$pr_num" "sha=$sha" "reason=$reason"
+    _pw_state_event "$run_dir" "merge_gate_aborted" "gate=$gate" "pr=$pr_num" "sha=$sha" "reason=$PR_GONE_REASON"
   return 0
 }
 

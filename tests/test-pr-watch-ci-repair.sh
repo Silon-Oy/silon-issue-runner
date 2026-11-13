@@ -331,10 +331,14 @@ case "\$1 \$2" in
     # Classification (has mergeable) => red. The revalidation call (statusCheckRollup
     # only) must NOT be reached: the agent made no commit, so pr_fix_ci short-circuits
     # before revalidating. Flag it so we can assert it never happens.
+    # The pre-handover state re-read (issue #464) answers OPEN: it is not a
+    # revalidation.
     if printf '%s' "\$*" | grep -q mergeable; then
       cat <<'JSON'
 $PR_VIEW_RED
 JSON
+    elif printf '%s' "\$*" | grep -q -- '--json state '; then
+      echo OPEN
     else
       touch "$CHECKS_FLAG"
       echo '{"statusCheckRollup":[]}'

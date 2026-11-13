@@ -343,6 +343,12 @@ Syy on aina muotoa `[a-z0-9_]+`. Jos PR pidätetään uudelleen, uusin merkillin
 voimassa. Datamigraation pidätys (`manual-merge`, merkki `<!-- run-issues:data-migration-gate -->`)
 ei ole `needs-human`-pidätys eikä käytä tätä merkkiä.
 
+Merge-portti ja CI-korjaus lukevat PR:n tilan GitHubista uudelleen juuri ennen pidätystä ja
+korjauksen pushia. Jos PR on jo mergetty tai suljettu, mitään ei kirjoiteta eikä pushata, ajoa
+ei finalisoida, ja `state.jsonl`:ään kirjataan `merge_gate_aborted` (portti) tai
+`pr_ci_repair_aborted` (CI-korjaus, kenttä `stage=handover|push`) syyllä `pr_merged` tai
+`pr_closed`. Jos tilaa ei saada luettua, pidätys tehdään kuten ennenkin.
+
 **2. `state.jsonl`-tapahtuma `pr_held`** kentillä `pr`, `reason` ja `head`, joiden arvot ovat
 samat kuin merkissä. Tapahtuma kirjoitetaan vain, jos ajolla on run-dir. Polkukohtaiset vanhat
 tapahtumat (`pr_merge_held`, `pr_conflicted`, `pr_ci_repair_handover`, `merge_gate_held`)
