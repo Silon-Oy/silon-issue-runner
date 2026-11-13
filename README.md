@@ -1150,8 +1150,6 @@ Merge-portit eivät tunnista datan tuhoamista. Siksi vahti skannaa ennen niitä 
 migraatiotiedostoihin lisätyt rivit ilman agenttia (`PR_WATCH_ENABLE_DATA_MIGRATION_GATE`).
 
 - Tunnistetaan `DROP COLUMN`, `DROP TABLE`, `TRUNCATE`, `DELETE`, `UPDATE` ja `ALTER … TYPE`.
-  Viiteavaimen toimintoehto (`ON DELETE CASCADE`, `ON UPDATE NO ACTION` ym.) ei osu, koska se
-  on taulun määrittelyä eikä tuhoa dataa.
   Repo voi lisätä polkuja (esim. backfill-skriptit) avaimella `.data_migration.paths`, joka
   luetaan base-haarasta.
 - Osuma tai epäonnistunut skannaus ⇒ `manual-merge`-label ja yksi kommentti osumineen. Vahti
