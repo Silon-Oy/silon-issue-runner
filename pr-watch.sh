@@ -2020,7 +2020,8 @@ _pr_data_migration_hold() {
 # Returns: 0  the head passed (clean, or only findings below the threshold)
 #          10 held for a human (needs-human + comment listing the findings)
 #          4  not actionable this tick (no run-dir / worktree, fetch failed,
-#             worktree not at the PR head, the trigger could not decide) —
+#             worktree not at the PR head, the trigger could not decide, or the
+#             PR was merged/closed while the gate ran — _pr_gate_pr_gone) —
 #             fail-closed: never a merge
 #
 # GATE_TRIGGER contract: called as
@@ -2058,7 +2059,7 @@ pr_run_merge_gate() {
     log "merge gate '$gate': no usable worktree/branch for PR #$pr_num (worktree='$worktree') — not merging"
     _pw_state_event "$run_dir" "pr_watch_skipped" "pr=$pr_num" "reason=no_worktree"
     _pr_gate_hold_to_human "$gate" "$pr_num" "$run_dir" "$worktree" "" \
-      "ajon worktreetä tai haaraa ei löydy tältä koneelta, joten katselmusta ei voitu ajaa" "" launch_failed
+      "ajon worktreetä tai haaraa ei löydy tältä koneelta, joten katselmusta ei voitu ajaa" "" launch_failed || return 4
     return 10
   fi
 
@@ -2086,7 +2087,7 @@ pr_run_merge_gate() {
       log "merge gate '$gate': worktree head '${sha:-?}' is not the PR head '${remote_sha:-?}' for PR #$pr_num — not reviewing a head GitHub would not merge"
       _pw_state_event "$run_dir" "pr_watch_skipped" "pr=$pr_num" "reason=gate_head_mismatch"
       _pr_gate_hold_to_human "$gate" "$pr_num" "$run_dir" "$worktree" "${remote_sha:-?}" \
-        "worktreen head (\`${sha:-?}\`) ei ole PR:n head eikä sitä voitu siirtää siihen (haara on erkaantunut tai worktree on likainen)" "" launch_failed
+        "worktreen head (\`${sha:-?}\`) ei ole PR:n head eikä sitä voitu siirtää siihen (haara on erkaantunut tai worktree on likainen)" "" launch_failed || return 4
       return 10
     fi
   fi
@@ -2128,7 +2129,7 @@ pr_run_merge_gate() {
         case "$fails" in ''|*[!0-9]*) fails=0 ;; esac
         if [ "$fails" -ge "$PR_WATCH_GATE_TRIGGER_FAIL_MAX" ]; then
           _pr_gate_hold_to_human "$gate" "$pr_num" "$run_dir" "$worktree" "$sha" \
-            "portin laukaisin ei voinut lukea tarvitsemaansa tietoa: ${GATE_TRIGGER_WHY:-tuntematon virhe} (toistui $fails kertaa peräkkäin)" "" launch_failed
+            "portin laukaisin ei voinut lukea tarvitsemaansa tietoa: ${GATE_TRIGGER_WHY:-tuntematon virhe} (toistui $fails kertaa peräkkäin)" "" launch_failed || return 4
           return 10
         fi
         log "merge gate '$gate': trigger failed permanently for PR #$pr_num ($fails/$PR_WATCH_GATE_TRIGGER_FAIL_MAX) — not merging, retrying next poll"
@@ -2193,7 +2194,7 @@ pr_run_merge_gate() {
         _pr_gate_review "$gate" "$pr_num" "$run_dir" "$worktree" "$branch" "$base_ref" "$sha" "$hold_min"
         case "$GATE_RESULT" in
           launch_failed)
-            _pr_gate_hold_to_human "$gate" "$pr_num" "$run_dir" "$worktree" "$sha" "$GATE_WHY" "" launch_failed
+            _pr_gate_hold_to_human "$gate" "$pr_num" "$run_dir" "$worktree" "$sha" "$GATE_WHY" "" launch_failed || return 4
             return 10
             ;;
           clean)
@@ -2218,12 +2219,14 @@ pr_run_merge_gate() {
     [ "$fixes_here" -gt "$attempts" ] && attempts="$fixes_here"
     if [ "$attempts" -ge "$GATE_MAX_FIXES" ]; then
       _pr_gate_hold_to_human "$gate" "$pr_num" "$run_dir" "$worktree" "$sha" \
-        "korjausyritysten katto ($attempts/$GATE_MAX_FIXES) on täynnä" "$findings"
+        "korjausyritysten katto ($attempts/$GATE_MAX_FIXES) on täynnä" "$findings" || return 4
       return 10
     fi
     if ! _pr_gate_fix "$gate" "$pr_num" "$run_dir" "$worktree" "$branch" "$base_ref" "$sha" \
            "$(merge_gate_holding "$hold_min" "$findings")" "$((attempts + 1))"; then
-      _pr_gate_hold_to_human "$gate" "$pr_num" "$run_dir" "$worktree" "$sha" "$GATE_WHY" "$findings" "$GATE_KIND"
+      # The fix already found the PR gone: no second read, no hold.
+      [ "${GATE_PR_GONE:-0}" = 1 ] && return 4
+      _pr_gate_hold_to_human "$gate" "$pr_num" "$run_dir" "$worktree" "$sha" "$GATE_WHY" "$findings" "$GATE_KIND" || return 4
       return 10
     fi
     fixes_here=$((fixes_here + 1))
@@ -2384,10 +2387,13 @@ _pr_gate_cleaned_comment() {
 # _pr_gate_fix <gate> <pr> <run-dir> <worktree> <branch> <base-ref> <sha> <findings> <attempt>
 # One fix attempt with the same machinery as CI repair: agent in the feature
 # worktree, independent check of the result, force-push, mandatory CI
-# revalidation. rc 0 sets GATE_NEW_SHA; rc 1 sets GATE_WHY and GATE_KIND.
+# revalidation. rc 0 sets GATE_NEW_SHA; rc 1 sets GATE_WHY and GATE_KIND, and
+# GATE_PR_GONE=1 when the PR was merged or closed during the fix (nothing was
+# pushed; the caller must not hold).
 _pr_gate_fix() {
   local gate="$1" pr_num="$2" run_dir="$3" worktree="$4" branch="$5" base_ref="$6" sha="$7" findings="$8" attempt="$9"
   GATE_NEW_SHA=""
+  GATE_PR_GONE=0
   GATE_WHY=""
   GATE_KIND="agent_ran"
 
@@ -2421,6 +2427,13 @@ _pr_gate_fix() {
     GATE_WHY="korjausagentti jätti työpuun likaiseksi (committaamattomia muutoksia)"
     return 1
   fi
+  # The fix call can take tens of minutes: a human may have merged the PR
+  # meanwhile, and a push onto a merged PR's branch is never wanted.
+  if _pr_gate_pr_gone "$gate" "$pr_num" "$run_dir" "$sha"; then
+    GATE_PR_GONE=1
+    GATE_WHY="PR mergettiin tai suljettiin korjauksen aikana"
+    return 1
+  fi
   if ! _pr_force_push "$worktree" "$branch"; then
     GATE_WHY="korjauksen push epäonnistui"
     return 1
@@ -2450,13 +2463,41 @@ _pr_gate_report() {
     log "failed to post $gate gate report on PR #$pr_num"
 }
 
+# _pr_gate_pr_gone <gate> <pr> <run-dir> <sha>
+# The one rule for every late write of a merge gate (hold, fix push): the PR is
+# read again from GitHub, because the pr_json of the tick start can be tens of
+# minutes old by now (a review, a fix call). rc 0 = the PR is verifiably MERGED
+# or CLOSED; merge_gate_aborted is recorded and nothing must be written. rc 1 =
+# open, or the read failed — fail-closed: the caller holds or pushes as before.
+# The run is not finalized: the next tick classifies the PR SKIP_CLOSED like any
+# PR merged elsewhere, and scan_finished tears it down.
+_pr_gate_pr_gone() {
+  local gate="$1" pr_num="$2" run_dir="$3" sha="$4" state reason
+  state=$(gh_route pr view "$pr_num" --json state --jq '.state' 2>/dev/null || true)
+  case "$state" in
+    MERGED) reason=pr_merged ;;
+    CLOSED) reason=pr_closed ;;
+    *) return 1 ;;
+  esac
+  log "merge gate '$gate': PR #$pr_num is $state — aborting the gate, no hold/push"
+  [ -n "$run_dir" ] && [ -d "$run_dir" ] && \
+    _pw_state_event "$run_dir" "merge_gate_aborted" "gate=$gate" "pr=$pr_num" "sha=$sha" "reason=$reason"
+  return 0
+}
+
 # _pr_gate_hold_to_human <gate> <pr> <run-dir> <worktree> <sha> <why> <findings> [<kind>]
 # The gate's handover — same idiom as _pr_ci_handover_to_human: needs-human
 # label, run finalized blocked with a reason scan_candidates re-emits
 # (<gate>_gate_failed_pr_<n>), and a comment listing what is left. The branch is
 # left as-is. <kind> launch_failed says plainly that no review happened.
+# rc 0 = held; rc 1 = the PR was merged or closed meanwhile (_pr_gate_pr_gone):
+# nothing was written, and the caller returns 4.
 _pr_gate_hold_to_human() {
   local gate="$1" pr_num="$2" run_dir="$3" worktree="$4" sha="$5" why="$6" findings="$7" kind="${8:-agent_ran}"
+
+  if _pr_gate_pr_gone "$gate" "$pr_num" "$run_dir" "$sha"; then
+    return 1
+  fi
 
   log "merge gate '$gate': holding PR #$pr_num for a human — $why"
   state_finalize "$run_dir" "blocked" "${gate}_gate_failed_pr_$pr_num"
@@ -2483,6 +2524,7 @@ _pr_gate_hold_to_human() {
     "(Merge-portti \`$gate\` $GATE_ON_BECAUSE. Korjaa ja pushaa, ja poista sitten \`needs-human\`-label: valvoja katselmoi uuden headin. Samaa headia ei katselmoida uudelleen, joten ilman uutta committia PR pidätetään taas. Hyväksytyt löydökset mergetään käsin.)")
   [ -n "${GATE_CLEANED:-}" ] && body="$body"$'\n'"($(pr_worktree_cleaned_note "$GATE_CLEANED"))"
   _pr_hold "$pr_num" "${gate}_gate_failed" "$sha" "$body" "$run_dir"
+  return 0
 }
 
 # ----- The code review gate's trigger --------------------------------------
