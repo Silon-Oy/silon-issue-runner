@@ -86,6 +86,12 @@ MAX_BYTES=89400
 # that it cannot lift the read-only rule or the finding format. One section-4
 # subsection, ~0.5 KB; the module went to docs/lib-reference.md.
 MAX_BYTES=89950
+#
+# Raised to 90250 at the maintainer's request: the README intro links the
+# published process map (diagrams of the issue-to-merge flow), three lines,
+# ~250 B. It is a pointer to an external page, so there is no reference
+# material to move to a mirror first.
+MAX_BYTES=90250
 MAX_CODE_TABLES=0      # exit-code tables: docs/troubleshooting.md is the mirror
 
 if [ ! -f "$README" ]; then

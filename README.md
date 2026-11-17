@@ -3,6 +3,10 @@
 Itsenäisesti asennettava paketti `/run-issues`-orkestraattorille: GitHub-issuesta valmiiseen
 pull requestiin ilman ihmistä silmukassa, sekä PR-vahti, joka vie PR:n merge-tilaan asti.
 
+**Kaaviot:** [Issue runnerin prosessikartta](https://claude.ai/artifact/SfQQ4F8S1c86NDFTmJMEix)
+näyttää, miten issue kulkee ideasta mergeen. Kartta on piirretty marraskuussa 2026 eikä päivity
+koodin mukana: ristiriidassa koodi on lähde.
+
 Tämä README on **ihmiselle**: asennus, turvamalli ja perustelut sille miksi järjestelmä
 käyttäytyy kuten käyttäytyy. [`CLAUDE.md`](CLAUDE.md) on **agentille**: invariantit ja mitatut
 rajoitteet, ei täyttä referenssiä.
