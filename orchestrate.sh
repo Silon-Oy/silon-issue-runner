@@ -2419,7 +2419,8 @@ commit_run_issues_gitignore() {
 # repo carries both:
 #   - PHP/Composer: a composer.lock at the worktree root -> `composer install`
 #     (materializes vendor/ and the WP core under web/wp/).
-#   - JS: a package.json (+ optional lockfile) -> pnpm/yarn/npm install.
+#   - JS: a package.json (+ optional lockfile) -> pnpm/yarn/npm install, in the
+#     frozen form when a lockfile exists (env_install_command, #468).
 # Neither precludes the other; whichever signals are present run.
 #
 #   neither present    -> no-op (the dotfiles repo itself hits this); proceed.
