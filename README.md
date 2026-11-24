@@ -838,7 +838,7 @@ Kaikki ovat opt-in: puuttuva tiedosto on hyvänlaatuinen no-op, ei virhe.
 | Mekanismi | Milloin | Mitä ajetaan |
 |---|---|---|
 | `.claude/db-clone.json` | S5, ennen implementeriä | konfiguraation osoittama backend-skripti kloonaa tietokannan ajon ajaksi |
-| pakettimanagerin `install` | S7b | repon `pnpm`/`npm`/`yarn`/`composer`-asennus (lukkotiedoston kanssa `npm ci` / `--frozen-lockfile`) — **ja siten sen postinstall-skriptit** |
+| pakettimanagerin `install` | S7b | repon `pnpm`/`npm`/`yarn`/`composer`-asennus — **ja siten sen postinstall-skriptit** |
 | `.claude/provision-test-env.sh` | S7c | repon oma skripti, joka pystyttää testiympäristön |
 | `.claude/post-merge-migrate.sh` | PR-vahti mergen jälkeen | repon oma migraatioskripti mainissa |
 | `.claude/run-issues.json` | S1 / S8 | **dataa, ei koodia** — luetaan `jq`:lla |
