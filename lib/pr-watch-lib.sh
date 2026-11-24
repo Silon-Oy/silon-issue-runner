@@ -435,21 +435,66 @@ _pr_wt_untracked() {
   LC_ALL=C sort -o "$out" "$out"
 }
 
-# pr_worktree_snapshot <worktree> <snap-file> — record the head (line 1) and the
-# untracked paths (the rest) before a read-only call. rc 1 if either cannot be
-# read; the caller must then not trust any later check against this snapshot.
+# _pr_wt_tracked_status <wt> — the tracked changes (index and worktree, no
+# untracked paths) as `git status --porcelain=v1` lines, for naming paths in a
+# PR comment. rc 1 if git cannot read the worktree.
+_pr_wt_tracked_status() {
+  git -C "$1" -c core.quotepath=false status --porcelain=v1 --untracked-files=no 2>/dev/null
+}
+
+# _pr_wt_tracked_fp <wt> — one line: a hash of the tracked state of <wt>, i.e.
+# the status codes of every changed tracked path plus the full content of the
+# worktree and index changes against HEAD. Equal output means the tracked files
+# are exactly as they were, including a path that was already modified before
+# and only had its content changed again (the status line alone would not show
+# that). The single rule the snapshot and both checks compare with (#468), so
+# a change that predates the review is never blamed on it. rc 1 if any part
+# cannot be read.
+_pr_wt_tracked_fp() {
+  local wt="$1" raw fp
+  raw=$(mktemp "${TMPDIR:-/tmp}/pr-wt-fp.XXXXXX") || return 1
+  if ! {
+    git -C "$wt" status --porcelain=v1 -z --untracked-files=no \
+      && printf '\0--worktree--\0' \
+      && git -C "$wt" diff --binary --no-ext-diff --no-textconv --no-color HEAD \
+      && printf '\0--index--\0' \
+      && git -C "$wt" diff --cached --binary --no-ext-diff --no-textconv --no-color
+  } > "$raw" 2>/dev/null; then
+    rm -f "$raw"
+    return 1
+  fi
+  fp=$(git -C "$wt" hash-object --no-filters "$raw" 2>/dev/null) || { rm -f "$raw"; return 1; }
+  rm -f "$raw"
+  [ -n "$fp" ] || return 1
+  printf '%s\n' "$fp"
+}
+
+# pr_worktree_snapshot <worktree> <snap-file> — record, before a read-only call,
+# the head (line 1), the tracked-state fingerprint (line 2, _pr_wt_tracked_fp)
+# and the untracked paths (the rest). The tracked status lines go to
+# <snap-file>.tracked so a later rejection can name only the paths the call
+# changed. A tracked change that already exists is recorded, not refused: the
+# check compares against it (#468). rc 1 if anything cannot be read; the caller
+# must then not trust any later check against this snapshot.
 pr_worktree_snapshot() {
-  local wt="$1" snap="$2" head list
+  local wt="$1" snap="$2" head fp status list
   head=$(git -C "$wt" rev-parse HEAD 2>/dev/null) || return 1
   [ -n "$head" ] || return 1
+  fp=$(_pr_wt_tracked_fp "$wt") || return 1
+  status=$(_pr_wt_tracked_status "$wt") || return 1
+  printf '%s\n' "$status" | grep . | LC_ALL=C sort > "$snap.tracked"
+  [ -f "$snap.tracked" ] || return 1
   list=$(mktemp "${TMPDIR:-/tmp}/pr-wt-snap.XXXXXX") || return 1
   if ! _pr_wt_untracked "$wt" "$list"; then rm -f "$list"; return 1; fi
-  { printf '%s\n' "$head"; cat "$list"; } > "$snap" || { rm -f "$list"; return 1; }
+  { printf '%s\n%s\n' "$head" "$fp"; cat "$list"; } > "$snap" || { rm -f "$list"; return 1; }
   rm -f "$list"
 }
 
 # pr_worktree_readonly_check <worktree> <snap-file> <expected-head>
-# rc 0: the call left the code under review as it was. Untracked paths that did
+# rc 0: the call left the code under review as it was — the tracked state
+# compares equal to the snapshot's fingerprint, so a tracked change that was
+# already there before the call (e.g. a lockfile the env bootstrap rewrote,
+# #468) passes, and only a change made during the call is rejected. Untracked paths that did
 # not exist at snapshot time are removed (exactly those, nothing else) and listed
 # in PR_WT_CLEANED, one per line. rc 1: the call changed the worktree; PR_WT_WHY
 # says how, in Finnish, for the PR comment. Paths that existed before are never
@@ -459,19 +504,29 @@ pr_worktree_readonly_check() {
   local wt="$1" snap="$2" expected="$3"
   PR_WT_CLEANED=""
   PR_WT_WHY=""
-  local head_after tracked
+  local head_after tracked fp_before fp_after
   head_after=$(git -C "$wt" rev-parse HEAD 2>/dev/null || true)
   if [ -z "$head_after" ] || [ "$head_after" != "$expected" ] \
      || [ "$(head -n 1 "$snap" 2>/dev/null)" != "$expected" ]; then
     PR_WT_WHY="katselmointiagentti siirsi headia (\`${head_after:-?}\`), vaikka sen piti vain lukea, joten katselmusta ei hyväksytty"
     return 1
   fi
-  if ! tracked=$(git -C "$wt" -c core.quotepath=false status --porcelain=v1 --untracked-files=no 2>/dev/null); then
+  fp_before=$(sed -n 2p "$snap" 2>/dev/null)
+  if [ -z "$fp_before" ] || ! fp_after=$(_pr_wt_tracked_fp "$wt") \
+     || ! tracked=$(_pr_wt_tracked_status "$wt"); then
     PR_WT_WHY="worktreen tilaa ei voitu lukea katselmuksen jälkeen, joten katselmusta ei hyväksytty"
     return 1
   fi
-  if [ -n "$tracked" ]; then
-    PR_WT_WHY="katselmointiagentti muutti seurattuja tiedostoja, vaikka sen piti vain lukea ($(printf '%s\n' "$tracked" | head -n 5 | sed 's/^ *//' | _pr_join_comma)), joten katselmusta ei hyväksytty"
+  if [ "$fp_after" != "$fp_before" ]; then
+    # Name the paths whose status line is new; when the call only changed the
+    # content of an already-changed path, the status lines are the same and the
+    # whole current list is named instead.
+    local changed
+    changed=$(printf '%s\n' "$tracked" | grep . | LC_ALL=C sort \
+      | LC_ALL=C comm -23 - "$snap.tracked" 2>/dev/null)
+    [ -n "$changed" ] || changed="$tracked"
+    [ -n "$changed" ] || changed="?"
+    PR_WT_WHY="katselmointiagentti muutti seurattuja tiedostoja, vaikka sen piti vain lukea ($(printf '%s\n' "$changed" | head -n 5 | sed 's/^ *//' | _pr_join_comma)), joten katselmusta ei hyväksytty"
     return 1
   fi
 
@@ -481,7 +536,7 @@ pr_worktree_readonly_check() {
     return 1
   }
   before="$tmp/before"; after="$tmp/after"; new="$tmp/new"
-  tail -n +2 "$snap" > "$before"
+  tail -n +3 "$snap" > "$before"
   if ! _pr_wt_untracked "$wt" "$after"; then
     rm -rf "$tmp"
     PR_WT_WHY="katselmuksen jälkeisiä seuraamattomia tiedostoja ei voitu listata yksiselitteisesti, joten katselmusta ei hyväksytty"
@@ -510,8 +565,8 @@ pr_worktree_readonly_check() {
     PR_WT_WHY="katselmuksen aikana syntyneitä seuraamattomia tiedostoja ei saatu poistettua, joten katselmusta ei hyväksytty"
     return 1
   fi
-  tracked=$(git -C "$wt" status --porcelain=v1 --untracked-files=no 2>/dev/null) || tracked="?"
-  if [ -n "$tracked" ] || [ "$(git -C "$wt" rev-parse HEAD 2>/dev/null)" != "$expected" ]; then
+  fp_after=$(_pr_wt_tracked_fp "$wt") || fp_after="?"
+  if [ "$fp_after" != "$fp_before" ] || [ "$(git -C "$wt" rev-parse HEAD 2>/dev/null)" != "$expected" ]; then
     rm -rf "$tmp"
     PR_WT_WHY="worktree muuttui siivouksen aikana, joten katselmusta ei hyväksytty"
     return 1

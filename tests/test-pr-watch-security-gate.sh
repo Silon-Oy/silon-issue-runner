@@ -47,6 +47,11 @@
 #   Z) tracked file changed  -> hold (also when only staged into the index)
 #   AA) reviewer committed   -> hold (the head moved)
 #   AB) untracked before     -> left untouched; the new one removed; merge
+#   AC..AE) a tracked change made BEFORE the review (issue #468: the env
+#      bootstrap rewrote package-lock.json) is not blamed on the review:
+#   AC) tracked change before, review reads only -> merge, change kept as is
+#   AD) tracked change before, review changes the same file again -> hold
+#   AE) tracked change before to A, review stages B -> hold, comment names B only
 #
 # Scanners are hidden by default (RUN_ISSUES_*_BIN at a missing path), so a real
 # gitleaks / osv-scanner on the machine never runs here (issue #336).
@@ -682,6 +687,49 @@ merged || bad AB "not merged"
 echo "$OUT" | grep -q "removed 1 untracked file(s).*: uv.lock$" || bad AB "only uv.lock should be logged as removed"
 grep -q 'notes.txt' "$WORK/comments.log" && bad AB "pre-existing file named in the comment"
 [ "$FAIL" = "$FAIL_BEFORE" ] && ok AB "pre-existing untracked file kept, new one removed"
+[ -n "${KEEP:-}" ] || rm -rf "$WORK"
+
+# ===========================================================================
+echo "=== AC: tracked file changed before the review -> not blamed, merge ==="
+FAIL_BEFORE=$FAIL
+setup AC
+printf 'rewritten by the env bootstrap\n' > "$WT/f.txt"
+: > "$WORK/review-side.sh"
+run_watch; show AC
+[ "$RC" = 0 ] || bad AC "rc $RC, want 0"
+merged || bad AC "not merged although the review changed nothing"
+[ "$(cat "$WT/f.txt")" = "rewritten by the env bootstrap" ] || bad AC "the pre-existing change was not kept as is"
+grep -q 'muutti seurattuja tiedostoja' "$WORK/comments.log" && bad AC "the review was blamed for a change made before it"
+[ "$(events merge_gate_held)" = 0 ] || bad AC "unexpected hold"
+[ "$FAIL" = "$FAIL_BEFORE" ] && ok AC "tracked change from before the review is not blamed on it"
+[ -n "${KEEP:-}" ] || rm -rf "$WORK"
+
+# ===========================================================================
+echo "=== AD: same file changed again during the review -> hold ==="
+FAIL_BEFORE=$FAIL
+setup AD
+printf 'rewritten by the env bootstrap\n' > "$WT/f.txt"
+printf 'echo changed again > f.txt\n' > "$WORK/review-side.sh"
+run_watch; show AD
+[ "$RC" = 10 ] || bad AD "rc $RC, want 10"
+merged && bad AD "merged a head whose review changed an already-changed file"
+grep -q 'muutti seurattuja tiedostoja' "$WORK/comments.log" || bad AD "comment does not say a tracked file changed"
+grep -q 'f.txt' "$WORK/comments.log" || bad AD "comment does not name f.txt"
+[ "$FAIL" = "$FAIL_BEFORE" ] && ok AD "content change to an already-changed file holds"
+[ -n "${KEEP:-}" ] || rm -rf "$WORK"
+
+# ===========================================================================
+echo "=== AE: change to A before, review stages B -> hold naming B ==="
+FAIL_BEFORE=$FAIL
+setup AE
+printf 'rewritten by the env bootstrap\n' > "$WT/f.txt"
+printf 'echo new > added.txt\ngit add added.txt\n' > "$WORK/review-side.sh"
+run_watch; show AE
+[ "$RC" = 10 ] || bad AE "rc $RC, want 10"
+merged && bad AE "merged a head whose review staged a file"
+grep -q 'muutti seurattuja tiedostoja.*added.txt' "$WORK/comments.log" || bad AE "comment does not name added.txt"
+grep -q 'muutti seurattuja tiedostoja.*f\.txt' "$WORK/comments.log" && bad AE "comment blames the review for f.txt, changed before it"
+[ "$FAIL" = "$FAIL_BEFORE" ] && ok AE "only the path changed during the review is named"
 [ -n "${KEEP:-}" ] || rm -rf "$WORK"
 
 # ===========================================================================
