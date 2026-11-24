@@ -85,3 +85,65 @@ detect_node_version() {
   done < "$f"
   printf '%s' ""
 }
+
+# env_install_command <dir> <manager> — echo the install command (space
+# separated, no quoting needed) the env bootstrap runs for <manager> in <dir>.
+#
+# When a lockfile exists the command must NOT rewrite it (issue #468): a plain
+# `npm install` on a machine whose npm differs from the one that wrote
+# package-lock.json rewrites the lockfile, the implementer commits only its own
+# files, and the leftover tracked change was later blamed on the PR-watch
+# review agent. So a lockfile selects the frozen form of each manager:
+#   npm  + package-lock.json / npm-shrinkwrap.json -> npm ci
+#   npm  without a lockfile                        -> npm install
+#   pnpm                                           -> pnpm install --frozen-lockfile
+#   yarn classic (v1)                              -> yarn install --frozen-lockfile
+#   yarn berry (v2+: .yarnrc.yml, or packageManager yarn@>=2)
+#                                                  -> yarn install --immutable
+#   composer                                       -> composer install
+# A lockfile out of sync with package.json now fails the bootstrap instead of
+# being silently repaired — deliberate: that is a defect of the target repo.
+# Pure: reads the filesystem, mutates nothing. Unknown manager -> rc 1.
+env_install_command() {
+  local dir="$1" manager="$2"
+  case "$manager" in
+    composer) printf '%s' "composer install" ;;
+    pnpm)
+      if [ -f "$dir/pnpm-lock.yaml" ]; then
+        printf '%s' "pnpm install --frozen-lockfile"
+      else
+        printf '%s' "pnpm install"
+      fi ;;
+    yarn)
+      if [ ! -f "$dir/yarn.lock" ]; then
+        printf '%s' "yarn install"
+      elif _env_is_yarn_berry "$dir"; then
+        printf '%s' "yarn install --immutable"
+      else
+        printf '%s' "yarn install --frozen-lockfile"
+      fi ;;
+    npm)
+      if [ -f "$dir/package-lock.json" ] || [ -f "$dir/npm-shrinkwrap.json" ]; then
+        printf '%s' "npm ci"
+      else
+        printf '%s' "npm install"
+      fi ;;
+    *) return 1 ;;
+  esac
+}
+
+# _env_is_yarn_berry <dir> — rc 0 when <dir> uses Yarn 2+ (Berry): a
+# .yarnrc.yml at the root, or package.json "packageManager": "yarn@<major>..."
+# with major >= 2. A missing jq or an unparsable package.json reads as "not
+# Berry" (classic flags), never as an error.
+_env_is_yarn_berry() {
+  local dir="$1" pm major
+  [ -f "$dir/.yarnrc.yml" ] && return 0
+  command -v jq >/dev/null 2>&1 || return 1
+  pm=$(jq -r '.packageManager // "" | strings' "$dir/package.json" 2>/dev/null) || return 1
+  case "$pm" in yarn@*) ;; *) return 1 ;; esac
+  major="${pm#yarn@}"
+  major="${major%%.*}"
+  case "$major" in ''|*[!0-9]*) return 1 ;; esac
+  [ "$major" -ge 2 ]
+}

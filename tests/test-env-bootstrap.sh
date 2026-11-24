@@ -108,6 +108,40 @@ assert_composer "$D/bedrock"  "composer"
 assert_pm "$D/bedrock" "npm"
 [ "$FAIL" = "0" ] && echo "PASS (a) detect_package_manager + detect_composer: independent lockfile detection + no-op"
 
+# env_install_command — pure install-command selection (issue #468). With a
+# lockfile the command must not rewrite it: npm ci / --frozen-lockfile /
+# --immutable (Yarn Berry). Without one, the plain install stays.
+assert_cmd() {
+  local got want="$3"
+  got=$(env_install_command "$1" "$2")
+  if [ "$got" != "$want" ]; then
+    echo "FAIL (a2): env_install_command('$1', '$2') = '$got' (want '$want')"; FAIL=1
+  fi
+}
+mk "$D/shrink"; : > "$D/shrink/package.json"; : > "$D/shrink/npm-shrinkwrap.json"
+mk "$D/berryrc"; : > "$D/berryrc/package.json"; : > "$D/berryrc/yarn.lock"; : > "$D/berryrc/.yarnrc.yml"
+mk "$D/berrypm"; printf '{"packageManager":"yarn@4.1.0"}\n' > "$D/berrypm/package.json"; : > "$D/berrypm/yarn.lock"
+mk "$D/yarn1pm"; printf '{"packageManager":"yarn@1.22.19"}\n' > "$D/yarn1pm/package.json"; : > "$D/yarn1pm/yarn.lock"
+assert_cmd "$D/npm"      npm      "npm ci"
+assert_cmd "$D/shrink"   npm      "npm ci"
+assert_cmd "$D/nolock"   npm      "npm install"
+assert_cmd "$D/pnpm"     pnpm     "pnpm install --frozen-lockfile"
+assert_cmd "$D/yarn"     yarn     "yarn install --frozen-lockfile"
+assert_cmd "$D/yarn1pm"  yarn     "yarn install --frozen-lockfile"
+assert_cmd "$D/berryrc"  yarn     "yarn install --immutable"
+if command -v jq >/dev/null 2>&1; then
+  assert_cmd "$D/berrypm" yarn    "yarn install --immutable"
+fi
+assert_cmd "$D/composer" composer "composer install"
+# Pure: same input, same answer, and the directory is untouched.
+before=$(ls -A "$D/npm" | tr '\n' ' ')
+assert_cmd "$D/npm" npm "npm ci"
+[ "$(ls -A "$D/npm" | tr '\n' ' ')" = "$before" ] || { echo "FAIL (a2): env_install_command touched the directory"; FAIL=1; }
+if env_install_command "$D/npm" bogus >/dev/null 2>&1; then
+  echo "FAIL (a2): unknown manager should return non-zero"; FAIL=1
+fi
+[ "$FAIL" = "0" ] && echo "PASS (a2) env_install_command: frozen-lockfile forms with a lockfile, plain install without"
+
 # detect_node_version — pure .nvmrc reader (issue #287). Empty when no .nvmrc (or
 # blank); content returned verbatim minus whitespace (nvm resolves the form).
 assert_node_version() {
@@ -253,7 +287,7 @@ RID_D="20260522-1702-issue-62"
 RD_D="$REPO/.claude/run-issues/$RID_D"
 WT_D="$WORK/wt-d"; mkdir -p "$WT_D"
 : > "$WT_D/composer.lock"                                  # -> composer install
-: > "$WT_D/package.json"; : > "$WT_D/package-lock.json"    # -> npm install
+: > "$WT_D/package.json"; : > "$WT_D/package-lock.json"    # -> npm ci (#468)
 state_init "$RD_D" "$RID_D" "$REPO" "62"
 state_set "$RD_D" "branch" "auto-run/issue-62-x"
 state_set "$RD_D" "worktree_path" "$WT_D"
@@ -269,7 +303,8 @@ set -e
 echo "--- (d) composer + JS both run (rc=$RC_D) ---"; echo "$OUT_D" | tail -4
 grep -q 'composer install' "$COMPOSER_LOG" 2>/dev/null \
   || { echo "FAIL (d): composer install was not run"; FAIL=1; }
-[ -f "$NPM_LOG" ] || { echo "FAIL (d): npm install was not run"; FAIL=1; }
+grep -q '^npm ci' "$NPM_LOG" 2>/dev/null \
+  || { echo "FAIL (d): npm ci was not run (lockfile present, #468): $(cat "$NPM_LOG" 2>/dev/null)"; FAIL=1; }
 [ -f "$RD_D/env-bootstrap-composer.log" ] || { echo "FAIL (d): composer log not written"; FAIL=1; }
 [ -f "$RD_D/env-bootstrap.log" ] || { echo "FAIL (d): JS bootstrap log not written"; FAIL=1; }
 OKCOUNT_D=$(grep -c '"event":"env_bootstrap_ok"' "$RD_D/state.jsonl")
@@ -360,7 +395,7 @@ RID_F="20260522-1704-issue-64"
 RD_F="$REPO/.claude/run-issues/$RID_F"
 WT_F="$WORK/wt-f"; mkdir -p "$WT_F"
 printf '22\n' > "$WT_F/.nvmrc"
-: > "$WT_F/package.json"; : > "$WT_F/package-lock.json"   # -> npm install (mock ok)
+: > "$WT_F/package.json"; : > "$WT_F/package-lock.json"   # -> npm ci (mock ok)
 state_init "$RD_F" "$RID_F" "$REPO" "64"
 state_set "$RD_F" "branch" "auto-run/issue-64-x"
 state_set "$RD_F" "worktree_path" "$WT_F"

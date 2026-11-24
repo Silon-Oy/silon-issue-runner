@@ -315,8 +315,10 @@ eikä se ole tarpeen niin kauan kuin CI ajaa spektit.
 ### 4b. Kohderepon työkaluketju — asenna ennen kuin repo saa lockfilen
 
 Orkestraattorin **S7b env-bootstrap** lukee kohderepon juuren: `composer.lock` → ajaa
-`composer install`, `package.json` (+ lockfile) → ajaa `pnpm`/`npm`/`yarn install`
-(`lib/env-bootstrap.sh`). Se tekee tämän **fail-fast ennen implementeria**: jos työkalu
+`composer install`, `package.json` → ajaa `pnpm`/`npm`/`yarn`-asennuksen. Lukkotiedoston kanssa
+asennus ajetaan muodossa, joka ei kirjoita lukkotiedostoa uudelleen (`npm ci`,
+`--frozen-lockfile`, Yarn Berryssä `--immutable`; `env_install_command` tiedostossa
+`lib/env-bootstrap.sh`). Se tekee tämän **fail-fast ennen implementeria**: jos työkalu
 puuttuu, ajo päättyy tilaan `env_bootstrap_failed`, issue saa `needs-human`in ja
 tilannekommentin, eikä implementer-budjettia kulu. Pollerikoneella tämä on harvinaista, koska
 työkalut on asennettu jo projektin takia; Spritessä se osuu heti, kun **jokin aiempi ajo tuo

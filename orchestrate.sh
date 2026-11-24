@@ -2567,29 +2567,29 @@ _resolve_env_bootstrap_timeout() {
 #                  manager binary lands here as rc=127).
 _run_env_install() {
   local manager="$1" boot_log="$2"
-  log "env-bootstrap: detected $manager — installing dependencies (timeout=${RUN_ISSUES_ENV_BOOTSTRAP_TIMEOUT}s)"
+  # The command comes from env_install_command (lib/env-bootstrap.sh) so the
+  # frozen-lockfile rule lives in one place: with a lockfile present the
+  # install must not rewrite it (issue #468).
+  local cmd
+  cmd=$(env_install_command "$WORKTREE_PATH" "$manager") || cmd="$manager install"
+  log "env-bootstrap: detected $manager — running '$cmd' (timeout=${RUN_ISSUES_ENV_BOOTSTRAP_TIMEOUT}s)"
 
   local timeout_prefix
   timeout_prefix=$(_resolve_env_bootstrap_timeout)
   [ -n "$timeout_prefix" ] \
-    || log "WARNING: no timeout binary available (timeout/gtimeout) — env-bootstrap '$manager install' will run unbounded (install coreutils: brew install coreutils)"
+    || log "WARNING: no timeout binary available (timeout/gtimeout) — env-bootstrap '$cmd' will run unbounded (install coreutils: brew install coreutils)"
 
   set +e
   (
     cd "$WORKTREE_PATH"
     # shellcheck disable=SC2086
-    case "$manager" in
-      composer) $timeout_prefix composer install ;;
-      pnpm)     $timeout_prefix pnpm install ;;
-      yarn)     $timeout_prefix yarn install ;;
-      npm)      $timeout_prefix npm install ;;
-    esac
+    $timeout_prefix $cmd
   ) > "$boot_log" 2>&1
   local boot_rc=$?
   set -e
 
   if [ "$boot_rc" -eq 124 ]; then
-    log "env-bootstrap: '$manager install' timed out after ${RUN_ISSUES_ENV_BOOTSTRAP_TIMEOUT}s — finalizing blocked (no implementer budget spent)"
+    log "env-bootstrap: '$cmd' timed out after ${RUN_ISSUES_ENV_BOOTSTRAP_TIMEOUT}s — finalizing blocked (no implementer budget spent)"
     state_finalize "$RUN_DIR" "blocked" "env_bootstrap_timeout"
     state_event "$RUN_DIR" "env_bootstrap_timeout" "pm=$manager" "timeout=$RUN_ISSUES_ENV_BOOTSTRAP_TIMEOUT"
     local detail
@@ -2600,7 +2600,7 @@ _run_env_install() {
   fi
 
   if [ "$boot_rc" -ne 0 ]; then
-    log "env-bootstrap: '$manager install' failed (rc=$boot_rc) — finalizing blocked (no implementer budget spent)"
+    log "env-bootstrap: '$cmd' failed (rc=$boot_rc) — finalizing blocked (no implementer budget spent)"
     state_finalize "$RUN_DIR" "blocked" "env_bootstrap_failed"
     state_event "$RUN_DIR" "env_bootstrap_failed" "pm=$manager" "rc=$boot_rc"
     local detail
@@ -2616,7 +2616,7 @@ _run_env_install() {
     exit 5
   fi
 
-  log "env-bootstrap: '$manager install' succeeded"
+  log "env-bootstrap: '$cmd' succeeded"
   state_event "$RUN_DIR" "env_bootstrap_ok" "pm=$manager"
 }
 
