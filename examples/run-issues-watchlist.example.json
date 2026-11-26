@@ -37,6 +37,13 @@
       "coherence_audit_interval_days": 7,
       "quality_audit_interval_days": 30,
       "dependency_scan_interval_days": 1
+    },
+    {
+      "_comment": "Review-guide opt-out (issue #473): the review-guide kind proposes a REVIEW.md (the merge gates' review guide) to every watched repo by default, every 7 days. `0` declines the proposals for this repo on this machine; the repo's own `.\"review-guide\".audit_interval_days` still wins.",
+      "path": "/Users/<you>/Projects/<no-review-guide-repo>",
+      "labels": ["auto-run"],
+      "remotes": ["origin"],
+      "review_guide_interval_days": 0
     }
   ]
 }

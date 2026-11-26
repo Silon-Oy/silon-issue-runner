@@ -24,7 +24,7 @@ näistä asennus- ja konfigurointiaikaisen osajoukon ihmiselle.
 | `RUN_ISSUES_CLAUDE_MODEL` | *(tyhjä)* = CLI:n oletusmalli | Välitetään `--model`-lippuna. **Suositus on perhealias** (`opus`, `sonnet`, `haiku`, myös konteksti-ikkunaliitteellä kuten `opus[1m]`), jolloin uusi malliversio tulee käyttöön ilman konfiguraatiomuutosta. Versioitu tunnus (`claude-*`, esim. `claude-opus-4-8`) toimii yhä hätävarana, jos uusi malli osoittautuu ongelmaksi, mutta `call_claude` kirjoittaa siitä ajon lokiin varoitusrivin: tunnus lukitsee version eikä päivity |
 | `RUN_ISSUES_CLAUDE_FALLBACK_MODEL` | *(tyhjä)* = ei lippua | Varamalli, välitetään `--fallback-model`-lippuna: CLI vaihtaa siihen, jos ensisijainen malli ei ole saatavilla. Korvaa versiolukituksen keinona estää yksittäisen mallin saatavuuskatkoa pysäyttämästä ajoja. Vain natiiville CLI:lle (`claude_cmd_is_native`), koska omalle ajurille ei arvata lippusanastoa |
 | `RUN_ISSUES_CLAUDE_SETTINGS` | *(tyhjä)* = ei lippua | Asetustiedosto, joka välitetään jokaiselle kutsulle `--settings`-lippuna, tyypillisesti lupasäännöt (salaisuustiedostot, joita agentti ei saa lukea). Orkestroitu kutsu lataa vain kohderepon omat asetukset, joten koneen käyttäjätason säännöt eivät muuten ulotu siihen. Kieltosäännöt pätevät myös `--dangerously-skip-permissions`-tilassa. **Fail-closed:** jos tiedosto ei ole luettavissa, ei ole JSONia tai `RUN_ISSUES_CLAUDE_CMD` on ohitettu ajuri, kutsua ei ajeta |
-| `RUN_ISSUES_CLAUDE_MODEL_<VAIHE>` | *(tyhjä)* = `RUN_ISSUES_CLAUDE_MODEL` | Vaihekohtainen malli (#306). `<VAIHE>` on `CYCLE_REVIEW`, `LIGHT_REVIEW`, `IMPLEMENTER`, `EVOLUTION`, `CONFLICT`, `CI_REPAIR`, `SECURITY_REVIEW`, `SECURITY_FIX`, `SECURITY_AUDIT`, `EPIC_REVIEW`, `SEMANTIC_REVIEW`, `SEMANTIC_FIX`, `COHERENCE_AUDIT`, `FINDING_VERIFY`, `QUALITY_AUDIT`, `FINDING_GROUP`, `CODE_REVIEW` tai `CODE_REVIEW_FIX`; vaihe johdetaan `call_claude`n step-id:stä (`_claude_step_phase`: `01-cycle-review`, `01-cycle-review-light`, `02-implementer`, `03-evolution`, `04-conflict-resolution`, `05-ci-repair`, `06-security-review`, `07-security-fix`, `08-security-audit`, `09-epic-review`, `10-semantic-review`, `11-semantic-fix`, `12-coherence-audit`, `13-finding-verify`, `14-quality-audit`, `15-finding-group`, `16-code-review`, `17-code-review-fix`). Etuoikeus: vaihekohtainen → yleinen → CLI:n oletus; tyhjä arvo = asettamaton. Luetaan kutsuhetkellä. Versioidun tunnuksen varoitus nimeää muuttujan, josta malli tuli. Valittu malli lokitetaan jokaisella kutsulla. **`LIGHT_REVIEW`** on `light-run`-issuen kevyt tarkistus S6:ssa (#312); oletus on tyhjä, jolloin kevyt tarkistus käyttää yleistä `RUN_ISSUES_CLAUDE_MODEL`/`RUN_ISSUES_CLAUDE_EFFORT`-asetusta — halvemman vaiheen saa asettamalla esim. `RUN_ISSUES_CLAUDE_MODEL_LIGHT_REVIEW=haiku` ja `RUN_ISSUES_CLAUDE_EFFORT_LIGHT_REVIEW=low`. Kevyt tarkistus ei peri `CYCLE_REVIEW`-asetusta, ja eskalaation jälkeinen täysi cycle review käyttää `CYCLE_REVIEW`-asetusta |
+| `RUN_ISSUES_CLAUDE_MODEL_<VAIHE>` | *(tyhjä)* = `RUN_ISSUES_CLAUDE_MODEL` | Vaihekohtainen malli (#306). `<VAIHE>` on `CYCLE_REVIEW`, `LIGHT_REVIEW`, `IMPLEMENTER`, `EVOLUTION`, `CONFLICT`, `CI_REPAIR`, `SECURITY_REVIEW`, `SECURITY_FIX`, `SECURITY_AUDIT`, `EPIC_REVIEW`, `SEMANTIC_REVIEW`, `SEMANTIC_FIX`, `COHERENCE_AUDIT`, `FINDING_VERIFY`, `QUALITY_AUDIT`, `FINDING_GROUP`, `CODE_REVIEW`, `CODE_REVIEW_FIX` tai `REVIEW_GUIDE`; vaihe johdetaan `call_claude`n step-id:stä (`_claude_step_phase`: `01-cycle-review`, `01-cycle-review-light`, `02-implementer`, `03-evolution`, `04-conflict-resolution`, `05-ci-repair`, `06-security-review`, `07-security-fix`, `08-security-audit`, `09-epic-review`, `10-semantic-review`, `11-semantic-fix`, `12-coherence-audit`, `13-finding-verify`, `14-quality-audit`, `15-finding-group`, `16-code-review`, `17-code-review-fix`, `18-review-guide`). Etuoikeus: vaihekohtainen → yleinen → CLI:n oletus; tyhjä arvo = asettamaton. Luetaan kutsuhetkellä. Versioidun tunnuksen varoitus nimeää muuttujan, josta malli tuli. Valittu malli lokitetaan jokaisella kutsulla. **`LIGHT_REVIEW`** on `light-run`-issuen kevyt tarkistus S6:ssa (#312); oletus on tyhjä, jolloin kevyt tarkistus käyttää yleistä `RUN_ISSUES_CLAUDE_MODEL`/`RUN_ISSUES_CLAUDE_EFFORT`-asetusta — halvemman vaiheen saa asettamalla esim. `RUN_ISSUES_CLAUDE_MODEL_LIGHT_REVIEW=haiku` ja `RUN_ISSUES_CLAUDE_EFFORT_LIGHT_REVIEW=low`. Kevyt tarkistus ei peri `CYCLE_REVIEW`-asetusta, ja eskalaation jälkeinen täysi cycle review käyttää `CYCLE_REVIEW`-asetusta |
 | `RUN_ISSUES_CLAUDE_EFFORT` | *(tyhjä)* = ei lippua, CLI:n oletus | Välitetään `--effort`-lippuna (#306). Sallitut arvot `low`, `medium`, `high`, `xhigh`, `max`; muu arvo kirjoittaa yhden varoitusrivin ja lippu jätetään pois, ajo ei kaadu. Vain natiiville CLI:lle (`claude_cmd_is_native`), koska omalle ajurille ei arvata lippusanastoa. Valittu effort lokitetaan jokaisella kutsulla |
 | `RUN_ISSUES_CLAUDE_EFFORT_<VAIHE>` | *(tyhjä)* = `RUN_ISSUES_CLAUDE_EFFORT` | Vaihekohtainen effort; vaiheet ja etuoikeus kuten `RUN_ISSUES_CLAUDE_MODEL_<VAIHE>` |
 | `RUN_ISSUES_AB_CLAUDE_MODEL`, `RUN_ISSUES_AB_CLAUDE_MODEL_<VAIHE>` | *(tyhjä)* = ei koetta | A/B-kokeen (#308) kokeiltava malli. Pätee **vain haarassa B**; vaiheet ja etuoikeus kuten `RUN_ISSUES_CLAUDE_MODEL_<VAIHE>`, ja minkä koe jättää tyhjäksi, tulee tavallisista asetuksista. Mikä tahansa ei-tyhjä `RUN_ISSUES_AB_CLAUDE_*`-muuttuja määrittelee kokeen: silloin jokainen uusi ajo arvotaan haaraan A tai B (satunnaisesti, puoliksi) ja haara kirjataan `run.json`:iin kenttään `ab_arm`. `--restart`, `--resume`, `--continue` ja PR-vahdin agentit lukevat haaran `run.json`:sta eivätkä arvo uudelleen. Ilman koetta `ab_arm`-kenttää ei kirjoiteta eivätkä CLI:n argumentit muutu. Luetaan kutsuhetkellä. Vertailu: `status-digest.sh`:n osio "A/B-vertailu haaroittain" |
@@ -421,10 +421,12 @@ merge-politiikka koskevat `dependency-scan.sh`:ta, koska se on sama koodipolku.
 
 #### Auditointien ajastuksen etusija
 
-Sama ketju koskee jokaista lajia (`<laji>` = `security`, `coherence`, `quality` tai `dependency-scan`,
-#373, #382). `dependency-scan`-lajin avaimet poikkeavat nimeltään: repossa
+Sama ketju koskee jokaista lajia (`<laji>` = `security`, `coherence`, `quality`, `dependency-scan`
+tai `review-guide`, #373, #382, #473). `dependency-scan`-lajin avaimet poikkeavat nimeltään: repossa
 `."dependency-scan".audit_interval_days`, watchlistissä `dependency_scan_interval_days` ja
-ympäristössä `RUN_ISSUES_DEPENDENCY_SCAN_INTERVAL_DAYS`.
+ympäristössä `RUN_ISSUES_DEPENDENCY_SCAN_INTERVAL_DAYS`; `review-guide`-lajilla vastaavasti
+`."review-guide".audit_interval_days`, `review_guide_interval_days` ja
+`RUN_ISSUES_REVIEW_GUIDE_INTERVAL_DAYS`.
 Ensimmäinen taso, jolla arvo on asetettu, ratkaisee:
 
 | Taso | Lähde | Avain | Voittaa |
@@ -434,7 +436,8 @@ Ensimmäinen taso, jolla arvo on asetettu, ratkaisee:
 | 3 | `poller.env` tai ympäristö | `RUN_ISSUES_<LAJI>_AUDIT_INTERVAL_DAYS` | — |
 
 - **Avain puuttuu** (tai on `null`) ⇒ seuraava taso. Jos millään tasolla ei ole arvoa,
-  repoa ei auditoida (§9: puuttuva konfiguraatio on no-op).
+  repoa ei auditoida (§9: puuttuva konfiguraatio on no-op). Poikkeus on `review-guide`, jonka
+  oletusväli on 7 päivää (`audit_kind_default_days`).
 - **`0` on asetettu arvo**, ei puuttuva: watchlistin `0` kytkee auditoinnin pois tältä
   koneelta, vaikka `poller.env` asettaisi oletuksen. Repon oma arvo voittaa silti myös sen.
 - **Kelvoton arvo** (`1.5`, `"x"`, `-1`) tarkoittaa, ettei ajasteta (fail-closed). Watchlistin
@@ -571,6 +574,27 @@ Auditointi kattaa koko repon oletushaarassa seitsemässä luokassa (`[data-integ
 `[maintainability]`, `[accessibility]`). Löydösissuet saavat `quality`-labelin. Kohdesovelluksen
 toimialasäännöt eivät ole promptissa: `[rule-consistency]` lukee ne kohderepon `CLAUDE.md`:stä.
 Skannereita ja kursoria ei ole, joten exit-koodiavaruus on 0–4.
+
+### Katselmointiohjeen ehdotus (`review-guide-audit.sh`, #473)
+
+| Muuttuja | Oletus | Vaikutus |
+|---|---|---|
+| `RUN_ISSUES_REVIEW_GUIDE_INTERVAL_DAYS` | `7` | Pollerin ajastus samalla mekanismilla kuin muissa lajeissa (`lib/audit-schedule.sh`, tilatiedosto `.audit-last-review-guide-<repo-slug>`). **Ainoa laji, joka on päällä oletuksena** (`audit_kind_default_days`): oletusväli koskee repoa, jolle mikään taso ei aseta väliä. `0` millä tahansa tasolla kytkee ehdotukset pois; watchlistin `review_guide_interval_days` ja kohderepon `."review-guide".audit_interval_days` voittavat koneen arvon ([etusija](#auditointien-ajastuksen-etusija)). Sama ketju ratkaisee myös käsin ajetun skriptin: kieltäytynyt repo poistuu koodilla 0 ilman yhtään GitHub-kutsua |
+| `RUN_ISSUES_REVIEW_GUIDE_RECUR_MIN` | `3` | Montako uutta merge-porttien löydöstä ohjeen viimeisimmän muutoksen jälkeen avaa päivitysarvion. Yksi revertti tai jälkikorjaus avaa sen yksinään |
+| `RUN_ISSUES_REVIEW_GUIDE_MAX_FINDINGS` | `200` | Montako löydösriviä luetaan aineistoksi run-direistä (aktiiviset ja arkisto), uusimmat ensin |
+| `RUN_ISSUES_REVIEW_GUIDE_WINDOW_DAYS` | `90` | Kuinka kaukaa revertit ja jälkikorjaukset luetaan (`lib/fix-rate.sh`:n `fix_rate_scan`). Päivitystilassa ikkuna alkaa aikaisintaan ohjeen viimeisimmästä commitista |
+| `RUN_ISSUES_REVIEW_GUIDE_TIMEOUT` | `1800` | Päivitysarvion agenttikutsun aikakatto sekunteina |
+| `RUN_ISSUES_REVIEW_GUIDE_FETCH_TIMEOUT` | `300` | Remoten `git fetch`in aikakatto |
+
+Kun kohderepon oletushaarasta puuttuu `REVIEW.md`, skripti luo yhden luonnosissuen ilman
+agenttikutsua: rungossa on tiedoston speksi (vikaluokat, nittien katto, ohitettavat polut,
+tiedosto- ja rivinäyttö, yhteenvedon aloitus löydösten lukumäärällä) ja aineisto. Kun tiedosto
+on olemassa, agentti (`prompts/18-review-guide.md`) arvioi aukon vain, jos päivityskynnys
+täyttyy. Issue saa labelit `review-guide`, poimintalabelit ja `manual-merge` sekä reititetyn
+assigneen, **ei koskaan merge-labelia**, ja PR-vahti pidättää jokaisen tiedostoa muuttavan PR:n
+(`SKIP_REVIEW_GUIDE`). Puuttuvan tiedoston sormenjälki on kiinteä ja päivityksen sormenjälki on
+ohjeen viimeisin commit, joten sama ehdotus ei synny kahdesti. Auki oleva tiedostoa muuttava PR
+estää uuden ehdotuksen (exit 6).
 
 ### Julkaisu julkiseen peiliin (`publish-release.sh`, #155)
 

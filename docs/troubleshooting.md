@@ -294,6 +294,21 @@ Koodit 0–4 tarkoittavat samaa kuin tietoturva-auditoinnissa. Skannerikoodeja 5
 | 3 | Auditointia ei tapahtunut: agentti ei käynnistynyt, tulos oli tyhjä tai jäsentymätön, tai agentti muutti worktreetä. `--group`: myös ryhmittelyagentin epäonnistuminen tai hylätty suunnitelma. Mitään ei kirjoitettu, eikä tämä ole "ei löydöksiä" |
 | 4 | GitHub-luku tai -kirjoitus epäonnistui. Issueita voi olla luotu osittain; uusi ajo ei monista niitä |
 
+### Katselmointiohjeen ehdotus (`review-guide-audit.sh`)
+
+Koodit 0–4 tarkoittavat samaa kuin laatuauditoinnissa.
+
+| Koodi | Merkitys |
+|---|---|
+| 0 | Valmis: ehdotus kirjoitettiin tai oli jo olemassa, agentti ei löytänyt ohjeesta aukkoa, tai repo on kieltäytynyt ehdotuksista (väli `0`); tai `--dry-run` valmis |
+| 1 | Käyttövirhe |
+| 2 | Repo, remote tai sen oletushaara ei resolvoidu (`<remote>/HEAD` puuttuu ⇒ `git remote set-head <remote> -a`), tai `git`/`jq`/`gh` puuttuu |
+| 3 | Päivitysarviota ei tapahtunut: agentti ei käynnistynyt, tulos oli tyhjä tai jäsentymätön, tai agentti muutti worktreetä. Mitään ei kirjoitettu |
+| 4 | GitHub-luku tai -kirjoitus epäonnistui (avointen PR:ien listaus, issue-indeksi tai issuen kirjoitus). Mitään tai vain osa kirjoitettiin; uusi ajo ei monista ehdotusta |
+| 6 | Ei ehdotettavaa: `REVIEW.md` on olemassa eikä päivityskynnys täyty, tai auki oleva PR muuttaa jo tiedostoa. Ajastus lukee tämän onnistumiseksi (`unchanged`) |
+
+PR, joka muuttaa kohderepon `REVIEW.md`:tä, ei mergeydy automaattisesti: PR-vahti luokittelee sen `SKIP_REVIEW_GUIDE`, kirjaa sen ja kommentoi kerran headia kohti, vaikka PR:llä olisi merge-label. Mergeä PR käsin tarkistuksen jälkeen.
+
 ### Evolutionin havaintojen kooste (`evolution-digest.sh`)
 
 | Koodi | Merkitys |

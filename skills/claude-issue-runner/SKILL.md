@@ -67,6 +67,7 @@ odottamaan, eikä automaation lisäämää labelia kannata poistaa ennen kuin sy
 | `observed` | automaatio, kun ajon cycle review havaitsee rajauksen ulkopuolisen perityn vian (`CYCLE_REVIEW_OBSERVED_DEFECT`) | sinä tai ajo, joka korjaa vian | Merkitsee olemassa olevan vian, jonka jokin ajo näki mutta jota se ei saanut korjata. Rungossa linkki ajon issueen. **Ei koskaan poimintalabeleita:** lisää poimintalabel itse, jos haluat runnerin korjaavan sen. Sulje väärä havainto tilaan *not planned*, niin seuraava ajo ei avaa sitä uudelleen |
 | `coherence` | automaatio, kun koherenssiauditointi (`coherence-audit.sh`) luo löydösissuen | sinä tai ajo, joka refaktoroi | Merkitsee rinnakkaisten ajojen tuottaman epäkoherenssin (kaksoistoteutus, varjostava abstraktio, ristiriitainen konventio). **Ei koskaan poimintalabeleita:** refaktorointi on sinun valintasi, joten lisää poimintalabel itse, jos haluat runnerin tekevän sen. Sulje väärä löydös tilaan *not planned* |
 | `quality` | automaatio, kun laatuauditointi (`quality-audit.sh`) luo löydösissuen | sinä tai ajo, joka korjaa löydöksen | Merkitsee koko repon laatuvian (datan eheys, sääntöjen johdonmukaisuus, oletuksena salliva rajaus, sietokyky, testien luotettavuus, ylläpidettävyys, saavutettavuus). Ei poimintaehto. **Oletuksena ei poimintalabeleita:** raja on `RUN_ISSUES_QUALITY_AUDIT_AUTO_RUN_MIN_SEVERITY` tai repon `.quality.audit_auto_run_min_severity` (oletus `none`). Sulje väärä löydös tilaan *not planned*, niin auditointi ei avaa sitä uudelleen |
+| `review-guide` | automaatio, kun `review-guide-audit.sh` ehdottaa repolle katselmointiohjetta `REVIEW.md` tai sen päivitystä | sinä, tai ajo, jonka PR sinä mergeät | Merkitsee ehdotuksen. Issue saa poimintalabelit ja `manual-merge`n mutta **ei koskaan merge-labelia**, ja PR-vahti pidättää jokaisen `REVIEW.md`:tä muuttavan PR:n: ohje ohjaa jokaista myöhempää katselmointia, joten sinä mergeät sen. Sulje ehdotus tilaan *not planned*, niin sitä ei avata uudelleen, tai kieltäydy kokonaan (`review_guide_interval_days: 0` watchlistissä tai `"review-guide": {"audit_interval_days": 0}` repon `.claude/run-issues.json`:ssa) |
 
 Luo `auto-run`, `wip`, `auto-clean` ja `auto-reset` repoon itse: GitHub ei salli tuntemattoman labelin
 liittämistä, ja automaatio luo vain omat labelinsa. Kolme kallista sekaannusta:
@@ -312,6 +313,9 @@ Skriptit ovat hakemistossa `$HOME/.claude/scripts/run-issues` ja ajettavissa suo
   Ilman yhtään asennettua skanneria exit 7, ei puhdas tulos.
 - `coherence-audit.sh` — runnerin mergettyjen PR:ien koherenssiauditointi; ei muuta koodia.
 - `quality-audit.sh` — koko repon laatuauditointi (agentti, ei skannereita); ei muuta koodia.
+- `review-guide-audit.sh` — ehdottaa repolle katselmointiohjetta `REVIEW.md` issuena, kun se
+  puuttuu, ja päivitystä, kun löydökset toistuvat tai revertti paljastaa aukon. Päällä
+  oletuksena; ei muuta koodia eikä mergeä ehdotusta.
 - `auto-reset.sh` — sama purku labelin laukaisemana **ilman** issuen sulkemista: issue palaa
   poimintaan ja ajo alkaa alusta puhtaasta basesta. Turvaportit ovat kirjaimellisesti samat
   rivit kuin siivouksessa (`lib/teardown.sh`); ero on vain lopputulos.
