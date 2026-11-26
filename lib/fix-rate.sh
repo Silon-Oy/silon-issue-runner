@@ -56,7 +56,11 @@ _fix_rate_list() {
 }
 
 # fix_rate_classify — pure: read {repo, since, pulls, commits, items} on stdin,
-# print {repo, merged, fixed, reverted, merged_prs, fixed_prs, reverted_prs}.
+# print {repo, merged, fixed, reverted, merged_prs, fixed_prs, reverted_prs,
+# reverted_by, fixed_by}. The two `_by` objects map a classified PR's number (as
+# a string key) to what made it so: a list of {kind: commit|pr|issue, ref: <sha
+# or number>}, the same matches the class is decided from (issue #471: a
+# review-eval.sh case needs the after-fix, not only the count).
 # Kept separate from the fetch so the heuristic is testable without gh.
 fix_rate_classify() {
   jq -c --arg p "$RUNNER_BRANCH_PREFIX" '
@@ -73,34 +77,40 @@ fix_rate_classify() {
         | . as $p
         | ($p.number | tostring) as $n
         | ("Revert \"" + ($p.title // "") + "\"") as $rt
-        | ( any($commits[];
-              ((.commit.committer.date // .commit.author.date // "") >= $p.merged_at)
+        | ( [ $commits[]
+            | select(((.commit.committer.date // .commit.author.date // "") >= $p.merged_at)
               and .sha != $p.merge_commit_sha
               and ((.commit.message // "") as $m
                    | (($p.merge_commit_sha // "") != ""
                       and ($m | contains("This reverts commit " + $p.merge_commit_sha)))
                      or ($m | startswith($rt))
                      or (($m | startswith("Revert")) and ($m | refs($n)))))
-            or any($items[];
-              .pull_request != null and .number != $p.number
+            | {kind: "commit", ref: .sha} ]
+          + [ $items[]
+            | select(.pull_request != null and .number != $p.number
               and (.created_at // "") >= $p.merged_at
               and ((.title // "") | startswith("Revert"))
               and ((.title == $rt) or ((.title // "") + "\n" + (.body // "") | refs($n))))
-          ) as $rev
-        | ( (if $rev then false else
-               any($items[];
-                 .number != $p.number
+            | {kind: "pr", ref: .number} ] ) as $rev_by
+        | ($rev_by | length > 0) as $rev
+        | (if $rev then [] else
+             [ $items[]
+               | select(.number != $p.number
                  and (.created_at // "") > $p.merged_at
                  and ((.title // "") + "\n" + (.body // "") | refs($n)))
-             end) ) as $fix
-        | {number: $p.number, reverted: $rev, fixed: $fix} ] as $cls
+               | {kind: (if .pull_request != null then "pr" else "issue" end), ref: .number} ]
+           end) as $fix_by
+        | ($fix_by | length > 0) as $fix
+        | {number: $p.number, reverted: $rev, fixed: $fix, rev_by: $rev_by, fix_by: $fix_by} ] as $cls
     | { repo: $repo,
         merged: ($cls | length),
         fixed: ([$cls[] | select(.fixed)] | length),
         reverted: ([$cls[] | select(.reverted)] | length),
         merged_prs: [$cls[].number],
         fixed_prs: [$cls[] | select(.fixed) | .number],
-        reverted_prs: [$cls[] | select(.reverted) | .number] }'
+        reverted_prs: [$cls[] | select(.reverted) | .number],
+        reverted_by: ([$cls[] | select(.reverted) | {key: (.number | tostring), value: .rev_by}] | from_entries),
+        fixed_by: ([$cls[] | select(.fixed) | {key: (.number | tostring), value: .fix_by}] | from_entries) }'
 }
 
 # fix_rate_scan <since-iso> <max-pages> <owner/repo>... — print a JSON array, one

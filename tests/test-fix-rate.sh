@@ -67,6 +67,10 @@ check "classify: merged = auto-run, in window, merged only" "$(jq -c '.merged_pr
 check "classify: reverted via commit + via revert PR (reverted wins over fixed)" "$(jq -c '.reverted_prs' <<<"$CLS")" "[10,18]"
 check "classify: fixed via #N + PR URL; foreign/glued refs and pre-merge items ignored" "$(jq -c '.fixed_prs' <<<"$CLS")" "[11,12]"
 check "classify: counts" "$(jq -c '[.merged, .fixed, .reverted]' <<<"$CLS")" "[6,2,2]"
+check "classify: reverted_by names the revert commit and the revert PR (#471)" \
+  "$(jq -c '.reverted_by' <<<"$CLS")" '{"10":[{"kind":"commit","ref":"r1"}],"18":[{"kind":"pr","ref":23}]}'
+check "classify: fixed_by names the after-fix issue and PR (#471)" \
+  "$(jq -c '.fixed_by' <<<"$CLS")" '{"11":[{"kind":"issue","ref":20}],"12":[{"kind":"pr","ref":21}]}'
 
 # ---------------------------------------------------------------------------
 # 2. status-digest.sh --fix-rate against a gh shim.
