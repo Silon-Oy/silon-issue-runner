@@ -46,6 +46,7 @@ _merge_gate_spec() {
   GATE_TRIGGER=""
   GATE_KEY_BASE=0
   GATE_SCANNERS=0
+  GATE_REVIEW_GUIDE=0
   case "$1" in
     security)
       GATE_SCANNERS=1   # lib/security-scan.sh, diff mode, before the review
@@ -88,6 +89,7 @@ _merge_gate_spec() {
       GATE_HOLD_MACHINE="${PR_WATCH_REVIEW_HOLD_MIN_SEVERITY-}"
       GATE_REVIEWER="claude"
       GATE_TRIGGER="_pr_review_trigger"
+      GATE_REVIEW_GUIDE=1   # the target repo's REVIEW.md (issue #472)
       ;;
     *) return 1 ;;
   esac

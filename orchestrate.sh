@@ -315,6 +315,8 @@ source "$SCRIPT_DIR/lib/host.sh"
 source "$SCRIPT_DIR/lib/state.sh"
 # shellcheck source=lib/sibling-runs.sh
 source "$SCRIPT_DIR/lib/sibling-runs.sh"
+# shellcheck source=lib/review-guide.sh
+source "$SCRIPT_DIR/lib/review-guide.sh"
 # The runner's head-branch prefix (S4 names the branch with it).
 # shellcheck source=lib/runner-pr.sh
 source "$SCRIPT_DIR/lib/runner-pr.sh"
@@ -1375,6 +1377,12 @@ run_cycle_review() {
     fi
   fi
 
+  # The target repo's REVIEW.md (issue #472), from the run's worktree: S4 just
+  # branched it off a fresh base, whereas REPO_ROOT's checkout can sit on any
+  # old branch. The light review does not take it.
+  local review_guide
+  review_guide=$(review_guide_section "$(review_guide_from_file "$WORKTREE_PATH/REVIEW.md")")
+
   local cr_prompt="$RUN_DIR/01-cycle-review.prompt"
   render_prompt \
     "$SCRIPT_DIR/prompts/01-cycle-review.md" \
@@ -1386,6 +1394,7 @@ run_cycle_review() {
     "REPO_CLAUDE_MD=$repo_claude_md" \
     "CLARIFICATION_CONTEXT=$CLARIFICATION_CONTEXT" \
     "SIBLING_RUNS=$SIBLING_RUNS" \
+    "REVIEW_GUIDE=$review_guide" \
     "RUN_PATH_SECTION=$(run_path_section 01-cycle-review)"
 
   local cr_rc=0

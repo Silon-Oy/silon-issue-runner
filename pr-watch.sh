@@ -257,6 +257,10 @@ machine_env_capture
 # evolution_review_guide: the heavy-run evolution's review guide (issue #413),
 # handed to the code review gate as the PR body shows it. Functions only.
 . "$SCRIPT_DIR/lib/evolution-findings.sh"
+# shellcheck source=lib/review-guide.sh
+# review_guide_section (issue #472): the target repo's REVIEW.md for the code
+# review gate, worded by the same function the cycle review uses.
+. "$SCRIPT_DIR/lib/review-guide.sh"
 
 # rate_limit_* (issue #126): the watcher spends the SAME GitHub quota as the
 # pollers, so it must be able to trip the shared backoff. Functions only.
@@ -2282,11 +2286,17 @@ _pr_gate_review() {
       [ -f "$scan_dir/scan.summary" ] && log "merge gate '$gate': scan: $(tr '\n' ';' < "$scan_dir/scan.summary")"
       scanner_results=$(security_scan_prompt_text "$scan_dir")
     fi
+    # REVIEW.md comes from the BASE branch for the same reason as the hold
+    # threshold: the PR under review must not be able to rewrite the guide that
+    # reviews it. Gates without it get no value and carry no placeholder.
+    local review_guide=""
+    [ "${GATE_REVIEW_GUIDE:-0}" = 1 ] \
+      && review_guide=$(review_guide_section "$(review_guide_from_ref "$worktree" "$PR_ROUTE_REMOTE/$base_ref")")
     local prompt_file="$run_dir/$GATE_REVIEW_STEP.prompt"
     render_prompt "$SCRIPT_DIR/prompts/$GATE_REVIEW_STEP.md" "$prompt_file" \
       PR_NUMBER="$pr_num" BRANCH="$branch" BASE_REF="$base_ref" \
       HEAD_SHA="$sha" REMOTE="$PR_ROUTE_REMOTE" SCANNER_RESULTS="$scanner_results" \
-      GATE_CONTEXT="$(_merge_gate_context)"
+      GATE_CONTEXT="$(_merge_gate_context)" REVIEW_GUIDE="$review_guide"
     # A previous review's output must never be parsed as this one's, so the
     # call starts without it; repo principles are not loaded (see _pr_call_agent).
     rm -f "$run_dir/$GATE_REVIEW_STEP.out" "$run_dir/$GATE_REVIEW_STEP.exit"

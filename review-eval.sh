@@ -146,6 +146,8 @@ source_machine_env
 . "$SCRIPT_DIR/lib/claude-call.sh"
 # shellcheck source=lib/review-eval.sh
 . "$SCRIPT_DIR/lib/review-eval.sh"
+# shellcheck source=lib/review-guide.sh
+. "$SCRIPT_DIR/lib/review-guide.sh"
 set +e
 
 EVAL_DIR="$(review_eval_dir)"
@@ -436,10 +438,14 @@ cmd_run() {
           || warn "security scan did not start for $cid"
         scanner_results=$(security_scan_prompt_text "$case_dir/scan")
       fi
+      # Same source as the gate (pr-watch.sh): REVIEW.md from the case's base.
+      local review_guide=""
+      [ "${GATE_REVIEW_GUIDE:-0}" = 1 ] \
+        && review_guide=$(review_guide_section "$(review_guide_from_ref "$clone" "origin/$(jq -r '.base_ref' "$f")")")
       render_prompt "$SCRIPT_DIR/prompts/$GATE_REVIEW_STEP.md" "$case_dir/$GATE_REVIEW_STEP.prompt" \
         PR_NUMBER="$pr" BRANCH="$(jq -r '.head_ref // "-"' "$f")" BASE_REF="$(jq -r '.base_ref' "$f")" \
         HEAD_SHA="$(jq -r '.head_sha' "$f")" REMOTE="origin" SCANNER_RESULTS="$scanner_results" \
-        GATE_CONTEXT="$(jq -r '.issue_context' "$f")"
+        GATE_CONTEXT="$(jq -r '.issue_context' "$f")" REVIEW_GUIDE="$review_guide"
       local arc=0
       ( cd "$clone" && RUN_ISSUES_CLAUDE_TIMEOUT="$RUN_ISSUES_REVIEW_EVAL_TIMEOUT" \
           call_claude "$case_dir" "$GATE_REVIEW_STEP" "$case_dir/$GATE_REVIEW_STEP.prompt" ) </dev/null >&2 || arc=$?
