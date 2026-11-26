@@ -32,6 +32,10 @@
 #      dependency_scan_interval_days and from the repo's
 #      ."dependency-scan".audit_interval_days; dependency-scan.sh in its own
 #      session with the shared arguments; unset → never; it schedules no other kind
+#   r  the review-guide kind (#473): the one kind ON by default — unset
+#      everywhere spawns review-guide-audit.sh every 7d; `0` switches it off.
+#      Every other case runs with it switched off, so their spawn counts are
+#      the kind under test alone
 #
 # Run: bash tests/test-poller-audit-dispatch.sh
 
@@ -113,7 +117,9 @@ mk_watchlist() {  # <path> <repo-path>
 JSON
 }
 
-# run_poller <home> <log-dir> <watchlist> [VAR=value ...]
+# run_poller <home> <log-dir> <watchlist> [VAR=value ...] — the review-guide
+# kind (on by default, #473) is switched off unless a VAR=value names it: a
+# later assignment wins in env(1).
 run_poller() {
   local home="$1" logs="$2" wl="$3"; shift 3
   case "$home" in "$WORK"/*) ;; *) bad "SAFETY: HOME=$home outside $WORK"; return 99 ;; esac
@@ -123,7 +129,7 @@ run_poller() {
   env -i PATH="$BIN:$PATH" HOME="$home" TMPDIR="$WORK/tmp" \
     RUN_ISSUES_LOCK_ROOT="$WORK/locks" RUN_ISSUES_POLLER_HOSTS='*' \
     RUN_ISSUES_LOG_DIR="$logs" RUN_ISSUES_WATCHLIST="$wl" \
-    "$@" bash "$ROOT/poller.sh"
+    RUN_ISSUES_REVIEW_GUIDE_INTERVAL_DAYS=0 "$@" bash "$ROOT/poller.sh"
 }
 
 audit_spawns() { grep -c "new-session -d -s run-issues-audit-" "$TMUX_LOG" 2>/dev/null || true; }
@@ -419,6 +425,27 @@ run_poller "$WORK/hp3" "$WORK/logs-p3" "$WORK/wlp3.json"
 run_poller "$WORK/hp4" "$WORK/logs-p4" "$WL"
 [ -z "$(find "$WORK/logs-p4" -name '.audit-last-dependency-scan-*' 2>/dev/null)" ] \
   && ok "p unset: dependency-scan never scheduled" || bad "p unset interval scheduled a dependency scan"
+
+# ---- r: the review-guide kind is on by default (#473) --------------------------------
+echo 0 > "$LS_SEQ"
+run_poller "$WORK/hr" "$WORK/logs-r" "$WL" RUN_ISSUES_REVIEW_GUIDE_INTERVAL_DAYS=
+[ "$(audit_spawns)" = 1 ] && ok "r unset everywhere: exactly one review-guide spawn" \
+                          || bad "r unset everywhere: $(audit_spawns) spawns"
+line=$(grep "run-issues-audit-" "$TMUX_LOG" || true)
+case "$line" in
+  *"-s run-issues-audit-review-guide-example-org-repoa "*"'$ROOT/review-guide-audit.sh' '$REPO' --remote 'origin' --watchlist '$WL'"*)
+    ok "r spawns review-guide-audit.sh in its own session with the shared arguments" ;;
+  *) bad "r unexpected spawn: $line" ;;
+esac
+grep -qF "auditing (review-guide, every 7d)" "$WORK/logs-r/run-issues-poller.log" \
+  && ok "r the default interval is 7 days" || bad "r default interval not logged as 7d"
+run_poller "$WORK/hr0" "$WORK/logs-r0" "$WL"
+[ -z "$(find "$WORK/logs-r0" -name '.audit-last-review-guide-*' 2>/dev/null)" ] \
+  && ok "r machine 0: review-guide never scheduled" || bad "r machine 0 still scheduled review-guide"
+mk_watchlist_iv "$WORK/wlr.json" "$REPO" '"review_guide_interval_days": 0'
+run_poller "$WORK/hr1" "$WORK/logs-r1" "$WORK/wlr.json" RUN_ISSUES_REVIEW_GUIDE_INTERVAL_DAYS=
+[ -z "$(find "$WORK/logs-r1" -name '.audit-last-review-guide-*' 2>/dev/null)" ] \
+  && ok "r watchlist 0: the repo declined the proposals" || bad "r watchlist 0 still scheduled review-guide"
 
 echo "----------------------------------------"
 [ "$FAIL" -eq 0 ] && echo "poller-audit-dispatch: all passed" || echo "poller-audit-dispatch: FAILURES"
