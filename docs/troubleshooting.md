@@ -312,6 +312,18 @@ Koodit 0–4 tarkoittavat samaa kuin tietoturva-auditoinnissa. Skannerikoodeja 5
 | 2 | `--repo` ei ole git-työpuu, remote ei ole github.com-remote, `<remote>/HEAD` ei resolvoidu ilman `--at`-lippua (⇒ `git remote set-head <remote> -a`), tai `git`/`gh`/`jq` puuttuu |
 | 3 | Issueiden luku GitHubista epäonnistui |
 
+### Katselmoijan regressioaineisto (`review-eval.sh`)
+
+| Koodi | Merkitys |
+|---|---|
+| 0 | `add`/`list` onnistui; `run`: jokaisen tapauksen vika löytyi |
+| 1 | Käyttövirhe (tuntematon alikomento tai lippu, puuttuva tai virheellinen arvo, virheellinen tapaustunniste, `--gate semantic`) |
+| 2 | `git`/`gh`/`jq` puuttuu, aineistossa ei ole tapauksia, nimettyä tapausta ei ole tai se ei ole validi, tai (`run`) claude-CLI ei käynnisty |
+| 3 | GitHubin luku epäonnistui, tai `add` ei voinut johtaa tunnettua vikaa: PR:ää ei ole mergetty, peruutusta tai jälkikorjausta ei löytynyt (⇒ `--fix`), korjaus ei jaa yhtään tiedostoa PR:n kanssa tai peruutetulta PR:ltä puuttuu `--location` |
+| 4 | `add`: tapaus on jo olemassa (⇒ `--force` korvaa) |
+| 5 | `run`: vähintään yksi tapaus `missed` — katselmoija ei osoittanut tunnettuun vikaan |
+| 6 | `run`: vähintään yksi tapaus `launch_failed` eikä yhtään `missed`iä. Syy näkyy tapauksen rivillä |
+
 ---
 
 ## PR-pidätyksen merkki (rajapinta)

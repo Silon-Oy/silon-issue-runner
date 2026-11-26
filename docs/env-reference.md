@@ -283,6 +283,19 @@ ja koneen `env`-tiedosto sourcetaan sitä varten kuten orkestraattorissa (kutsuj
 | `RUN_ISSUES_EVOLUTION_DIGEST_MIN` | `2` | Montako eri ajoa aihe tarvitsee, jotta se lasketaan toistuvaksi (vähintään 2). `--min-count` ohittaa |
 | `RUN_ISSUES_WATCHLIST` | *(tyhjä)* | Watchlistin ohitus, sama semantiikka kuin pollerissa. `--watchlist` ohittaa |
 
+### Katselmoijan regressioaineisto (`review-eval.sh`, #471)
+
+Käsin ajettava. `run` käyttää lisäksi `lib/claude-call.sh`:n asetuksia (`RUN_ISSUES_CLAUDE_CMD`,
+porttiaskeleen malli ja effort jne.), ja koneen `env`-tiedosto sourcetaan kuten
+orkestraattorissa (kutsuja voittaa `RUN_ISSUES_*`-nimiavaruudessa).
+
+| Muuttuja | Oletus | Vaikutus |
+|---|---|---|
+| `RUN_ISSUES_REVIEW_EVAL_DIR` | `${XDG_DATA_HOME:-$HOME/.local/share}/run-issues/review-eval` | Aineistohakemisto; tapaukset tiedostoissa `cases/<owner>__<repo>__<pr>.json`. Ei paketin eikä kohderepon sisällä, koska tapaus sisältää toisten repojen koodia ja issuetekstiä. Myös testien injektiopiste |
+| `RUN_ISSUES_REVIEW_EVAL_TIMEOUT` | `1800` | Katselmointikutsun aikakatto sekunteina (`call_claude`n `RUN_ISSUES_CLAUDE_TIMEOUT`) |
+| `RUN_ISSUES_REVIEW_EVAL_GIT_TIMEOUT` | `600` | Väliaikaisen kloonin `git clone`/`fetch`-aikakatto sekunteina |
+| `RUN_ISSUES_REVIEW_EVAL_LINE_SLACK` | `10` | Montako riviä löydöksen rivi saa poiketa tunnetusta rivistä, jotta se lasketaan osumaksi. Rivitön tunnettu sijainti osuu pelkällä tiedostolla |
+
 ### Statussivun renderöinti (`status-render.sh`, #62, #78)
 
 | Muuttuja | Oletus | Vaikutus |

@@ -140,6 +140,8 @@ QUALITY_CODES="$(sed -n '/^# Exit codes/,/^#$/p' "$ROOT/quality-audit.sh" \
   | sed -n 's/^#[[:space:]]\{1,\}\([0-9]\{1,\}\)[[:space:]].*/\1/p')"
 ESCAPE_TRACE_CODES="$(sed -n '/^# Exit codes/,/^#$/p' "$ROOT/escape-trace.sh" \
   | sed -n 's/^#[[:space:]]\{1,\}\([0-9]\{1,\}\)[[:space:]].*/\1/p')"
+REVIEW_EVAL_CODES="$(sed -n '/^# Exit codes/,/^#$/p' "$ROOT/review-eval.sh" \
+  | sed -n 's/^#[[:space:]]\{1,\}\([0-9]\{1,\}\)[[:space:]].*/\1/p')"
 PUBLISH_CODES=""
 if [ -f "$ROOT/publish-release.sh" ]; then
   PUBLISH_CODES="$(sed -n '/^# Exit codes/,/^$/p' "$ROOT/publish-release.sh" \
@@ -160,6 +162,7 @@ assert_exit_codes "dependency-scan" "dependency-scan.sh" "$DEPSCAN_CODES"
 assert_exit_codes "coherence-audit" "coherence-audit.sh" "$COHERENCE_CODES"
 assert_exit_codes "quality-audit" "quality-audit.sh" "$QUALITY_CODES"
 assert_exit_codes "escape-trace" "escape-trace.sh" "$ESCAPE_TRACE_CODES"
+assert_exit_codes "review-eval" "review-eval.sh" "$REVIEW_EVAL_CODES"
 # The maintainer tool is not shipped in the public mirror; its exit codes are
 # checked only where the script exists (the upstream).
 if [ -f "$ROOT/publish-release.sh" ]; then

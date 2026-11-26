@@ -413,6 +413,7 @@ käytettävissä.
 | `status.sh` | `status.sh --json\|--human` | Kaikkien watchlist-repojen ajojen kokonaistila. Puhtaasti lukeva (ks. 6.10) |
 | `evolution-digest.sh` | `evolution-digest.sh [--since <vrk>] [--escapes <tiedosto>] [--claude]` | Evolutionin toistuvat havainnot jakson ajoista ja kohde-ehdotus kullekin. Puhtaasti lukeva, ajetaan käsin |
 | `escape-trace.sh` | `escape-trace.sh --repo <polku> (--issues <N,…> \| --label <label>) [--at <sha>] [--json]` | Löydösissueiden `tiedosto:rivi`-viittaukset `git blame`lla commitiin ja commitista PR:ään: runner / peritty / tuntematon. Puhtaasti lukeva, ajetaan käsin |
+| `review-eval.sh` | `review-eval.sh add --repo <owner/repo> --pr <N>` · `list` · `run [--gate review\|security]` | Katselmoijan regressioaineisto: peruutetut ja jälkikorjatut runnerin PR:t tapauksiksi, ja merge-portin katselmuksen toisto niitä vasten. Raportoi tapauksittain, löytyikö tunnettu vika. Ei kirjoita kohderepoihin, ajetaan käsin |
 | `security-audit.sh` | `security-audit.sh <repo> [--remote <nimi>] [--dry-run]` | Koko repon tietoturva-auditointi oletushaarasta väliaikaisessa worktreessä: skannerit ja agentin uhkamalli, löydös → yksi issue sormenjäljellä (`lib/finding-issues.sh`). Avointa ei monisteta, korjattu avataan vain toistuessa, *not planned* -tilaan suljettua ei koskaan. Poller ajastaa sen repokohtaisella välillä (`RUN_ISSUES_SECURITY_AUDIT_INTERVAL_DAYS`, `.security.audit_interval_days`, #340) |
 | `coherence-audit.sh` | `coherence-audit.sh <repo> [--remote <nimi>] [--dry-run]` | Katselmoi runnerin (`auto-run/`-haarat) oletushaaraan mergetyt PR:t yhdessä oman kursorinsa jälkeen, epicistä riippumatta. Yhteinen muutospinta tulee `lib/pr-surface.sh`:sta, löydös → yksi `coherence`-issue sormenjäljellä, ei koskaan poimintalabeleita. Kursori siirtyy vain onnistuneella ajolla. Poller ajastaa sen (`RUN_ISSUES_COHERENCE_AUDIT_INTERVAL_DAYS`, `.coherence.audit_interval_days`) |
 | `quality-audit.sh` | `quality-audit.sh <repo> [--remote <nimi>] [--dry-run]` | Koko repon laatuauditointi oletushaarasta väliaikaisessa worktreessä: yksi agenttikierros seitsemässä laatuluokassa, löydös → yksi `quality`-issue sormenjäljellä. Poimintalabelit vain auto-run-rajan ylittäville (`RUN_ISSUES_QUALITY_AUDIT_AUTO_RUN_MIN_SEVERITY`, `.quality.audit_auto_run_min_severity`, oletus `none`). Poller ajastaa sen (`RUN_ISSUES_QUALITY_AUDIT_INTERVAL_DAYS`, `.quality.audit_interval_days`) |
@@ -804,6 +805,58 @@ labelilistaus), ei koskaan hakurajapinnalla. Jokaisesta uniikista commitista teh
 `commits/<sha>/pulls`-kutsu, ja `pulls/<N>` luetaan vain, kun GitHub ei tunne commitille PR:ää
 ja viestissä on pelkkä `(#N)` — kerran per uniikki numero. Kutsurajan torjunta lopettaa kutsut
 ajon loppuun asti. Kaikki kutsut ovat lukevia.
+
+## Katselmoijan regressioaineisto (`review-eval.sh`)
+
+Jälkikorjausmittari (`status-digest.sh --fix-rate`) kertoo, montako runnerin PR:ää peruutettiin
+tai korjattiin jälkikäteen. `review-eval.sh` tekee niistä regressioaineiston merge-portin
+katselmoijalle: jokainen tapaus on PR sellaisena kuin katselmoija sen näki ennen mergeä, sekä
+paikka, josta vika myöhemmin löytyi. Ajo toistaa portin katselmuksen samalla promptilla,
+samalla agenttikutsulla ja samalla tulosjäsentimellä kuin PR-vahti ja kertoo tapauksittain,
+osoittiko katselmoija tunnettuun vikaan.
+
+**Aja `review-eval.sh run --gate <portti>` ennen kuin mergeät muutoksen
+`prompts/16-code-review.md`:hen (`--gate review`) tai `prompts/06-security-review.md`:hen
+(`--gate security`), katselmoijan malliin tai sen työkaluihin.** Vertaa löytöastetta edelliseen
+ajoon: muutos ei saa laskea sitä. Jokainen tapaus on yksi laskutettava agenttikutsu.
+
+```bash
+review-eval.sh add --repo org/app --pr 41                         # jälkikorjaus haetaan fix-rate-luokittelulla
+review-eval.sh add --repo org/app --pr 57 --location lib/x.sh:120 # peruutettu PR: vian paikka nimetään
+review-eval.sh add --repo org/app --pr 63 --fix 70 --dry-run      # korjaus nimetty, näytä kirjoittamatta
+review-eval.sh list
+review-eval.sh run                                                # koodikatselmusportti, kaikki tapaukset
+review-eval.sh run --gate security --case org__app__57 --json
+review-eval.sh run --local-clone ~/src/app                        # org/app-tapaukset paikallisesta kloonista
+```
+
+**Kelpuutus.** `add`-komennon ajaminen on ihmisen vahvistus: tapaus kirjoitetaan
+`confirmed_by_human: true`. Lisää vain tapaus, jossa vika oli todella PR:n diffissä ennen
+mergeä — ei vikaa, joka syntyi myöhemmästä muutoksesta tai ympäristöstä, jota katselmoija ei
+voinut nähdä. `--dry-run` näyttää johdetun tapauksen kirjoittamatta.
+
+**Tunnettu sijainti.** Ilman `--location`ia sijainnit ovat tiedostot, joita sekä PR että sen
+jälkikorjaus muuttivat (rivi tuntematon). Peruutus muuttaa jokaista PR:n tiedostoa eikä siksi
+paikanna mitään, joten peruutetulle PR:lle `--location <tiedosto[:rivi]>` on pakollinen. Ilman
+`--fix`iä peruutus tai jälkikorjaus haetaan `lib/fix-rate.sh`:n luokittelulla PR:n mergestä
+alkaen; luokittelu tuntee vain runnerin `auto-run/`-haarojen PR:t, joten muun PR:n korjaus
+nimetään `--fix`illä.
+
+**Tuomio.** `found`: vähintään yksi `FINDING` osuu tunnettuun tiedostoon ja, jos sijainnilla on
+rivi, enintään `RUN_ISSUES_REVIEW_EVAL_LINE_SLACK` rivin päähän. `missed`: hyvin muodostettu
+tulos, joka ei osu (myös `CLEAN`). `launch_failed`: katselmus ei tapahtunut luotettavassa
+muodossa (jäsentymätön tulos, agentin virhe, kloonin valmistelu epäonnistui) — sitä ei koskaan
+lasketa `missed`iksi. Löytöaste on `found / (found + missed)`. **Löydöksen kuvausta ei
+arvioida:** tulos kertoo, osoittiko katselmoija vian paikkaan, ei sitä, kuvasiko se vian oikein.
+Tietoturvaportilla deterministiset skannerit ajetaan ja niiden tulos annetaan promptissa kuten
+PR-vahdissa, mutta tuomio lasketaan vain katselmoijan omista löydöksistä. Katselmoija on aina
+claude, vaikka PR-vahdin tietoturvaportille olisi valittu Codex.
+
+**Vain luku.** Jokainen tapaus kloonataan omaan `mktemp`-hakemistoon (GitHubista tai
+`--local-clone`-lähteestä ilman kovia linkkejä), kloonin push on estetty, ja hakemisto poistetaan
+ajon jälkeen. Kohderepon työpuuhun tai `.git`-hakemistoon ei kirjoiteta (ei `git worktree add`),
+ja jokainen GitHub-kutsu on `GET`. Semanttista porttia ei tueta, koska se vertaa sisar-PR:iä,
+joita tallennetussa tapauksessa ei ole.
 
 ## Julkaisu julkiseen peiliin (`publish-release.sh`)
 
