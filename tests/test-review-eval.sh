@@ -14,6 +14,8 @@
 set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# Never the machine env file (CLAUDE.md §5.5): a path that does not exist.
+export RUN_ISSUES_ENV_FILE="$HERE/.no-such-machine-env"
 ROOT="$(cd "$HERE/.." && pwd)"
 EVAL="$ROOT/review-eval.sh"
 
@@ -33,7 +35,6 @@ FX="$(mktemp -d "${TMPDIR:-/tmp}/review-eval-test.XXXXXX")"
 trap 'rm -rf "$FX"' EXIT
 export HOME="$FX/home"; mkdir -p "$HOME"
 export RUN_ISSUES_REVIEW_EVAL_DIR="$FX/data"
-export RUN_ISSUES_ENV_FILE="$FX/no-env"
 unset RUN_ISSUES_GITHUB_APP_ID RUN_ISSUES_GITHUB_APP_INSTALLATION_ID \
       RUN_ISSUES_GITHUB_APP_PRIVATE_KEY_PATH RUN_ISSUES_CLAUDE_PROFILES \
       RUN_ISSUES_CLAUDE_SETTINGS RUN_ISSUES_REVIEW_EVAL_LINE_SLACK XDG_DATA_HOME
