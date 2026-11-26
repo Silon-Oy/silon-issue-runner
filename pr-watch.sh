@@ -1868,58 +1868,8 @@ _pr_ci_repair_pr_gone() {
 #   GATE_KEY_BASE  1 = the per-head record is also keyed by the base's SHA, for a
 #                  gate whose verdict depends on what the base already holds.
 
-# _merge_gate_spec <gate> — set the gate's content into GATE_* globals; rc 1 for
-# an unknown gate.
-_merge_gate_spec() {
-  GATE_TRIGGER=""
-  GATE_KEY_BASE=0
-  GATE_SCANNERS=0
-  case "$1" in
-    security)
-      GATE_SCANNERS=1   # lib/security-scan.sh, diff mode, before the review
-      GATE_TITLE="Tietoturvakatselmus"
-      GATE_ENABLED="$PR_WATCH_ENABLE_SECURITY_GATE"
-      GATE_ON_BECAUSE="on päällä \`PR_WATCH_ENABLE_SECURITY_GATE=1\`"
-      GATE_REVIEW_STEP="06-security-review"
-      GATE_FIX_STEP="07-security-fix"
-      GATE_MAX_FIXES="$PR_WATCH_MAX_SECURITY_FIXES"
-      GATE_REVIEW_TIMEOUT="$PR_WATCH_SECURITY_REVIEW_TIMEOUT"
-      GATE_FIX_TIMEOUT="$PR_WATCH_SECURITY_FIX_TIMEOUT"
-      GATE_HOLD_MACHINE="$PR_WATCH_SECURITY_HOLD_MIN_SEVERITY"
-      GATE_REVIEWER="$PR_WATCH_SECURITY_REVIEWER"
-      ;;
-    semantic)
-      GATE_TITLE="Semanttisen konfliktin tarkistus"
-      GATE_ENABLED="$PR_WATCH_ENABLE_SEMANTIC_CHECK"
-      GATE_ON_BECAUSE="on päällä \`PR_WATCH_ENABLE_SEMANTIC_CHECK=1\`"
-      GATE_REVIEW_STEP="10-semantic-review"
-      GATE_FIX_STEP="11-semantic-fix"
-      GATE_MAX_FIXES="$PR_WATCH_MAX_SEMANTIC_FIXES"
-      GATE_REVIEW_TIMEOUT="$PR_WATCH_SEMANTIC_REVIEW_TIMEOUT"
-      GATE_FIX_TIMEOUT="$PR_WATCH_SEMANTIC_FIX_TIMEOUT"
-      GATE_HOLD_MACHINE="$PR_WATCH_SEMANTIC_HOLD_MIN_SEVERITY"
-      GATE_REVIEWER="claude"
-      GATE_TRIGGER="_pr_semantic_trigger"
-      GATE_KEY_BASE=1
-      ;;
-    review)
-      # No setting: the issue author's heavy-run classification is the opt-in,
-      # and this review is what replaced the human merge it used to require.
-      GATE_TITLE="Koodikatselmus"
-      GATE_ENABLED="${PR_HEAVY_RUN:-0}"
-      GATE_ON_BECAUSE="ajetaan, koska ajon issuella on \`heavy-run\`-label"
-      GATE_REVIEW_STEP="16-code-review"
-      GATE_FIX_STEP="17-code-review-fix"
-      GATE_MAX_FIXES="$PR_WATCH_MAX_REVIEW_FIXES"
-      GATE_REVIEW_TIMEOUT="$PR_WATCH_REVIEW_TIMEOUT"
-      GATE_FIX_TIMEOUT="$PR_WATCH_REVIEW_FIX_TIMEOUT"
-      GATE_HOLD_MACHINE="$PR_WATCH_REVIEW_HOLD_MIN_SEVERITY"
-      GATE_REVIEWER="claude"
-      GATE_TRIGGER="_pr_review_trigger"
-      ;;
-    *) return 1 ;;
-  esac
-}
+# _merge_gate_spec lives in lib/merge-gate.sh: review-eval.sh renders the same
+# gate's prompt, so the gate → prompt mapping has one home (issue #471).
 
 # pr_run_data_migration_gate <pr-number> <run-id> <run-dir> <pr-json>
 # The data-migration hold (issue #409). Deterministic, no agent: scans what the

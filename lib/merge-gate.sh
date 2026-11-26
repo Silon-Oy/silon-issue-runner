@@ -35,6 +35,63 @@ PR_WATCH_GATE_TAIL_LINES="${PR_WATCH_GATE_TAIL_LINES:-1000}"
 
 MERGE_GATE_SEVERITIES="critical high medium low"
 
+# _merge_gate_spec <gate> — set the gate's content into GATE_* globals; rc 1 for
+# an unknown gate. pr-watch.sh drives the gate with it; review-eval.sh renders
+# the same GATE_REVIEW_STEP prompt against its regression cases (issue #471).
+# Every PR_WATCH_* read is `${X-}`-guarded so a caller that does not define the
+# watcher's settings can source this under `set -u`; pr-watch.sh sets them all
+# before the first call, so its values are unchanged.
+_merge_gate_spec() {
+  GATE_TRIGGER=""
+  GATE_KEY_BASE=0
+  GATE_SCANNERS=0
+  case "$1" in
+    security)
+      GATE_SCANNERS=1   # lib/security-scan.sh, diff mode, before the review
+      GATE_TITLE="Tietoturvakatselmus"
+      GATE_ENABLED="${PR_WATCH_ENABLE_SECURITY_GATE-}"
+      GATE_ON_BECAUSE="on päällä \`PR_WATCH_ENABLE_SECURITY_GATE=1\`"
+      GATE_REVIEW_STEP="06-security-review"
+      GATE_FIX_STEP="07-security-fix"
+      GATE_MAX_FIXES="${PR_WATCH_MAX_SECURITY_FIXES-}"
+      GATE_REVIEW_TIMEOUT="${PR_WATCH_SECURITY_REVIEW_TIMEOUT-}"
+      GATE_FIX_TIMEOUT="${PR_WATCH_SECURITY_FIX_TIMEOUT-}"
+      GATE_HOLD_MACHINE="${PR_WATCH_SECURITY_HOLD_MIN_SEVERITY-}"
+      GATE_REVIEWER="${PR_WATCH_SECURITY_REVIEWER-}"
+      ;;
+    semantic)
+      GATE_TITLE="Semanttisen konfliktin tarkistus"
+      GATE_ENABLED="${PR_WATCH_ENABLE_SEMANTIC_CHECK-}"
+      GATE_ON_BECAUSE="on päällä \`PR_WATCH_ENABLE_SEMANTIC_CHECK=1\`"
+      GATE_REVIEW_STEP="10-semantic-review"
+      GATE_FIX_STEP="11-semantic-fix"
+      GATE_MAX_FIXES="${PR_WATCH_MAX_SEMANTIC_FIXES-}"
+      GATE_REVIEW_TIMEOUT="${PR_WATCH_SEMANTIC_REVIEW_TIMEOUT-}"
+      GATE_FIX_TIMEOUT="${PR_WATCH_SEMANTIC_FIX_TIMEOUT-}"
+      GATE_HOLD_MACHINE="${PR_WATCH_SEMANTIC_HOLD_MIN_SEVERITY-}"
+      GATE_REVIEWER="claude"
+      GATE_TRIGGER="_pr_semantic_trigger"
+      GATE_KEY_BASE=1
+      ;;
+    review)
+      # No setting: the issue author's heavy-run classification is the opt-in,
+      # and this review is what replaced the human merge it used to require.
+      GATE_TITLE="Koodikatselmus"
+      GATE_ENABLED="${PR_HEAVY_RUN:-0}"
+      GATE_ON_BECAUSE="ajetaan, koska ajon issuella on \`heavy-run\`-label"
+      GATE_REVIEW_STEP="16-code-review"
+      GATE_FIX_STEP="17-code-review-fix"
+      GATE_MAX_FIXES="${PR_WATCH_MAX_REVIEW_FIXES-}"
+      GATE_REVIEW_TIMEOUT="${PR_WATCH_REVIEW_TIMEOUT-}"
+      GATE_FIX_TIMEOUT="${PR_WATCH_REVIEW_FIX_TIMEOUT-}"
+      GATE_HOLD_MACHINE="${PR_WATCH_REVIEW_HOLD_MIN_SEVERITY-}"
+      GATE_REVIEWER="claude"
+      GATE_TRIGGER="_pr_review_trigger"
+      ;;
+    *) return 1 ;;
+  esac
+}
+
 # merge_gate_severity_rank <severity> — 4 critical … 1 low; rc 1 on anything else.
 merge_gate_severity_rank() {
   case "$1" in
