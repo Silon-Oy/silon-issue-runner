@@ -130,6 +130,14 @@
 #   PR_WATCH_MAX_REVIEW_FIXES            default 1 — fix-attempt cap per PR.
 #   PR_WATCH_REVIEW_TIMEOUT              default 1800 — budget (s) for the review call.
 #   PR_WATCH_REVIEW_FIX_TIMEOUT          default 1800 — budget (s) for the fix call.
+#   PR_WATCH_REVIEW_VERIFY_TIMEOUT       default 600 — budget (s) for each finding
+#                                        verifier call (issue #474): every finding
+#                                        of the review is handed alone to an agent
+#                                        that tries to refute it or to show it was
+#                                        already on the base (prompt 19). REFUTED
+#                                        and PRE_EXISTING findings do not hold and
+#                                        are listed in the PR comment; a verifier
+#                                        that fails keeps its finding.
 #   PR_WATCH_GATE_TAIL_LINES             default 1000 — state.jsonl tail window
 #                                        the gate reads (lib/merge-gate.sh).
 #   PR_WATCH_GATE_TRIGGER_FAIL_MAX       default 3 — a gate trigger's permanent
@@ -319,6 +327,7 @@ PR_WATCH_SEMANTIC_HOLD_MIN_SEVERITY="${PR_WATCH_SEMANTIC_HOLD_MIN_SEVERITY:-low}
 PR_WATCH_MAX_REVIEW_FIXES="${PR_WATCH_MAX_REVIEW_FIXES:-1}"
 PR_WATCH_REVIEW_TIMEOUT="${PR_WATCH_REVIEW_TIMEOUT:-1800}"
 PR_WATCH_REVIEW_FIX_TIMEOUT="${PR_WATCH_REVIEW_FIX_TIMEOUT:-1800}"
+PR_WATCH_REVIEW_VERIFY_TIMEOUT="${PR_WATCH_REVIEW_VERIFY_TIMEOUT:-600}"
 PR_WATCH_REVIEW_HOLD_MIN_SEVERITY="${PR_WATCH_REVIEW_HOLD_MIN_SEVERITY:-medium}"
 PR_WATCH_GATE_TRIGGER_FAIL_MAX="${PR_WATCH_GATE_TRIGGER_FAIL_MAX:-3}"
 PR_WATCH_ENABLE_DATA_MIGRATION_GATE="${PR_WATCH_ENABLE_DATA_MIGRATION_GATE:-0}"
@@ -1889,6 +1898,10 @@ _pr_ci_repair_pr_gone() {
 #                  prompts receive as {{GATE_CONTEXT}}.
 #   GATE_KEY_BASE  1 = the per-head record is also keyed by the base's SHA, for a
 #                  gate whose verdict depends on what the base already holds.
+#   GATE_VERIFY    1 = every finding the reviewer reports is handed, alone, to a
+#                  verifier (GATE_VERIFY_STEP, budget GATE_VERIFY_TIMEOUT) before
+#                  it may hold (issue #474, _pr_gate_verify). Scanner rows are
+#                  not verified.
 
 # _merge_gate_spec lives in lib/merge-gate.sh: review-eval.sh renders the same
 # gate's prompt, so the gate → prompt mapping has one home (issue #471).
@@ -2058,6 +2071,7 @@ pr_run_merge_gate() {
   GATE_CONTEXT_SUMMARY=""
   GATE_TRIGGER_WHY=""
   GATE_CLEANED=""
+  GATE_VERIFIED=""
   _merge_gate_spec "$gate" || return 4
 
   # The per-head record lives in the run-dir: without it a head could be reviewed
@@ -2239,6 +2253,9 @@ pr_run_merge_gate() {
         "korjausyritysten katto ($attempts/$GATE_MAX_FIXES) on täynnä" "$findings" || return 4
       return 10
     fi
+    # The findings the verifiers set aside would otherwise reach no comment on
+    # this path (the fixed head's review posts its own): tell them now, once.
+    _pr_gate_verified_comment "$gate" "$pr_num" "$sha"
     if ! _pr_gate_fix "$gate" "$pr_num" "$run_dir" "$worktree" "$branch" "$base_ref" "$sha" \
            "$(merge_gate_holding "$hold_min" "$findings")" "$((attempts + 1))"; then
       # The fix already found the PR gone: no second read, no hold.
@@ -2251,10 +2268,26 @@ pr_run_merge_gate() {
   done
 }
 
-# _merge_gate_findings_file <run-dir> <gate> <sha> — where a head's findings are
-# kept, so a later tick can list them without reviewing the head again.
+# _merge_gate_findings_file <run-dir> <gate> <sha> [<ext>] — where a head's
+# findings are kept, so a later tick can list them without reviewing the head
+# again. <ext> `verified` is the side file of the findings a verifier set aside
+# (a record for a human; nothing reads it back).
 _merge_gate_findings_file() {
-  printf '%s/merge-gate-%s-%s.findings' "$1" "$2" "$3"
+  printf '%s/merge-gate-%s-%s.%s' "$1" "$2" "$3" "${4:-findings}"
+}
+
+# _pr_write_atomic <path> <content> — write <content> and a newline to <path>
+# through a temp file in the same directory and a rename, so an interruption
+# leaves the old file or the new one, never half of it. rc 1 on failure (the
+# temp file is removed).
+_pr_write_atomic() {
+  local path="$1" content="$2" tmp
+  tmp=$(mktemp "$path.XXXXXX" 2>/dev/null) || return 1
+  if printf '%s\n' "$content" > "$tmp" && mv -f "$tmp" "$path"; then
+    return 0
+  fi
+  rm -f "$tmp"
+  return 1
 }
 
 # _merge_gate_context — the context the gate's trigger wrote, or nothing.
@@ -2264,13 +2297,15 @@ _merge_gate_context() {
 
 # _pr_gate_review <gate> <pr> <run-dir> <worktree> <branch> <base-ref> <sha> <hold-min>
 # One review call in a fresh context. Sets GATE_RESULT (clean | findings |
-# launch_failed), GATE_FINDINGS, GATE_HOLDING, GATE_WHY and GATE_CLEANED (the
-# untracked paths the review created and the watcher removed, one per line), and
-# records the result against the head in state.jsonl.
+# launch_failed), GATE_FINDINGS, GATE_HOLDING, GATE_WHY, GATE_CLEANED (the
+# untracked paths the review created and the watcher removed, one per line) and,
+# with GATE_VERIFY, GATE_VERIFIED (the findings the verifiers set aside, see
+# _pr_gate_verify), and records the result against the head in state.jsonl.
 _pr_gate_review() {
   local gate="$1" pr_num="$2" run_dir="$3" worktree="$4" branch="$5" base_ref="$6" sha="$7" hold_min="$8"
   GATE_RESULT="launch_failed"
   GATE_FINDINGS=""
+  GATE_VERIFIED=""
   GATE_HOLDING=0
   GATE_WHY=""
   GATE_CLEANED=""
@@ -2364,6 +2399,11 @@ _pr_gate_review() {
           ;;
         findings)
           GATE_FINDINGS=$(merge_gate_findings "$out")
+          # Before the scanner rows join: those are deterministic and pass
+          # unverified (the same rule as the repo audits).
+          if [ "$GATE_VERIFY" = 1 ]; then
+            _pr_gate_verify "$gate" "$pr_num" "$run_dir" "$worktree" "$branch" "$base_ref" "$sha" "$wt_snap"
+          fi
           ;;
       esac
       # Scanner rows join the verdict AFTER parsing (a CLEAN marker next to
@@ -2378,32 +2418,175 @@ _pr_gate_review() {
           GATE_RESULT="findings"
         fi
       fi
+      # Every finding the verifiers set aside: the review is clean.
+      [ "$GATE_RESULT" = "verified_clean" ] && GATE_RESULT="clean"
+      # The stored findings are what holds this head on every later tick, so
+      # they are written whole or not at all (a torn file would be read back
+      # as the head's findings): temp file + rename in the same directory.
       if [ "$GATE_RESULT" = "findings" ]; then
         GATE_HOLDING=$(merge_gate_holding "$hold_min" "$GATE_FINDINGS" | grep -c . || true)
-        printf '%s\n' "$GATE_FINDINGS" > "$(_merge_gate_findings_file "$run_dir" "$gate" "$sha")"
+        _pr_write_atomic "$(_merge_gate_findings_file "$run_dir" "$gate" "$sha")" "$GATE_FINDINGS" \
+          || log "merge gate '$gate': could not store the findings of head $sha — a later tick reviews it again"
+      fi
+      if [ -n "$GATE_VERIFIED" ]; then
+        _pr_write_atomic "$(_merge_gate_findings_file "$run_dir" "$gate" "$sha" verified)" "$GATE_VERIFIED" \
+          || log "merge gate '$gate': could not store the verified-away findings of head $sha"
       fi
     fi
   fi
-  [ "$GATE_RESULT" = "launch_failed" ] && log "merge gate '$gate': review of PR #$pr_num did not complete — $GATE_WHY"
+  [ "$GATE_RESULT" = "launch_failed" ] && { log "merge gate '$gate': review of PR #$pr_num did not complete — $GATE_WHY"; GATE_VERIFIED=""; }
   local -a base_kv=()
   [ -n "${GATE_BASE_SHA:-}" ] && base_kv=("base_sha=$GATE_BASE_SHA")
   [ -n "$GATE_CLEANED" ] && base_kv+=("cleaned=$(printf '%s\n' "$GATE_CLEANED" | grep -c .)")
+  if [ "$GATE_VERIFY" = 1 ] && [ "$GATE_RESULT" != "launch_failed" ]; then
+    base_kv+=("refuted=$(printf '%s\n' "$GATE_VERIFIED" | grep -c '^REFUTED|' || true)")
+    base_kv+=("pre_existing=$(printf '%s\n' "$GATE_VERIFIED" | grep -c '^PRE_EXISTING|' || true)")
+  fi
   _pw_state_event "$run_dir" "merge_gate_reviewed" "gate=$gate" "pr=$pr_num" "sha=$sha" \
     "result=$GATE_RESULT" "holding=${GATE_HOLDING:-0}" "hold_min=$hold_min" \
     ${base_kv[@]+"${base_kv[@]}"}
 }
 
-# _pr_gate_cleaned_comment <gate> <pr> <sha> — a clean review that removed
-# untracked files posts no other comment, so the removal is told here. Once per
-# head (a reviewed head is never reviewed again), best-effort.
+# _pr_gate_verify <gate> <pr> <run-dir> <worktree> <branch> <base-ref> <sha> <wt-snap>
+# The refutation pass of a GATE_VERIFY gate (issue #474), run on the reviewer's
+# own findings (GATE_FINDINGS) right after they are parsed. Each finding is
+# handed, alone and in a fresh context, to GATE_VERIFY_STEP:
+#   CONFIRMED     → kept: this PR brings the defect
+#   REFUTED       → set aside: the code disproves it, or it is style
+#   PRE_EXISTING  → set aside: the base already has it and the PR does not
+#                   make it worse; it is not this PR's defect
+#   UNSURE        → kept
+# A launch failure, a timeout or an unparseable answer reads as UNSURE, never as
+# a set-aside: a finding must not vanish because its verifier did. Set-aside
+# rows go to GATE_VERIFIED as "<verdict>|<reason>|<finding-row>", so they never
+# reach the stored findings, the fix call or the attempt cap. Every set aside ⇒
+# GATE_RESULT=verified_clean. A verifier that changed the worktree voids the
+# whole review (launch_failed), like the reviewer itself would: it is checked
+# against the snapshot taken before the review.
+_pr_gate_verify() {
+  local gate="$1" pr_num="$2" run_dir="$3" worktree="$4" branch="$5" base_ref="$6" sha="$7" snap="$8"
+  local row sev conf loc desc i=0 rc verdict reason step prompt kept=""
+  local n_conf=0 n_ref=0 n_pre=0 n_uns=0
+  GATE_VERIFIED=""
+  while IFS= read -r row; do
+    [ -n "$row" ] || continue
+    i=$((i + 1))
+    IFS='|' read -r sev conf loc _ <<<"$row"
+    desc="${row#*|*|*|}"
+    step="$GATE_VERIFY_STEP-$i"
+    prompt="$run_dir/$step.prompt"
+    verdict=""
+    reason=""
+    # A previous verifier's answer must never be read as this one's.
+    rm -f "$run_dir/$step.out" "$run_dir/$step.exit"
+    if render_prompt "$SCRIPT_DIR/prompts/$GATE_VERIFY_STEP.md" "$prompt" \
+         PR_NUMBER="$pr_num" BRANCH="$branch" BASE_REF="$base_ref" \
+         HEAD_SHA="$sha" REMOTE="$PR_ROUTE_REMOTE" GATE_TITLE="$GATE_TITLE" \
+         FINDING_SEVERITY="$sev" FINDING_CONFIDENCE="$conf" \
+         FINDING_LOCATION="$loc" FINDING_DESCRIPTION="$desc" \
+         GATE_CONTEXT="$(_merge_gate_context)" 2>/dev/null && [ -s "$prompt" ]; then
+      rc=0
+      _pr_call_agent "$run_dir" "$worktree" "$step" "$prompt" "$GATE_VERIFY_TIMEOUT" 0 </dev/null || rc=$?
+      if ! pr_worktree_readonly_check "$worktree" "$snap" "$sha"; then
+        GATE_RESULT="launch_failed"
+        GATE_WHY="löydöksen $i tarkastaja rikkoi vain luku -rajan: $PR_WT_WHY"
+        GATE_FINDINGS=""
+        GATE_VERIFIED=""
+        return 0
+      fi
+      if [ -n "$PR_WT_CLEANED" ]; then
+        GATE_CLEANED=$(printf '%s\n%s\n' "$GATE_CLEANED" "$PR_WT_CLEANED" | awk 'NF && !seen[$0]++')
+      fi
+      if [ "$rc" -eq 0 ]; then
+        verdict=$(merge_gate_verify_verdict "$run_dir/$step.out" CONFIRMED,REFUTED,PRE_EXISTING,UNSURE)
+        reason=$(merge_gate_verify_reason "$run_dir/$step.out")
+      fi
+      [ -n "$verdict" ] || log "merge gate '$gate': finding verifier gave no result (rc=$rc; 127 = did not start, 124 = timeout) — read as UNSURE: $loc"
+    else
+      log "merge gate '$gate': cannot render the verifier prompt — read as UNSURE: $loc"
+    fi
+    case "${verdict:-UNSURE}" in
+      REFUTED|PRE_EXISTING)
+        [ "$verdict" = REFUTED ] && n_ref=$((n_ref + 1)) || n_pre=$((n_pre + 1))
+        GATE_VERIFIED="$GATE_VERIFIED$verdict|$reason|$row"$'\n'
+        log "merge gate '$gate': finding $verdict by verifier: $loc — $desc" ;;
+      CONFIRMED)
+        n_conf=$((n_conf + 1)); kept="$kept$row"$'\n' ;;
+      *)
+        n_uns=$((n_uns + 1)); kept="$kept$row"$'\n' ;;
+    esac
+  done <<<"$GATE_FINDINGS"
+  GATE_FINDINGS="${kept%$'\n'}"
+  GATE_VERIFIED="${GATE_VERIFIED%$'\n'}"
+  log "merge gate '$gate': verified $i finding(s) of PR #$pr_num: $n_conf confirmed, $n_ref refuted, $n_pre pre-existing, $n_uns unsure"
+  [ -n "$GATE_FINDINGS" ] || GATE_RESULT="verified_clean"
+  return 0
+}
+
+# _pr_gate_verified_note — the comment section of the findings the verifiers set
+# aside this tick (GATE_VERIFIED), or nothing. Refuted ones quote the reason;
+# pre-existing ones say they are not this PR's defect and belong to an issue of
+# their own.
+_pr_gate_verified_note() {
+  [ -n "${GATE_VERIFIED:-}" ] || return 0
+  local refuted pre out=""
+  refuted=$(merge_gate_format_verified "$GATE_VERIFIED" REFUTED)
+  pre=$(merge_gate_format_verified "$GATE_VERIFIED" PRE_EXISTING)
+  if [ -n "$refuted" ]; then
+    out="**Kumotut löydökset.** Riippumaton tarkastaja kumosi nämä katselmuksen löydökset koodista, joten ne eivät pidätä mergeä:"$'\n\n'"$refuted"
+  fi
+  if [ -n "$pre" ]; then
+    [ -n "$out" ] && out="$out"$'\n\n'
+    out="$out**Jo ennen tätä PR:ää olemassa olleet viat.** Tarkastaja löysi nämä viat base-haarasta jo samassa muodossa. Ne eivät ole tämän PR:n vikoja eivätkä pidätä mergeä, mutta ne kuuluvat omaan issueensa:"$'\n\n'"$pre"
+  fi
+  printf '%s' "$out"
+}
+
+# _pr_gate_with_verified_note <body> — <body> with the verified section appended
+# when there is one. The section is told once: the caller clears GATE_VERIFIED
+# after posting (this runs in a command substitution), so a second comment in
+# the same tick (a hold after a failed fix) does not repeat it, and a later tick
+# reads the stored head without reviewing (or verifying) it again.
+_pr_gate_with_verified_note() {
+  local body="$1" note
+  note=$(_pr_gate_verified_note)
+  [ -n "$note" ] && body="$body"$'\n\n'"$note"
+  printf '%s' "$body"
+}
+
+# _pr_gate_verified_comment <gate> <pr> <sha> — the verified section as a comment
+# of its own, for the path where no other comment of this review follows (a fix
+# attempt). No-op without one; best-effort.
+_pr_gate_verified_comment() {
+  local gate="$1" pr_num="$2" sha="$3" note
+  note=$(_pr_gate_verified_note)
+  [ -n "$note" ] || return 0
+  GATE_VERIFIED=""
+  printf '%s\n\n%s\n\n%s\n' \
+    "$GATE_TITLE (head \`$sha\`): osa löydöksistä jäi pois riippumattoman tarkistuksen jälkeen. Jäljelle jääneet korjataan automaattisesti." \
+    "$note" \
+    "(Merge-portti \`$gate\` $GATE_ON_BECAUSE.)" \
+    | gh_route pr comment "$pr_num" --body-file - || \
+    log "failed to post $gate gate verification note on PR #$pr_num"
+}
+
+# _pr_gate_cleaned_comment <gate> <pr> <sha> — a clean review posts no other
+# comment, so what it would otherwise not tell is told here: the untracked files
+# it removed, and the findings the verifiers set aside. Once per head (a
+# reviewed head is never reviewed again), best-effort.
 _pr_gate_cleaned_comment() {
   local gate="$1" pr_num="$2" sha="$3"
-  [ -n "${GATE_CLEANED:-}" ] || return 0
+  [ -n "${GATE_CLEANED:-}" ] || [ -n "${GATE_VERIFIED:-}" ] || return 0
   local body
-  body=$(printf '%s\n\n%s\n' \
-    "$GATE_TITLE (head \`$sha\`) ei löytänyt pidätettävää, ja PR mergetään." \
-    "($(pr_worktree_cleaned_note "$GATE_CLEANED") Ne eivät olleet osa katselmoitavaa koodia, joten katselmus hyväksyttiin. Merge-portti \`$gate\` $GATE_ON_BECAUSE.)")
-  printf '%s' "$body" | gh_route pr comment "$pr_num" --body-file - || \
+  body="$GATE_TITLE (head \`$sha\`) ei löytänyt pidätettävää, ja PR mergetään."
+  body=$(_pr_gate_with_verified_note "$body")
+  GATE_VERIFIED=""
+  if [ -n "${GATE_CLEANED:-}" ]; then
+    body="$body"$'\n\n'"($(pr_worktree_cleaned_note "$GATE_CLEANED") Ne eivät olleet osa katselmoitavaa koodia, joten katselmus hyväksyttiin. Merge-portti \`$gate\` $GATE_ON_BECAUSE.)"
+  else
+    body="$body"$'\n\n'"(Merge-portti \`$gate\` $GATE_ON_BECAUSE.)"
+  fi
+  printf '%s\n' "$body" | gh_route pr comment "$pr_num" --body-file - || \
     log "failed to post $gate gate cleanup note on PR #$pr_num"
 }
 
@@ -2481,6 +2664,8 @@ _pr_gate_report() {
     "$GATE_TITLE (head \`$sha\`) löysi havaintoja, jotka jäävät pidätysrajan \`$hold_min\` alle. PR mergetään, mutta tarkista nämä:" \
     "$(merge_gate_format_findings "$findings")" \
     "(Merge-portti \`$gate\` $GATE_ON_BECAUSE. Pidätysraja: kohderepon \`.claude/run-issues.json\` \`.$gate.hold_min_severity\` tai koneen asetus.)")
+  body=$(_pr_gate_with_verified_note "$body")
+  GATE_VERIFIED=""
   [ -n "${GATE_CLEANED:-}" ] && body="$body"$'\n'"($(pr_worktree_cleaned_note "$GATE_CLEANED"))"
   printf '%s' "$body" | gh_route pr comment "$pr_num" --body-file - || \
     log "failed to post $gate gate report on PR #$pr_num"
@@ -2554,6 +2739,8 @@ _pr_gate_hold_to_human() {
     list="Löydöslistaa ei ole: katselmus ei valmistunut, tai headin löydöstiedosto puuttuu run-diristä."
   fi
   [ -n "${GATE_CONTEXT_SUMMARY:-}" ] && list="$list"$'\n\n'"Portin konteksti: $GATE_CONTEXT_SUMMARY"
+  list=$(_pr_gate_with_verified_note "$list")
+  GATE_VERIFIED=""
 
   local body
   body=$(printf '%s\n\n%s\n\n%s\n%s\n' \

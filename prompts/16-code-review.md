@@ -64,6 +64,11 @@ Etsit vikoja, jotka ihminen olisi pysäyttänyt ennen mergeä:
 eivät ole vikoja. Tietoturva ja rinnakkaisten PR:ien päällekkäisyys kuuluvat omille
 porteilleen, joten raportoi niitä vain, jos ne ovat samalla toiminnallinen vika.
 
+**Löydökset tarkistetaan riippumattomasti.** Valvoja antaa jokaisen löydöksesi erikseen
+tarkastajalle, joka yrittää kumota sen koodista ja selvittää, oliko vika base-haarassa jo
+ennen tätä PR:ää. Kumottu tai perityksi todettu löydös ei pidätä mergeä. Raportoi silti vain
+vikoja, jotka tämä PR tuo tai joita se pahentaa.
+
 ## Tehtävä
 
 1. Lue muutos: `git diff {{REMOTE}}/{{BASE_REF}}...HEAD`. Lue ympäröivää koodia niin paljon

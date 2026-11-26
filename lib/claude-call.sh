@@ -178,6 +178,8 @@ _claude_step_phase() {
     16-code-review*)         printf 'CODE_REVIEW' ;;
     17-code-review-fix*)     printf 'CODE_REVIEW_FIX' ;;
     18-review-guide*)        printf 'REVIEW_GUIDE' ;;
+    # The merge gate's verifier (#474) is the audits' verifier role: one setting.
+    19-gate-finding-verify*) printf 'FINDING_VERIFY' ;;
   esac
 }
 

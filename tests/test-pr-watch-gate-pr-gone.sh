@@ -116,6 +116,12 @@ SH
   # from review-<n>.txt (falling back to review.txt), fix.sh (if any) is the fix.
   cat > "$BIN/claude-mock" <<SH
 #!/usr/bin/env bash
+# The finding verifier (#474) confirms every finding and is not logged: these
+# cases are about the PR going away, not about verification.
+if printf '%s' "\$*" | grep -q 'PR-portin löydöksen tarkastaja'; then
+  printf 'VERIFY_REASON: real\nVERIFY_RESULT: CONFIRMED\n'
+  exit 0
+fi
 if printf '%s' "\$*" | grep -q 'koodikatselmuksen korjaaja'; then
   echo FIX >> "$WORK/calls.log"
   [ -f "$WORK/fix.sh" ] && bash "$WORK/fix.sh"

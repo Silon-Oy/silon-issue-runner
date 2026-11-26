@@ -47,6 +47,9 @@ _merge_gate_spec() {
   GATE_KEY_BASE=0
   GATE_SCANNERS=0
   GATE_REVIEW_GUIDE=0
+  GATE_VERIFY=0
+  GATE_VERIFY_STEP=""
+  GATE_VERIFY_TIMEOUT=""
   case "$1" in
     security)
       GATE_SCANNERS=1   # lib/security-scan.sh, diff mode, before the review
@@ -90,6 +93,9 @@ _merge_gate_spec() {
       GATE_REVIEWER="claude"
       GATE_TRIGGER="_pr_review_trigger"
       GATE_REVIEW_GUIDE=1   # the target repo's REVIEW.md (issue #472)
+      GATE_VERIFY=1         # each finding verified alone (issue #474)
+      GATE_VERIFY_STEP="19-gate-finding-verify"
+      GATE_VERIFY_TIMEOUT="${PR_WATCH_REVIEW_VERIFY_TIMEOUT-}"
       ;;
     *) return 1 ;;
   esac

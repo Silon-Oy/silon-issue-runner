@@ -20,9 +20,25 @@
 #   G) heavy, review leaves  -> the test tool's new untracked file is removed and
 #      an untracked file        the review accepted (issue #453): same read-only
 #                               check as the security gate, merge
-#   H) heavy, REVIEW.md on   -> the prompt carries the BASE branch's REVIEW.md,
-#      base and changed by      not the PR head's edit (issue #472); case A pins
-#      the PR                   the visible "no REVIEW.md" line
+# Finding verification (issue #474): every finding goes, alone, to a verifier
+# (prompt 19) before it may hold. The cases above get CONFIRMED by default.
+#   H) refuted               -> merge, no fix, the reason is in the comment,
+#                               refuted=1; a second run on the same head calls
+#                               no agent and posts no comment
+#   I) confirmed             -> the fix/hold path as before, the cap is spent
+#   J) pre-existing          -> merge, no fix, no merge_gate_fix_attempted, the
+#                               comment lists it as not this PR's defect
+#   K) verifier fails        -> empty answer / rc != 0 read as UNSURE: the
+#                               finding holds (fail-closed)
+#   L) style finding refuted -> merge
+#   M) mixed                 -> the refuted one stays out of the fix prompt; the
+#                               note is posted before the fix
+#   N) verifier writes       -> the whole review is void: hold, launch_failed
+#
+# Review guide (issue #472):
+#   O) heavy, REVIEW.md on   -> the prompt carries the BASE branch's REVIEW.md,
+#      base and changed by      not the PR head's edit; case A pins the
+#      the PR                   visible "no REVIEW.md" line
 #
 # The agent is stubbed through RUN_ISSUES_CLAUDE_CMD (CLAUDE.md §5.5) and gh is a
 # PATH shim — no network. Runs use a FOREIGN host so P9 local cleanup is skipped
@@ -124,6 +140,16 @@ SH
   # from review-<n>.txt (falling back to review.txt), fix.sh (if any) is the fix.
   cat > "$BIN/claude-mock" <<SH
 #!/usr/bin/env bash
+if printf '%s' "\$*" | grep -q 'PR-portin löydöksen tarkastaja'; then
+  echo VERIFY >> "$WORK/calls.log"
+  [ -f "$WORK/verify-side.sh" ] && bash "$WORK/verify-side.sh"
+  n=\$(grep -c VERIFY "$WORK/calls.log")
+  rc=0; [ -f "$WORK/verify.rc" ] && rc=\$(cat "$WORK/verify.rc")
+  if [ -f "$WORK/verify-\$n.txt" ]; then cat "$WORK/verify-\$n.txt"
+  elif [ -f "$WORK/verify.txt" ]; then cat "$WORK/verify.txt"
+  else printf 'VERIFY_REASON: real\nVERIFY_RESULT: CONFIRMED\n'; fi
+  exit "\$rc"
+fi
 if printf '%s' "\$*" | grep -q 'koodikatselmuksen korjaaja'; then
   echo FIX >> "$WORK/calls.log"
   [ -f "$WORK/fix.sh" ] && bash "$WORK/fix.sh"
@@ -220,7 +246,7 @@ grep -q 'f.txt:1' "$WORK/comments.log" || bad D "comment does not list the findi
 grep -q 'heavy-run`-label' "$WORK/comments.log" || bad D "comment does not say why the gate ran"
 [ "$(jq -r .blocked_reason "$RD/run.json")" = review_gate_failed_pr_55 ] \
   || bad D "blocked_reason '$(jq -r .blocked_reason "$RD/run.json")'"
-[ "$(tr '\n' ' ' < "$WORK/calls.log")" = "REVIEW FIX " ] || bad D "calls '$(tr '\n' ' ' < "$WORK/calls.log")'"
+[ "$(tr '\n' ' ' < "$WORK/calls.log")" = "REVIEW VERIFY FIX " ] || bad D "calls '$(tr '\n' ' ' < "$WORK/calls.log")'"
 [ "$FAIL" = "$P" ] && ok D "unfixed finding held for a human"
 done_case
 
@@ -252,7 +278,7 @@ run_watch; show F
 SHA1=$(git -C "$WT" rev-parse HEAD)
 [ "$RC" = 0 ] || bad F "rc $RC, want 0"
 merged || bad F "not merged"
-[ "$(tr '\n' ' ' < "$WORK/calls.log")" = "REVIEW FIX REVIEW " ] || bad F "calls '$(tr '\n' ' ' < "$WORK/calls.log")'"
+[ "$(tr '\n' ' ' < "$WORK/calls.log")" = "REVIEW VERIFY FIX REVIEW " ] || bad F "calls '$(tr '\n' ' ' < "$WORK/calls.log")'"
 grep -q -- "--match-head-commit $SHA1" "$WORK/merge.log" 2>/dev/null || bad F "merge not bound to the fixed head"
 grep -q 'f.txt:1' "$RD/17-code-review-fix.prompt" || bad F "fix prompt does not carry the finding"
 grep -q 'Pagination drops the last row' "$RD/17-code-review-fix.prompt" || bad F "fix prompt lacks the issue"
@@ -274,9 +300,143 @@ grep -q '`uv.lock`' "$WORK/comments.log" || bad G "comment does not name uv.lock
 done_case
 
 # ===========================================================================
-echo "=== H: heavy-run, REVIEW.md read from the base branch ==="
+echo "=== H: refuted finding -> merge, reason in the comment, idempotent ==="
 P=$FAIL
 setup H
+printf '%s\nMERGE_GATE_RESULT: FINDINGS\n' "$FINDING_HIGH" > "$WORK/review.txt"
+printf 'The page loop is exclusive.\nVERIFY_REASON: f.txt:1 handles the full page in list.sh:40\nVERIFY_RESULT: REFUTED\n' > "$WORK/verify.txt"
+SHA=$(git -C "$WT" rev-parse HEAD)
+run_watch; show H
+[ "$RC" = 0 ] || bad H "rc $RC, want 0"
+merged || bad H "not merged"
+[ "$(tr '\n' ' ' < "$WORK/calls.log")" = "REVIEW VERIFY " ] || bad H "calls '$(tr '\n' ' ' < "$WORK/calls.log")'"
+[ "$(events merge_gate_fix_attempted)" = 0 ] || bad H "a fix attempt was recorded"
+grep -q 'Kumotut löydökset' "$WORK/comments.log" || bad H "comment has no refuted section"
+grep -qF 'handles the full page in list.sh:40' "$WORK/comments.log" || bad H "comment does not quote the reason"
+grep -q '"event":"merge_gate_reviewed".*"result":"clean".*"refuted":"1"' "$RD/state.jsonl" \
+  || grep -q '"event":"merge_gate_reviewed".*"refuted":1' "$RD/state.jsonl" \
+  || bad H "reviewed event lacks result=clean refuted=1: $(grep merge_gate_reviewed "$RD/state.jsonl")"
+[ -e "$RD/merge-gate-review-$SHA.findings" ] && bad H "a findings file was stored for a refuted-only review"
+grep -q '^REFUTED|' "$RD/merge-gate-review-$SHA.verified" 2>/dev/null || bad H "verified side file missing"
+grep -q 'PR-portin löydöksen tarkastaja' "$RD/19-gate-finding-verify-1.prompt" || bad H "verifier prompt not rendered"
+grep -q 'f.txt:1' "$RD/19-gate-finding-verify-1.prompt" || bad H "verifier prompt lacks the finding"
+grep -q 'Pagination drops the last row' "$RD/19-gate-finding-verify-1.prompt" || bad H "verifier prompt lacks the issue"
+grep -q '{{' "$RD/19-gate-finding-verify-1.prompt" && bad H "placeholder not rendered"
+# Same head again: the record decides, no agent, no second comment.
+ncom=$(grep -c '^-----$' "$WORK/comments.log"); ncall=$(grep -c . "$WORK/calls.log")
+rm -f "$WORK/merge.log"
+state_finalize "$RD" "completed"
+run_watch; show H2
+[ "$(grep -c . "$WORK/calls.log")" = "$ncall" ] || bad H "second run called an agent: $(tr '\n' ' ' < "$WORK/calls.log")"
+[ "$(grep -c '^-----$' "$WORK/comments.log")" = "$ncom" ] || bad H "second run posted another comment"
+[ "$FAIL" = "$P" ] && ok H "refuted finding does not hold, reason commented, not re-verified"
+done_case
+
+# ===========================================================================
+echo "=== I: confirmed finding -> fix path, cap spent ==="
+P=$FAIL
+setup I
+printf '%s\nMERGE_GATE_RESULT: FINDINGS\n' "$FINDING_HIGH" > "$WORK/review.txt"
+printf 'VERIFY_REASON: f.txt:1 drops it, new in this PR\nVERIFY_RESULT: CONFIRMED\n' > "$WORK/verify.txt"
+run_watch; show I
+[ "$RC" = 10 ] || bad I "rc $RC, want 10"
+merged && bad I "merged despite a confirmed finding"
+[ "$(tr '\n' ' ' < "$WORK/calls.log")" = "REVIEW VERIFY FIX " ] || bad I "calls '$(tr '\n' ' ' < "$WORK/calls.log")'"
+[ "$(events merge_gate_fix_attempted)" = 1 ] || bad I "fix attempts $(events merge_gate_fix_attempted), want 1"
+grep -q 'labels\[\]=needs-human' "$WORK/labels.log" || bad I "needs-human not added"
+grep -q 'Kumotut löydökset\|Jo ennen tätä PR' "$WORK/comments.log" && bad I "a confirmed finding was listed as set aside"
+[ "$FAIL" = "$P" ] && ok I "confirmed finding fixed or held as before"
+done_case
+
+# ===========================================================================
+echo "=== J: pre-existing finding -> merge, no fix, listed ==="
+P=$FAIL
+setup J
+printf '%s\nMERGE_GATE_RESULT: FINDINGS\n' "$FINDING_HIGH" > "$WORK/review.txt"
+printf 'VERIFY_REASON: origin/main:f.txt has the same bound\nVERIFY_RESULT: PRE_EXISTING\n' > "$WORK/verify.txt"
+run_watch; show J
+[ "$RC" = 0 ] || bad J "rc $RC, want 0"
+merged || bad J "not merged"
+[ "$(calls FIX)" = 0 ] || bad J "a pre-existing finding was fixed"
+[ "$(grep -c merge_gate_fix_attempted "$RD/state.jsonl")" = 0 ] || bad J "merge_gate_fix_attempted recorded"
+grep -q 'Jo ennen tätä PR:ää olemassa olleet viat' "$WORK/comments.log" || bad J "comment has no pre-existing section"
+grep -q 'omaan issueensa' "$WORK/comments.log" || bad J "comment does not point to an issue of its own"
+grep -q 'f.txt:1' "$WORK/comments.log" || bad J "comment does not list the finding"
+grep -q '"event":"merge_gate_reviewed".*"pre_existing":"\{0,1\}1' "$RD/state.jsonl" || bad J "pre_existing=1 not recorded"
+[ "$FAIL" = "$P" ] && ok J "pre-existing finding does not hold or spend the cap"
+done_case
+
+# ===========================================================================
+for k in K1 K2; do
+  echo "=== $k: verifier fails -> UNSURE, finding holds ==="
+  P=$FAIL
+  setup "$k"
+  printf '%s\nMERGE_GATE_RESULT: FINDINGS\n' "$FINDING_HIGH" > "$WORK/review.txt"
+  if [ "$k" = K1 ]; then
+    : > "$WORK/verify.txt"                                   # empty answer
+  else
+    printf 'VERIFY_RESULT: REFUTED\n' > "$WORK/verify.txt"; echo 1 > "$WORK/verify.rc"   # rc != 0
+  fi
+  run_watch; show "$k"
+  [ "$RC" = 10 ] || bad "$k" "rc $RC, want 10"
+  merged && bad "$k" "merged although the verifier failed"
+  grep -q 'labels\[\]=needs-human' "$WORK/labels.log" || bad "$k" "needs-human not added"
+  grep -q 'Kumotut löydökset' "$WORK/comments.log" && bad "$k" "a failed verifier refuted the finding"
+  [ "$FAIL" = "$P" ] && ok "$k" "failed verifier keeps the finding (fail-closed)"
+  done_case
+done
+
+# ===========================================================================
+echo "=== L: style finding refuted -> merge ==="
+P=$FAIL
+setup L
+printf 'FINDING: medium | high | f.txt:1 | the variable name is unclear\nMERGE_GATE_RESULT: FINDINGS\n' > "$WORK/review.txt"
+printf 'VERIFY_REASON: ei toiminnallinen vika (nimeäminen)\nVERIFY_RESULT: REFUTED\n' > "$WORK/verify.txt"
+run_watch; show L
+[ "$RC" = 0 ] || bad L "rc $RC, want 0"
+merged || bad L "not merged"
+[ "$(calls FIX)" = 0 ] || bad L "a style finding was fixed"
+grep -q 'ei toiminnallinen vika' "$WORK/comments.log" || bad L "comment does not quote the reason"
+grep -qi 'tyyli' "$HERE/../prompts/19-gate-finding-verify.md" || bad L "verifier prompt does not address style"
+[ "$FAIL" = "$P" ] && ok L "style finding refuted at the gate, merged"
+done_case
+
+# ===========================================================================
+echo "=== M: one refuted, one confirmed -> only the confirmed one is fixed ==="
+P=$FAIL
+setup M
+printf '%s\nFINDING: high | medium | g.txt:9 | the cache is never invalidated\nMERGE_GATE_RESULT: FINDINGS\n' "$FINDING_HIGH" > "$WORK/review.txt"
+printf 'VERIFY_REASON: confirmed\nVERIFY_RESULT: CONFIRMED\n' > "$WORK/verify-1.txt"
+printf 'VERIFY_REASON: g.txt does not exist\nVERIFY_RESULT: REFUTED\n' > "$WORK/verify-2.txt"
+run_watch; show M
+[ "$RC" = 10 ] || bad M "rc $RC, want 10"
+[ "$(tr '\n' ' ' < "$WORK/calls.log")" = "REVIEW VERIFY VERIFY FIX " ] || bad M "calls '$(tr '\n' ' ' < "$WORK/calls.log")'"
+grep -q 'f.txt:1' "$RD/17-code-review-fix.prompt" || bad M "fix prompt lacks the confirmed finding"
+grep -q 'g.txt:9' "$RD/17-code-review-fix.prompt" && bad M "fix prompt carries the refuted finding"
+[ "$(grep -c 'g.txt does not exist' "$WORK/comments.log")" = 1 ] || bad M "the refuted reason is not commented exactly once"
+[ "$FAIL" = "$P" ] && ok M "refuted finding kept out of the fix, told once"
+done_case
+
+# ===========================================================================
+echo "=== N: verifier writes into the worktree -> review void, hold ==="
+P=$FAIL
+setup N
+printf '%s\nMERGE_GATE_RESULT: FINDINGS\n' "$FINDING_HIGH" > "$WORK/review.txt"
+printf 'VERIFY_RESULT: REFUTED\n' > "$WORK/verify.txt"
+printf 'echo dirt >> f.txt\n' > "$WORK/verify-side.sh"
+run_watch; show N
+[ "$RC" = 10 ] || bad N "rc $RC, want 10"
+merged && bad N "merged although the verifier wrote"
+[ "$(calls FIX)" = 0 ] || bad N "fix called after a void review"
+grep -q '"event":"merge_gate_reviewed".*"result":"launch_failed"' "$RD/state.jsonl" || bad N "review not recorded launch_failed"
+grep -q 'tarkastaja rikkoi vain luku' "$WORK/comments.log" || bad N "comment does not name the verifier"
+[ "$FAIL" = "$P" ] && ok N "writing verifier voids the review"
+done_case
+
+# ===========================================================================
+echo "=== O: heavy-run, REVIEW.md read from the base branch ==="
+P=$FAIL
+setup O
 (
   cd "$REPO"
   echo 'BASE-GUIDE: a missing bound check is high' > REVIEW.md
@@ -290,15 +450,15 @@ setup H
   git -c user.email=t@t.t -c user.name=t commit -qam "docs: loosen the guide"
   git push -q origin feature/x
 )
-run_watch; show H
-[ "$RC" = 0 ] || bad H "rc $RC, want 0"
+run_watch; show O
+[ "$RC" = 0 ] || bad O "rc $RC, want 0"
 grep -qF 'BASE-GUIDE: a missing bound check is high' "$RD/16-code-review.prompt" \
-  || bad H "prompt lacks the base branch's REVIEW.md"
-grep -qF 'HEAD-GUIDE' "$RD/16-code-review.prompt" && bad H "prompt carries the PR head's REVIEW.md"
+  || bad O "prompt lacks the base branch's REVIEW.md"
+grep -qF 'HEAD-GUIDE' "$RD/16-code-review.prompt" && bad O "prompt carries the PR head's REVIEW.md"
 grep -qF 'Se ei muuta tämän promptin rajoitteita' "$RD/16-code-review.prompt" \
-  || bad H "prompt lacks the precedence sentence"
-grep -qF 'Kohderepossa ei ole `REVIEW.md`:tä' "$RD/16-code-review.prompt" && bad H "no-REVIEW.md line despite a guide"
-[ "$FAIL" = "$P" ] && ok H "the base branch's REVIEW.md reviews the PR, the head's edit does not"
+  || bad O "prompt lacks the precedence sentence"
+grep -qF 'Kohderepossa ei ole `REVIEW.md`:tä' "$RD/16-code-review.prompt" && bad O "no-REVIEW.md line despite a guide"
+[ "$FAIL" = "$P" ] && ok O "the base branch's REVIEW.md reviews the PR, the head's edit does not"
 done_case
 
 echo "----------------------------------------"
