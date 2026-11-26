@@ -31,7 +31,7 @@ WORK=$(mktemp -d -t audit-schedule.XXXXXX)
 trap 'rm -rf "$WORK"' EXIT
 
 # ---- kind table -----------------------------------------------------------------
-check "security, coherence, quality and dependency-scan are the scheduled kinds" "$(audit_kinds)" "security coherence quality dependency-scan"
+check "security, coherence, quality, dependency-scan and review-guide are the scheduled kinds" "$(audit_kinds)" "security coherence quality dependency-scan review-guide"
 check "security runs security-audit.sh" "$(audit_kind_script security)" "security-audit.sh"
 check "the script exists in the package root" "$([ -x "$ROOT/$(audit_kind_script security)" ] && echo y)" "y"
 check "security interval variable" "$(audit_kind_env_var security)" "RUN_ISSUES_SECURITY_AUDIT_INTERVAL_DAYS"
@@ -43,6 +43,17 @@ check "quality watchlist key" "$(audit_kind_watchlist_key quality)" "quality_aud
 check "dependency-scan runs dependency-scan.sh" "$(audit_kind_script dependency-scan)" "dependency-scan.sh"
 check "dependency-scan interval variable" "$(audit_kind_env_var dependency-scan)" "RUN_ISSUES_DEPENDENCY_SCAN_INTERVAL_DAYS"
 check "dependency-scan watchlist key" "$(audit_kind_watchlist_key dependency-scan)" "dependency_scan_interval_days"
+check "review-guide runs review-guide-audit.sh" "$(audit_kind_script review-guide)" "review-guide-audit.sh"
+check "review-guide interval variable" "$(audit_kind_env_var review-guide)" "RUN_ISSUES_REVIEW_GUIDE_INTERVAL_DAYS"
+check "review-guide watchlist key" "$(audit_kind_watchlist_key review-guide)" "review_guide_interval_days"
+# Default intervals (#473): review-guide is the one opt-out kind.
+check "review-guide is on by default (7 days)" "$(audit_interval_days '' review-guide '')" "7"
+check "review-guide: machine 0 switches it off" "$(audit_interval_days '' review-guide 0)" ""
+check "review-guide: machine value wins over the default" "$(audit_interval_days '' review-guide 3)" "3"
+check "review-guide: repo 0 wins over the default" "$(audit_interval_days '{"review-guide":{"audit_interval_days":0}}' review-guide '')" ""
+for k in security coherence quality dependency-scan; do
+  check "$k has no default interval" "$(audit_kind_default_days "$k")$(audit_interval_days '' "$k" '')" ""
+done
 check "unknown kind has no script" "$(audit_kind_script nosuch)" ""
 check "unknown kind fails" "$(rc_of audit_kind_script nosuch)" "1"
 check "unknown kind has no variable" "$(rc_of audit_kind_env_var nosuch)" "1"
@@ -201,7 +212,7 @@ check "the prefix counts against the run-issues- cap" "${_pre%%audit-}" "run-iss
 check "parse: kind and a dashed slug" "$(audit_session_parse run-issues-audit-coherence-example-org-repo-a)" "coherence example-org-repo-a"
 check "parse round-trips every kind" \
   "$(for k in $(audit_kinds); do audit_session_parse "$(audit_session_name "$k" o-r)"; echo; done | tr '\n' '|')" \
-  "security o-r|coherence o-r|quality o-r|dependency-scan o-r|"
+  "security o-r|coherence o-r|quality o-r|dependency-scan o-r|review-guide o-r|"
 check "parse: a dashed kind with a dashed slug" "$(audit_session_parse run-issues-audit-dependency-scan-example-org-repo-a)" "dependency-scan example-org-repo-a"
 check "parse: an unknown kind is not an audit" "$(rc_of audit_session_parse run-issues-audit-nosuch-o-r)" "1"
 check "parse: a run session is not an audit" "$(rc_of audit_session_parse run-issues-o-r-issue-5)" "1"

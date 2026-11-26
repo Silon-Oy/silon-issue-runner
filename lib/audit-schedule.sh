@@ -15,8 +15,10 @@
 # logs or GitHub.
 #
 # Kinds: security (security-audit.sh, #339), coherence (coherence-audit.sh,
-# #342), quality (quality-audit.sh, #395) and dependency-scan (dependency-scan.sh, #382: the security audit's
-# scanners alone, no agent call, so it can run on a denser interval).
+# #342), quality (quality-audit.sh, #395), dependency-scan (dependency-scan.sh, #382: the security audit's
+# scanners alone, no agent call, so it can run on a denser interval) and
+# review-guide (review-guide-audit.sh, #473: proposes the target repo's
+# REVIEW.md — the one kind ON by default, audit_kind_default_days).
 #
 # CALLING CONTRACT — every kind's script MUST accept exactly this form, because
 # the spawn has no per-kind branch (#360, for #342 and any later kind):
@@ -59,7 +61,7 @@ _AUDIT_SCHEDULE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # audit_kinds — the audit kinds the poller schedules, space-separated.
 audit_kinds() {
-  printf 'security coherence quality dependency-scan'
+  printf 'security coherence quality dependency-scan review-guide'
 }
 
 # audit_kind_script <kind> — the package-root script that runs <kind>. An
@@ -71,6 +73,7 @@ audit_kind_script() {
     coherence) printf 'coherence-audit.sh' ;;
     quality)   printf 'quality-audit.sh' ;;
     dependency-scan) printf 'dependency-scan.sh' ;;
+    review-guide) printf 'review-guide-audit.sh' ;;
     *) return 1 ;;
   esac
 }
@@ -86,6 +89,7 @@ audit_kind_env_var() {
     coherence) printf 'RUN_ISSUES_COHERENCE_AUDIT_INTERVAL_DAYS' ;;
     quality)   printf 'RUN_ISSUES_QUALITY_AUDIT_INTERVAL_DAYS' ;;
     dependency-scan) printf 'RUN_ISSUES_DEPENDENCY_SCAN_INTERVAL_DAYS' ;;
+    review-guide) printf 'RUN_ISSUES_REVIEW_GUIDE_INTERVAL_DAYS' ;;
     *) return 1 ;;
   esac
 }
@@ -99,8 +103,28 @@ audit_kind_watchlist_key() {
     coherence) printf 'coherence_audit_interval_days' ;;
     quality)   printf 'quality_audit_interval_days' ;;
     dependency-scan) printf 'dependency_scan_interval_days' ;;
+    review-guide) printf 'review_guide_interval_days' ;;
     *) return 1 ;;
   esac
+}
+
+# audit_kind_default_days <kind> — the interval of <kind> when the repo, the
+# watchlist entry and the machine all leave it unset; nothing for a kind that is
+# off by default. Every kind is off by default (CLAUDE.md §9) except
+# review-guide (#473): proposing a REVIEW.md is opt-OUT, and it costs no agent
+# call until there is material for one (review-guide-audit.sh). `0` anywhere in
+# the chain still switches it off.
+audit_kind_default_days() {
+  case "${1:-}" in
+    review-guide) printf '7' ;;
+  esac
+  return 0
+}
+
+# _audit_effective_machine <kind> <machine-value> — <machine-value>, or the
+# kind's default when it is empty.
+_audit_effective_machine() {
+  if [ -n "${2:-}" ]; then printf '%s' "$2"; else audit_kind_default_days "${1:-}"; fi
 }
 
 # _audit_positive_days <value> — prints <value> as a plain integer when it is a
@@ -180,10 +204,13 @@ audit_watchlist_interval_problem() {
 # the same reasoning as finding_issues_auto_run_min.
 #
 # Unset, `0`, a non-integer and an unparseable config all print nothing: the
-# safe side of an unattended agent run is not to start it (CLAUDE.md §9).
+# safe side of an unattended agent run is not to start it (CLAUDE.md §9). An
+# empty machine value falls back to audit_kind_default_days (only review-guide
+# has one).
 audit_interval_days() {
   local cfg="${1:-}" kind="${2:-}" machine="${3:-}" repo_val="@absent"
   audit_kind_script "$kind" >/dev/null || return 0
+  machine=$(_audit_effective_machine "$kind" "$machine")
   if [ -n "$cfg" ]; then
     repo_val=$(jq -r --arg k "$kind" '
       (if type == "object" then (.[$k] // {}) else error("not an object") end) as $s
@@ -211,6 +238,7 @@ audit_interval_days() {
 audit_interval_problem() {
   local cfg="${1:-}" kind="${2:-}" machine="${3:-}" val
   audit_kind_script "$kind" >/dev/null || return 0
+  machine=$(_audit_effective_machine "$kind" "$machine")
   [ -n "$cfg" ] || return 0
   if ! val=$(jq -r --arg k "$kind" '
       (if type == "object" then (.[$k] // {}) else error("not an object") end) as $s
