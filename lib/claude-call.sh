@@ -177,6 +177,7 @@ _claude_step_phase() {
     15-finding-group*)       printf 'FINDING_GROUP' ;;
     16-code-review*)         printf 'CODE_REVIEW' ;;
     17-code-review-fix*)     printf 'CODE_REVIEW_FIX' ;;
+    18-review-guide*)        printf 'REVIEW_GUIDE' ;;
   esac
 }
 
