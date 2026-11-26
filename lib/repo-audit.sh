@@ -228,8 +228,7 @@ repo_audit_verify() {
       ( cd "$WT" && RUN_ISSUES_CLAUDE_TIMEOUT="$timeout" call_claude "$WORK" "$step" "$prompt" ) </dev/null >&2 || rc=$?
       repo_audit_readonly_check "finding verifier" || return 3
       if [ "$rc" -eq 0 ]; then
-        verdict=$(awk 'NF { l = $0 } END { sub(/\r$/, "", l); print l }' "$WORK/$step.out" 2>/dev/null \
-                  | sed -nE 's/^VERIFY_RESULT: (CONFIRMED|REFUTED|UNSURE)$/\1/p')
+        verdict=$(merge_gate_verify_verdict "$WORK/$step.out" CONFIRMED,REFUTED,UNSURE)
       fi
       [ -n "$verdict" ] || repo_audit_say "finding verifier gave no result (rc=$rc; 127 = did not start, 124 = timeout) — read as UNSURE: $loc"
     else

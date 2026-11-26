@@ -270,3 +270,61 @@ merge_gate_format_findings() {
       printf "%d\t- **%s** (varmuus: %s)%s — %s\n", r, $1, $2, loc, desc
     }' | sort -t "$(printf '\t')" -k1,1nr -s | cut -f2-
 }
+
+# ----- Finding verification (issue #474) -----------------------------------
+# A verifier (an agent told to disprove one finding) ends its answer with
+#
+#   VERIFY_REASON: <one line, the evidence>      (optional, before the result)
+#   VERIFY_RESULT: <verdict>
+#
+# The repo audits (lib/repo-audit.sh, issue #394) and the PR watcher's merge
+# gate (pr-watch.sh, GATE_VERIFY) read it with these functions, so the two
+# callers cannot drift apart on what counts as an answer.
+
+# MERGE_GATE_VERIFY_REASON_MAX — characters kept of a VERIFY_REASON line.
+MERGE_GATE_VERIFY_REASON_MAX="${MERGE_GATE_VERIFY_REASON_MAX:-300}"
+
+# merge_gate_verify_verdict <out-file> <allowed-csv> — the verdict on the LAST
+# line of the answer (trailing blank lines and bare code fences dropped, CR
+# stripped: §5.8), if it is one of <allowed-csv>; otherwise nothing. The caller
+# reads nothing as its own fail-closed verdict (UNSURE): a verifier that
+# crashed, timed out or answered off-format must not make a finding vanish.
+merge_gate_verify_verdict() {
+  local out="$1" allowed=",$2," last v
+  [ -s "$out" ] || return 0
+  last=$(_merge_gate_result_lines "$out" | tail -n 1)
+  v=$(printf '%s' "$last" | sed -nE 's/^VERIFY_RESULT: ([A-Z_]+)$/\1/p')
+  [ -n "$v" ] || return 0
+  case "$allowed" in *",$v,"*) printf '%s' "$v" ;; esac
+  return 0
+}
+
+# merge_gate_verify_reason <out-file> — the last VERIFY_REASON line's text on
+# one line: CR stripped, `|` and tabs replaced (the reason is stored next to a
+# `|`-separated finding row), cut to MERGE_GATE_VERIFY_REASON_MAX characters.
+# Nothing when there is none.
+merge_gate_verify_reason() {
+  local out="$1" r
+  [ -s "$out" ] || return 0
+  r=$(sed -nE 's/^[[:space:]`*]*VERIFY_REASON:[[:space:]]*(.*)$/\1/p' "$out" 2>/dev/null | tail -n 1)
+  r=$(printf '%s' "$r" | tr -d '\r' | tr '|\t' '/ ' | sed -e 's/[[:space:]`*]*$//')
+  local max="$MERGE_GATE_VERIFY_REASON_MAX"
+  case "$max" in ''|*[!0-9]*) max=300 ;; esac
+  if [ "${#r}" -gt "$max" ]; then r="${r:0:$max}..."; fi
+  printf '%s' "$r"
+}
+
+# merge_gate_format_verified <rows> — a Markdown list for a PR comment of the
+# findings a verifier set aside. Rows are "<verdict>|<reason>|<finding-row>"
+# (the finding row as merge_gate_findings prints it); verdict REFUTED or
+# PRE_EXISTING. Each item names the finding and quotes the reason.
+merge_gate_format_verified() {
+  local rows="$1" want="${2:-}"
+  printf '%s\n' "$rows" | awk -F'|' -v want="$want" '
+    NF >= 6 && (want == "" || $1 == want) {
+      desc = $6; for (i = 7; i <= NF; i++) desc = desc "|" $i
+      loc = ($5 == "") ? "" : " `" $5 "`"
+      reason = ($2 == "") ? "tarkastaja ei antanut perustetta" : $2
+      printf "- **%s** (varmuus: %s)%s — %s\n  - Peruste: %s\n", $3, $4, loc, desc, reason
+    }'
+}

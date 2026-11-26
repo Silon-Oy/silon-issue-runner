@@ -139,6 +139,32 @@ check "trigger failures on a missing file" 0 "$(merge_gate_trigger_failures "$WO
 GOT=$(merge_gate_format_findings $'low|high|d|w\ncritical|high|a.php:1|x')
 check "most severe first" '- **critical** (varmuus: high) `a.php:1` — x' "$(printf '%s\n' "$GOT" | head -n 1)"
 
+# ----- finding verification (issue #474) ---------------------------------
+vv() { printf '%b' "$1" > "$WORK/v.out"; merge_gate_verify_verdict "$WORK/v.out" "${2:-CONFIRMED,REFUTED,PRE_EXISTING,UNSURE}"; }
+check "verdict: allowed" REFUTED "$(vv 'x\nVERIFY_RESULT: REFUTED\n')"
+check "verdict: pre-existing" PRE_EXISTING "$(vv 'VERIFY_REASON: y\nVERIFY_RESULT: PRE_EXISTING\n')"
+check "verdict: not in the allowed set" "" "$(vv 'VERIFY_RESULT: PRE_EXISTING\n' CONFIRMED,REFUTED,UNSURE)"
+check "verdict: unknown word" "" "$(vv 'VERIFY_RESULT: MAYBE\n')"
+check "verdict: CRLF" CONFIRMED "$(vv 'a\r\nVERIFY_RESULT: CONFIRMED\r\n')"
+check "verdict: in a code fence, trailing blanks" REFUTED "$(vv '```\nVERIFY_RESULT: REFUTED\n```\n\n')"
+check "verdict: not on the last line" "" "$(vv 'VERIFY_RESULT: REFUTED\nmore text\n')"
+check "verdict: empty answer" "" "$(vv '')"
+check "verdict: missing file" "" "$(merge_gate_verify_verdict "$WORK/none.out" CONFIRMED)"
+check "verdict: no partial-word match" "" "$(vv 'VERIFY_RESULT: CONFIRMED,\n' CONFIRMED)"
+
+vr() { printf '%b' "$1" > "$WORK/r.out"; merge_gate_verify_reason "$WORK/r.out"; }
+check "reason: last line wins, pipes and CR replaced" 'b / c' "$(vr 'VERIFY_REASON: a\nVERIFY_REASON: b | c\r\nVERIFY_RESULT: REFUTED\n')"
+check "reason: none" "" "$(vr 'VERIFY_RESULT: REFUTED\n')"
+LONG=$(printf 'x%.0s' $(seq 1 400))
+GOT=$(MERGE_GATE_VERIFY_REASON_MAX=300 vr "VERIFY_REASON: $LONG\n")
+check "reason: cut to the cap" 303 "${#GOT}"
+
+ROWS=$'REFUTED|guarded at a.sh:3|high|high|a.sh:1|x | y\nPRE_EXISTING||medium|low||z'
+check "verified list: refuted with reason" $'- **high** (varmuus: high) `a.sh:1` — x | y\n  - Peruste: guarded at a.sh:3' \
+  "$(merge_gate_format_verified "$ROWS" REFUTED)"
+check "verified list: missing reason and location" $'- **medium** (varmuus: low) — z\n  - Peruste: tarkastaja ei antanut perustetta' \
+  "$(merge_gate_format_verified "$ROWS" PRE_EXISTING)"
+
 echo "----------------------------------------"
 [ "$FAIL" -eq 0 ] && echo "merge-gate-lib: all passed" || echo "merge-gate-lib: FAILURES"
 [ "$FAIL" -eq 0 ]
