@@ -99,6 +99,20 @@ assert "draft+no-label=SKIP_NO_LABEL"     SKIP_NO_LABEL "$(mk OPEN MERGEABLE CLE
 # Marked ready: the same PR decides normally.
 assert "ready(was draft)=MERGE"           MERGE      "$(mk OPEN MERGEABLE CLEAN  $L SUCCESS false)" 0 "$L"
 
+# --- the review guide (issue #473): a PR that changes REVIEW.md is a human's
+# merge whatever label it carries. Decided after the draft gate, before any
+# action (rebase, CI repair); a payload without `files` (status.sh's list) is
+# not held on it.
+with_files() { jq -c --argjson f "$2" '. + {files: $f}' <<<"$1"; }
+G='[{"path":"src/a.php"},{"path":"REVIEW.md"}]'
+assert "guide+green+clean=SKIP_REVIEW_GUIDE" SKIP_REVIEW_GUIDE "$(with_files "$(mk OPEN MERGEABLE CLEAN $L SUCCESS)" "$G")" 0 "$L"
+assert "guide+behind+resON=SKIP_REVIEW_GUIDE" SKIP_REVIEW_GUIDE "$(with_files "$(mk OPEN MERGEABLE BEHIND $L SUCCESS)" "$G")" 1 "$L"
+assert "guide+red+repairON=SKIP_REVIEW_GUIDE" SKIP_REVIEW_GUIDE "$(with_files "$(mk OPEN MERGEABLE CLEAN $L FAILURE)" "$G")" 0 "$L" 1
+assert "guide+draft=SKIP_DRAFT"              SKIP_DRAFT    "$(with_files "$(mk OPEN MERGEABLE CLEAN $L SUCCESS true)" "$G")" 0 "$L"
+assert "guide+no-label=SKIP_NO_LABEL"        SKIP_NO_LABEL "$(with_files "$(mk OPEN MERGEABLE CLEAN '' SUCCESS)" "$G")" 0 "$L"
+assert "other-files+green=MERGE"             MERGE         "$(with_files "$(mk OPEN MERGEABLE CLEAN $L SUCCESS)" '[{"path":"docs/REVIEW.md"}]')" 0 "$L"
+assert "files-at-cap=SKIP_REVIEW_GUIDE"      SKIP_REVIEW_GUIDE "$(with_files "$(mk OPEN MERGEABLE CLEAN $L SUCCESS)" "$(jq -nc '[range(100) | {path: "f\(.)"}]')")" 0 "$L"
+
 # --- conflict resolution ON ---
 assert "label+behind+resON=REBASE" REBASE        "$(mk OPEN MERGEABLE BEHIND $L SUCCESS)"       1 "$L"
 assert "label+dirty+resON=REBASE"  REBASE        "$(mk OPEN CONFLICTING DIRTY $L SUCCESS)"      1 "$L"

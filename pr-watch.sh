@@ -662,7 +662,7 @@ watch_one() {
   # error message" (see gh_route). Swallowing it here defeated exactly that — the
   # first call to fail was the one call whose reason went missing (issue #279).
   if ! pr_json=$(gh_route pr view "$pr_num" \
-        --json state,mergeable,mergeStateStatus,labels,statusCheckRollup,isDraft,headRefName,headRefOid,baseRefName); then
+        --json state,mergeable,mergeStateStatus,labels,statusCheckRollup,isDraft,headRefName,headRefOid,baseRefName,files); then
     log "gh pr view failed for PR #$pr_num"
     TICK_ERRORS=$((TICK_ERRORS + 1))
     _release
@@ -735,10 +735,14 @@ watch_one() {
   # logged or written (the first SKIP_DRAFT of each head was). Any other
   # decision — the draft marked ready, a new head — is logged as before.
   local repeat_skip=0
-  if [ "$decision" = "SKIP_DRAFT" ] && [ -n "$run_dir" ] && [ -d "$run_dir" ] \
-     && pr_skip_is_repeat "$run_dir/state.jsonl" SKIP_DRAFT "$head_sha"; then
-    repeat_skip=1
-  fi
+  case "$decision" in
+    SKIP_DRAFT|SKIP_REVIEW_GUIDE)
+      if [ -n "$run_dir" ] && [ -d "$run_dir" ] \
+         && pr_skip_is_repeat "$run_dir/state.jsonl" "$decision" "$head_sha"; then
+        repeat_skip=1
+      fi
+      ;;
+  esac
   if [ "$repeat_skip" != 1 ]; then
     [ "$rearmed" = 1 ] && log "PR #$pr_num re-armed after handover (needs-human removed) — re-examining"
     log "PR #$pr_num classified: $decision"
@@ -821,6 +825,20 @@ watch_one() {
         log "PR #$pr_num is a draft (head ${head_sha:-unknown}) — not rebasing, repairing or merging until it is marked ready for review"
         [ -n "$run_dir" ] && [ -d "$run_dir" ] && \
           _pw_state_event "$run_dir" "pr_watch_skipped" "pr=$pr_num" "reason=SKIP_DRAFT" "head=$head_sha"
+      fi
+      _release
+      return 4
+      ;;
+    SKIP_REVIEW_GUIDE)
+      # The PR changes the target repo's review guide (issue #473): a human
+      # merges it, whatever label reached it. Held like a draft — before every
+      # action, logged, recorded and commented once per head.
+      TICK_HELD=$((TICK_HELD + 1))
+      if [ "$emit_events" = 1 ]; then
+        log "PR #$pr_num changes $REVIEW_GUIDE_FILE (head ${head_sha:-unknown}) — not merging: a human merges the review guide"
+        _pr_review_guide_comment "$pr_num" "$head_sha"
+        [ -n "$run_dir" ] && [ -d "$run_dir" ] && \
+          _pw_state_event "$run_dir" "pr_watch_skipped" "pr=$pr_num" "reason=SKIP_REVIEW_GUIDE" "head=$head_sha"
       fi
       _release
       return 4
@@ -1874,6 +1892,20 @@ _pr_ci_repair_pr_gone() {
 
 # _merge_gate_spec lives in lib/merge-gate.sh: review-eval.sh renders the same
 # gate's prompt, so the gate → prompt mapping has one home (issue #471).
+
+# _pr_review_guide_comment <pr-number> <head-sha> — tell the human why a PR
+# that changes the review guide waits for them (issue #473). Called once per
+# head (the SKIP_REVIEW_GUIDE record); a failed post is logged, not retried.
+_pr_review_guide_comment() {
+  local pr_num="$1" head="${2:-?}" body
+  body=$(printf '%s\n\n%s\n\n%s\n' \
+    "<!-- run-issues:review-guide-hold -->" \
+    "Tämä PR muuttaa katselmointiohjetta \`$REVIEW_GUIDE_FILE\` (head \`$head\`). Ohje ohjaa jokaista myöhempää merge-porttien katselmointia, joten valvoja ei mergeä PR:ää automaattisesti, vaikka sillä olisi merge-label." \
+    "Tarkista ohje ja mergeä PR käsin. Pidätys koskee jokaista tiedostoa muuttavaa PR:ää, eikä labelin vaihto vapauta sitä.")
+  printf '%s' "$body" | gh_route pr comment "$pr_num" --body-file - >/dev/null \
+    || log "failed to post the review-guide hold comment on PR #$pr_num"
+  return 0
+}
 
 # pr_run_data_migration_gate <pr-number> <run-id> <run-dir> <pr-json>
 # The data-migration hold (issue #409). Deterministic, no agent: scans what the

@@ -6,6 +6,13 @@
 #
 # This file is sourced; it defines functions only and does no top-level work.
 
+# The review guide's name and "this PR changes it" (issue #473). The module sources
+# nothing, so this cannot change the caller's shell options.
+if ! declare -F review_guide_touches >/dev/null 2>&1; then
+  # shellcheck source=lib/review-guide.sh
+  . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/review-guide.sh"
+fi
+
 # pr_decide <pr-view-json> [enable_conflict_resolution] [merge_label] [enable_ci_repair]
 #
 # Reads a `gh pr view --json state,mergeable,mergeStateStatus,labels,statusCheckRollup,isDraft`
@@ -36,6 +43,14 @@
 #                    repeat, so the stall leaves no log line at all). Fail-closed:
 #                    never merges, closes, cleans up or labels; the caller skips
 #                    this tick and always logs it.
+#   SKIP_REVIEW_GUIDE — label present, not a draft, but the PR changes the
+#                    target repo's review guide (review_guide_touches: a
+#                    `.files[].path` is REVIEW.md, or the list is at gh's cap).
+#                    The guide steers every later review, so a human merges it
+#                    (issue #473) — whatever label reached the PR. Decided before
+#                    every action, like a draft. Only a payload that carries
+#                    `files` can be held: pr-watch.sh asks for it, status.sh's
+#                    list does not.
 #   WAIT_CI        — label present but checks are pending (or failing while CI
 #                    repair is OFF — see FIX_CI). A no-op; retry next poll.
 #   FIX_CI         — label present, CI is RED (a required/blocking check failed),
@@ -68,8 +83,8 @@
 #      goes through CI repair and, if that gives up, to a human (issue #45).
 #
 # INVARIANT (enforced here, asserted by the unit test): the function NEVER
-# returns MERGE unless label AND not-a-draft AND mergeable AND pr_ci_state ==
-# GREEN are all true together — every check on the head has COMPLETED with a
+# returns MERGE unless label AND not-a-draft AND not-the-review-guide AND
+# mergeable AND pr_ci_state == GREEN are all true together — every check on the head has COMPLETED with a
 # passing conclusion. No mergeStateStatus bypasses the CI gate: pr_ci_state is
 # the single definition of "green" (pr_ci_wait_state delegates to it too).
 # The FIX_CI path does not weaken
@@ -144,6 +159,13 @@ pr_decide() {
   # any other value (true, null, a string) reads as a draft — fail-closed.
   if [ "$is_draft" != "0" ]; then
     echo "SKIP_DRAFT"
+    return 0
+  fi
+
+  # A PR that changes the review guide is a human's merge (issue #473). After the
+  # draft gate, before anything the watcher could do to the PR.
+  if review_guide_touches "$json"; then
+    echo "SKIP_REVIEW_GUIDE"
     return 0
   fi
 
