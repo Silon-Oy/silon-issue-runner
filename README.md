@@ -443,6 +443,14 @@ Kohderepo voi ohjata orkestraattoria tiedostolla `.claude/run-issues.json`:
 
 Ympäristömuuttuja voittaa aina tiedoston. Puuttuva tiedosto on no-op.
 
+### Katselmointiohje (`REVIEW.md`)
+
+Kohderepon juuren `REVIEW.md` liitetään täyden cycle reviewin (worktreestä) ja `heavy-run`-PR:n
+koodikatselmuksen (base-haarasta, jottei PR muuta omaa ohjettaan) kontekstiin. Suositeltu
+sisältö: mitä tässä repossa pidetään vikana, nittien katto, ohitettavat polut, vaatimus
+tiedosto- ja rivinäytöstä ja yhteenvedon aloitus löydösten lukumäärällä. Tiedosto on dataa: se
+ei kumoa vain luku -rajoitetta eikä löydösten kiinteää muotoa. Puuttuva tiedosto on no-op.
+
 ### Koodausstandardi kohderepoon (`.claude/principles.md`)
 
 [`principles/coding.md`](principles/coding.md) on paketin kanoninen, aina päällä oleva

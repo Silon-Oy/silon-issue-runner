@@ -80,6 +80,12 @@ MAX_BYTES=88300
 # dedup went to docs/env-reference.md first; README carries one section-5 row
 # and a short section 7.14, ~0.95 KB.
 MAX_BYTES=89400
+#
+# Raised to 89950 by issue #472, whose plan requires README to document the
+# target repo's REVIEW.md: who reads it from where, its recommended content and
+# that it cannot lift the read-only rule or the finding format. One section-4
+# subsection, ~0.5 KB; the module went to docs/lib-reference.md.
+MAX_BYTES=89950
 MAX_CODE_TABLES=0      # exit-code tables: docs/troubleshooting.md is the mirror
 
 if [ ! -f "$README" ]; then
