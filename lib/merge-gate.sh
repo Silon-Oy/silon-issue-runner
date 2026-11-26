@@ -334,3 +334,32 @@ merge_gate_format_verified() {
       printf "- **%s** (varmuus: %s)%s — %s\n  - Peruste: %s\n", $3, $4, loc, desc, reason
     }'
 }
+
+# MERGE_GATE_VERIFY_VERDICTS — the verdicts a merge gate's finding verifier may
+# give (GATE_VERIFY_STEP). Anything else, or nothing, reads as UNSURE.
+# shellcheck disable=SC2034  # read by the callers (pr-watch.sh, review-eval.sh)
+MERGE_GATE_VERIFY_VERDICTS="CONFIRMED,REFUTED,PRE_EXISTING,UNSURE"
+
+# merge_gate_verify_sets_aside <verdict> — rc 0 when <verdict> sets the finding
+# aside (it does not hold the merge): REFUTED (the code disproves it) or
+# PRE_EXISTING (the base already has it). The ONE rule pr-watch.sh's gate and
+# review-eval.sh's replay both apply, so the replay counts as found only what
+# the gate would hold on.
+merge_gate_verify_sets_aside() {
+  case "${1-}" in REFUTED|PRE_EXISTING) return 0 ;; *) return 1 ;; esac
+}
+
+# merge_gate_verify_render <template> <prompt-out> <finding-row> [KEY=VAL...] —
+# render a verifier prompt for one finding row (as merge_gate_findings prints
+# it): FINDING_SEVERITY/CONFIDENCE/LOCATION/DESCRIPTION from the row, the rest
+# from the caller. rc of render_prompt (lib/claude-call.sh), 1 on an empty prompt.
+merge_gate_verify_render() {
+  local template="$1" prompt="$2" row="$3" sev conf loc desc
+  shift 3
+  IFS='|' read -r sev conf loc _ <<<"$row"
+  desc="${row#*|*|*|}"
+  render_prompt "$template" "$prompt" "$@" \
+    FINDING_SEVERITY="$sev" FINDING_CONFIDENCE="$conf" \
+    FINDING_LOCATION="$loc" FINDING_DESCRIPTION="$desc" || return
+  [ -s "$prompt" ]
+}

@@ -812,8 +812,9 @@ Jälkikorjausmittari (`status-digest.sh --fix-rate`) kertoo, montako runnerin PR
 tai korjattiin jälkikäteen. `review-eval.sh` tekee niistä regressioaineiston merge-portin
 katselmoijalle: jokainen tapaus on PR sellaisena kuin katselmoija sen näki ennen mergeä, sekä
 paikka, josta vika myöhemmin löytyi. Ajo toistaa portin katselmuksen samalla promptilla,
-samalla agenttikutsulla ja samalla tulosjäsentimellä kuin PR-vahti ja kertoo tapauksittain,
-osoittiko katselmoija tunnettuun vikaan.
+samalla agenttikutsulla ja samalla tulosjäsentimellä kuin PR-vahti, ja portilla, jolla on
+löydösten tarkistusvaihe (koodikatselmus), myös saman tarkistuksen. Ajo kertoo tapauksittain,
+osoittiko portti tunnettuun vikaan.
 
 **Aja `review-eval.sh run --gate <portti>` ennen kuin mergeät muutoksen
 `prompts/16-code-review.md`:hen (`--gate review`) tai `prompts/06-security-review.md`:hen
@@ -846,7 +847,11 @@ nimetään `--fix`illä.
 rivi, enintään `RUN_ISSUES_REVIEW_EVAL_LINE_SLACK` rivin päähän. `missed`: hyvin muodostettu
 tulos, joka ei osu (myös `CLEAN`). `launch_failed`: katselmus ei tapahtunut luotettavassa
 muodossa (jäsentymätön tulos, agentin virhe, kloonin valmistelu epäonnistui) — sitä ei koskaan
-lasketa `missed`iksi. Löytöaste on `found / (found + missed)`. **Löydöksen kuvausta ei
+lasketa `missed`iksi. Löytöaste on `found / (found + missed)`. Koodikatselmusportilla jokainen
+löydös annetaan ensin erikseen portin tarkastajalle (`prompts/19-gate-finding-verify.md`) kuten
+PR-vahdissa: tarkastajan kumoama tai perityksi luokittelema löydös ei pidätä mergeä, joten sitä
+ei arvioida (`set_aside`-sarake). Tapaus, jonka ainoa osuma jäi tarkastukseen, on `missed`.
+Jokainen tarkistettu löydös on oma laskutettava agenttikutsunsa. **Löydöksen kuvausta ei
 arvioida:** tulos kertoo, osoittiko katselmoija vian paikkaan, ei sitä, kuvasiko se vian oikein.
 Tietoturvaportilla deterministiset skannerit ajetaan ja niiden tulos annetaan promptissa kuten
 PR-vahdissa, mutta tuomio lasketaan vain katselmoijan omista löydöksistä. Katselmoija on aina

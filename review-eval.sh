@@ -7,7 +7,9 @@
 # the reviewer saw before the merge, plus where the defect turned out to be —
 # and replays a merge gate's review on every case: the same prompt
 # (_merge_gate_spec's GATE_REVIEW_STEP), the same agent call (call_claude) and
-# the same result parser (lib/merge-gate.sh) as pr-watch.sh. lib/review-eval.sh
+# the same result parser (lib/merge-gate.sh) as pr-watch.sh, followed by the
+# gate's finding verify pass when it has one (GATE_VERIFY_STEP, the same
+# set-aside rule merge_gate_verify_sets_aside). lib/review-eval.sh
 # decides per case whether the defect was found (see there for the rule).
 #
 # Run it by hand before merging a change to prompts/06-security-review.md,
@@ -48,12 +50,16 @@
 #             --json      one JSON document instead of the table.
 #
 # Output of run: a header row, then one tab-separated row per case:
-#   case  gate  result  matched  findings
+#   case  gate  result  matched  findings  set_aside
 # result found|missed|launch_failed, matched the number of findings that hit a
-# known location, findings the review's finding count. A summary follows:
+# known location, findings the review's finding count, set_aside the findings
+# the gate's verify pass (GATE_VERIFY: the code-review gate) refuted or found
+# pre-existing — those do not hold the merge, so they are never judged and a
+# case whose only hit was set aside is `missed`. A summary follows:
 # found rate = found / (found + missed); launch_failed is counted apart, never
 # as missed. With --json: {gate, reviewer, cases: [{case, repo, pr, gate,
-# result, matched: [<finding>…], findings_count, why}], summary: {total, found,
+# result, matched: [<finding>…], findings_count,
+# set_aside: ["<verdict>|<reason>|<finding>"…], why}], summary: {total, found,
 # missed, launch_failed, found_rate}, limitation}.
 #
 # Exit codes (own space):
@@ -355,6 +361,39 @@ _timeout_prefix() {
   [ -n "$bin" ] && printf '%s %s' "$bin" "$RUN_ISSUES_REVIEW_EVAL_GIT_TIMEOUT"
 }
 
+# _verify_findings <case-file> <case-dir> <clone> <out-file> — the gate's verify
+# pass (GATE_VERIFY, pr-watch.sh's _pr_gate_verify) on the review's findings:
+# each one alone, in a fresh call, with the gate's verifier prompt. Writes the
+# kept findings (CONFIRMED / UNSURE, and every one whose verifier failed: a
+# finding must not vanish because its verifier did) to <case-dir>/kept and the
+# set-aside ones as "<verdict>|<reason>|<row>" to <case-dir>/set-aside.
+_verify_findings() {
+  local cf="$1" case_dir="$2" clone="$3" out="$4" row i=0 step prompt verdict
+  : > "$case_dir/kept"; : > "$case_dir/set-aside"
+  while IFS= read -r row; do
+    [ -n "$row" ] || continue
+    i=$((i + 1))
+    step="$GATE_VERIFY_STEP-$i"
+    prompt="$case_dir/$step.prompt"
+    verdict=""
+    if merge_gate_verify_render "$SCRIPT_DIR/prompts/$GATE_VERIFY_STEP.md" "$prompt" "$row" \
+         PR_NUMBER="$(jq -r '.pr' "$cf")" BRANCH="$(jq -r '.head_ref // "-"' "$cf")" \
+         BASE_REF="$(jq -r '.base_ref' "$cf")" HEAD_SHA="$(jq -r '.head_sha' "$cf")" \
+         REMOTE="origin" GATE_TITLE="$GATE_TITLE" \
+         GATE_CONTEXT="$(jq -r '.issue_context' "$cf")" 2>/dev/null; then
+      if ( cd "$clone" && RUN_ISSUES_CLAUDE_TIMEOUT="$RUN_ISSUES_REVIEW_EVAL_TIMEOUT" \
+             call_claude "$case_dir" "$step" "$prompt" ) </dev/null >&2; then
+        verdict=$(merge_gate_verify_verdict "$case_dir/$step.out" "$MERGE_GATE_VERIFY_VERDICTS")
+      fi
+    fi
+    if merge_gate_verify_sets_aside "$verdict"; then
+      printf '%s|%s|%s\n' "$verdict" "$(merge_gate_verify_reason "$case_dir/$step.out")" "$row" >> "$case_dir/set-aside"
+    else
+      printf '%s\n' "$row" >> "$case_dir/kept"
+    fi
+  done < <(merge_gate_findings "$out" 2>/dev/null)
+}
+
 # _prepare_clone <case-file> <dir> — a fresh clone at the case's head with
 # refs/remotes/origin/<base_ref> at its base. rc 1 with the reason on stdout.
 _prepare_clone() {
@@ -425,7 +464,7 @@ cmd_run() {
   : > "$rows"
   while IFS= read -r f; do
     n=$((n + 1))
-    local cid case_dir clone why="" result matched="" fcount=0 repo pr
+    local cid case_dir clone why="" result matched="" fcount=0 repo pr set_aside=""
     cid=$(basename "$f" .json)
     case_dir="$WORK/case-$n"; clone="$case_dir/clone"
     mkdir -p "$case_dir"
@@ -449,20 +488,31 @@ cmd_run() {
       local arc=0
       ( cd "$clone" && RUN_ISSUES_CLAUDE_TIMEOUT="$RUN_ISSUES_REVIEW_EVAL_TIMEOUT" \
           call_claude "$case_dir" "$GATE_REVIEW_STEP" "$case_dir/$GATE_REVIEW_STEP.prompt" ) </dev/null >&2 || arc=$?
+      # The gate's verify pass runs on the reviewer's findings before they may
+      # hold; the replay judges what is left, so the found rate measures what
+      # the gate actually holds on (scanner rows never count, see the docs).
       local verdict
-      verdict=$(review_eval_judge "$case_dir/$GATE_REVIEW_STEP.out" "$case_dir/$GATE_REVIEW_STEP.exit" "$f")
+      local -a kept_arg=()
+      if [ "$arc" -eq 0 ] && [ "${GATE_VERIFY:-0}" = 1 ] \
+         && [ "$(merge_gate_parse "$case_dir/$GATE_REVIEW_STEP.out" "$case_dir/$GATE_REVIEW_STEP.exit")" = findings ]; then
+        _verify_findings "$f" "$case_dir" "$clone" "$case_dir/$GATE_REVIEW_STEP.out"
+        kept_arg=("$case_dir/kept")
+        set_aside=$(cat "$case_dir/set-aside")
+      fi
+      verdict=$(review_eval_judge "$case_dir/$GATE_REVIEW_STEP.out" "$case_dir/$GATE_REVIEW_STEP.exit" "$f" ${kept_arg[@]+"${kept_arg[@]}"})
       result=$(printf '%s\n' "$verdict" | head -n 1)
       matched=$(printf '%s\n' "$verdict" | tail -n +2)
-      [ "$arc" -ne 0 ] && { result="launch_failed"; matched=""; why="katselmointiagentti päättyi virheeseen (rc=$arc)"; }
+      [ "$arc" -ne 0 ] && { result="launch_failed"; matched=""; set_aside=""; why="katselmointiagentti päättyi virheeseen (rc=$arc)"; }
       [ "$result" = launch_failed ] && [ -z "$why" ] && why="katselmuksen tulos oli tyhjä tai jäsentymätön"
       fcount=$(merge_gate_findings "$case_dir/$GATE_REVIEW_STEP.out" 2>/dev/null | grep -c . || true)
     else
       result="launch_failed"
     fi
     jq -nc --arg c "$cid" --arg r "$repo" --argjson p "$pr" --arg g "$GATE" --arg res "$result" \
-      --arg m "$matched" --argjson fc "${fcount:-0}" --arg why "$why" \
+      --arg m "$matched" --argjson fc "${fcount:-0}" --arg why "$why" --arg sa "$set_aside" \
       '{case: $c, repo: $r, pr: $p, gate: $g, result: $res,
         matched: ($m | split("\n") | map(select(length > 0))), findings_count: $fc,
+        set_aside: ($sa | split("\n") | map(select(length > 0))),
         why: (if $why == "" then null else $why end)}' >> "$rows"
     rm -rf "$clone" "$clone.log"
   done <<<"$files"
@@ -481,8 +531,8 @@ cmd_run() {
   if [ "$JSON_MODE" -eq 1 ]; then
     printf '%s\n' "$doc"
   else
-    printf 'case\tgate\tresult\tmatched\tfindings\n'
-    jq -r '.cases[] | [.case, .gate, .result, (.matched | length), .findings_count] | @tsv' <<<"$doc"
+    printf 'case\tgate\tresult\tmatched\tfindings\tset_aside\n'
+    jq -r '.cases[] | [.case, .gate, .result, (.matched | length), .findings_count, (.set_aside | length)] | @tsv' <<<"$doc"
     jq -r '.cases[] | select(.why != null) | "  \(.case): \(.why)"' <<<"$doc"
     jq -r '.summary | "found \(.found)/\(.found + .missed) (\(if .found_rate == null then "-" else "\(.found_rate * 100 | floor) %" end)), launch_failed \(.launch_failed), total \(.total)"' <<<"$doc"
     jq -r '.limitation' <<<"$doc"

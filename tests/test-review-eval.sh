@@ -110,6 +110,10 @@ cat > "$BIN/claude-stub" <<'SH'
 { printf 'cwd=%s head=%s base=%s\n' "$PWD" "$(git rev-parse HEAD 2>/dev/null)" \
     "$(git rev-parse origin/main 2>/dev/null)"
   git diff --stat origin/main...HEAD 2>/dev/null | tail -n 1; } >> "$STUB_LOG"
+# The gate's finding verifier gets $STUB_VERIFY_OUT when it is set (issue #474).
+case "$*" in
+  *"löydöksen tarkastaja"*) [ -n "${STUB_VERIFY_OUT:-}" ] && { cat "$STUB_VERIFY_OUT"; exit 0; } ;;
+esac
 cat "$STUB_OUT"
 SH
 chmod +x "$BIN/claude-stub"
@@ -206,6 +210,23 @@ check "run: one finding hits #5, misses #8 (line 12 vs 6) -> exit 5" "$rc" 5
 check "run --json: one row per case" "$(jq '.cases | length' <<<"$out")" 2
 check "run --json: results per case" "$(jq -c '[.cases[] | [.case, .result]]' <<<"$out")" '[["acme__app__5","found"],["acme__app__8","missed"]]'
 check "run --json: found_rate" "$(jq -c '.summary | [.found, .missed, .launch_failed, .found_rate]' <<<"$out")" "[1,1,0,0.5]"
+
+# The code-review gate verifies each finding before it may hold (issue #474):
+# a refuted or pre-existing hit does not hold the merge, so it is not `found`.
+export STUB_VERIFY_OUT="$FX/verify.out"
+printf 'Ei ole.\nVERIFY_REASON: base has it\nVERIFY_RESULT: PRE_EXISTING\n' > "$STUB_VERIFY_OUT"
+rc=0; out=$(bash "$EVAL" run --case acme__app__5 --local-clone "$SRC" --json 2>/dev/null) || rc=$?
+check "run: hit set aside by the verifier -> missed, exit 5" "$rc" 5
+check "run --json: set-aside finding recorded with its verdict" \
+  "$(jq -c '.cases[0] | [.result, .set_aside]' <<<"$out")" '["missed",["PRE_EXISTING|base has it|high|high|lib/a.sh:6|six breaks"]]'
+printf 'VERIFY_RESULT: CONFIRMED\n' > "$STUB_VERIFY_OUT"
+rc=0; out=$(bash "$EVAL" run --case acme__app__5 --local-clone "$SRC" 2>/dev/null) || rc=$?
+check "run: confirmed by the verifier -> found, exit 0" "$rc" 0
+has "run: confirmed row, nothing set aside" "$out" "acme__app__5	review	found	1	1	0"
+printf 'VERIFY_RESULT: REFUTED\n' > "$STUB_VERIFY_OUT"
+rc=0; out=$(bash "$EVAL" run --case acme__app__5 --local-clone "$SRC" --gate security 2>/dev/null) || rc=$?
+check "run --gate security: no verify pass, the hit stands -> exit 0" "$rc" 0
+unset STUB_VERIFY_OUT
 
 printf 'All good.\nMERGE_GATE_RESULT: CLEAN\n' > "$STUB_OUT"
 rc=0; out=$(bash "$EVAL" run --case acme__app__5 --local-clone "$SRC" 2>/dev/null) || rc=$?

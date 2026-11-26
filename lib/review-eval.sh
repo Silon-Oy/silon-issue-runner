@@ -115,18 +115,24 @@ review_eval_location_match() {
   [ "$d" -le "$slack" ]
 }
 
-# review_eval_judge <out-file> <exit-file> <case-file> — line 1: found | missed |
-# launch_failed; then every FINDING that hit a known location, normalised as
-# merge_gate_findings prints it.
+# review_eval_judge <out-file> <exit-file> <case-file> [<kept-file>] — line 1:
+# found | missed | launch_failed; then every FINDING that hit a known location,
+# normalised as merge_gate_findings prints it. With <kept-file> (the gate has a
+# verify pass, GATE_VERIFY) only the findings in it are judged: the ones the
+# verifiers kept, i.e. what the gate would hold on. An empty one is `missed`.
 review_eval_judge() {
-  local out="$1" exit_file="$2" case_file="$3" result findings known line loc kp kl hit=""
+  local out="$1" exit_file="$2" case_file="$3" kept_file="${4-}" result findings known line loc kp kl hit=""
   result=$(merge_gate_parse "$out" "$exit_file")
   case "$result" in
     clean) printf 'missed\n'; return 0 ;;
     findings) ;;
     *) printf 'launch_failed\n'; return 0 ;;
   esac
-  findings=$(merge_gate_findings "$out") || { printf 'launch_failed\n'; return 0; }
+  if [ -n "$kept_file" ]; then
+    findings=$(cat "$kept_file" 2>/dev/null) || { printf 'launch_failed\n'; return 0; }
+  else
+    findings=$(merge_gate_findings "$out") || { printf 'launch_failed\n'; return 0; }
+  fi
   known=$(jq -r '.known_locations[] | "\(.path)\t\(.line // "")"' "$case_file" 2>/dev/null) \
     || { printf 'launch_failed\n'; return 0; }
   while IFS= read -r line; do

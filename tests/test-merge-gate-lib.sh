@@ -152,6 +152,17 @@ check "verdict: empty answer" "" "$(vv '')"
 check "verdict: missing file" "" "$(merge_gate_verify_verdict "$WORK/none.out" CONFIRMED)"
 check "verdict: no partial-word match" "" "$(vv 'VERIFY_RESULT: CONFIRMED,\n' CONFIRMED)"
 
+sa() { merge_gate_verify_sets_aside "$1" && echo aside || echo kept; }
+check "sets aside: REFUTED, PRE_EXISTING; keeps the rest and nothing" "aside aside kept kept kept" \
+  "$(sa REFUTED) $(sa PRE_EXISTING) $(sa CONFIRMED) $(sa UNSURE) $(sa '')"
+
+render_prompt() { shift 2; printf '%s\n' "$@" > "$WORK/rp.args"; printf 'x' > "$WORK/rp.out"; }
+merge_gate_verify_render tpl "$WORK/rp.out" 'high|medium|a.sh:3|desc | with pipe' PR_NUMBER=7 >/dev/null
+check "verify render: row split into the FINDING_* keys, caller's keys kept" \
+  "PR_NUMBER=7 FINDING_SEVERITY=high FINDING_CONFIDENCE=medium FINDING_LOCATION=a.sh:3 FINDING_DESCRIPTION=desc | with pipe" \
+  "$(tr '\n' ' ' < "$WORK/rp.args" | sed 's/ $//')"
+unset -f render_prompt
+
 vr() { printf '%b' "$1" > "$WORK/r.out"; merge_gate_verify_reason "$WORK/r.out"; }
 check "reason: last line wins, pipes and CR replaced" 'b / c' "$(vr 'VERIFY_REASON: a\nVERIFY_REASON: b | c\r\nVERIFY_RESULT: REFUTED\n')"
 check "reason: none" "" "$(vr 'VERIFY_RESULT: REFUTED\n')"

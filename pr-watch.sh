@@ -2465,13 +2465,13 @@ _pr_gate_review() {
 # against the snapshot taken before the review.
 _pr_gate_verify() {
   local gate="$1" pr_num="$2" run_dir="$3" worktree="$4" branch="$5" base_ref="$6" sha="$7" snap="$8"
-  local row sev conf loc desc i=0 rc verdict reason step prompt kept=""
+  local row loc desc i=0 rc verdict reason step prompt kept=""
   local n_conf=0 n_ref=0 n_pre=0 n_uns=0
   GATE_VERIFIED=""
   while IFS= read -r row; do
     [ -n "$row" ] || continue
     i=$((i + 1))
-    IFS='|' read -r sev conf loc _ <<<"$row"
+    IFS='|' read -r _ _ loc _ <<<"$row"
     desc="${row#*|*|*|}"
     step="$GATE_VERIFY_STEP-$i"
     prompt="$run_dir/$step.prompt"
@@ -2479,12 +2479,10 @@ _pr_gate_verify() {
     reason=""
     # A previous verifier's answer must never be read as this one's.
     rm -f "$run_dir/$step.out" "$run_dir/$step.exit"
-    if render_prompt "$SCRIPT_DIR/prompts/$GATE_VERIFY_STEP.md" "$prompt" \
+    if merge_gate_verify_render "$SCRIPT_DIR/prompts/$GATE_VERIFY_STEP.md" "$prompt" "$row" \
          PR_NUMBER="$pr_num" BRANCH="$branch" BASE_REF="$base_ref" \
          HEAD_SHA="$sha" REMOTE="$PR_ROUTE_REMOTE" GATE_TITLE="$GATE_TITLE" \
-         FINDING_SEVERITY="$sev" FINDING_CONFIDENCE="$conf" \
-         FINDING_LOCATION="$loc" FINDING_DESCRIPTION="$desc" \
-         GATE_CONTEXT="$(_merge_gate_context)" 2>/dev/null && [ -s "$prompt" ]; then
+         GATE_CONTEXT="$(_merge_gate_context)" 2>/dev/null; then
       rc=0
       _pr_call_agent "$run_dir" "$worktree" "$step" "$prompt" "$GATE_VERIFY_TIMEOUT" 0 </dev/null || rc=$?
       if ! pr_worktree_readonly_check "$worktree" "$snap" "$sha"; then
@@ -2498,23 +2496,21 @@ _pr_gate_verify() {
         GATE_CLEANED=$(printf '%s\n%s\n' "$GATE_CLEANED" "$PR_WT_CLEANED" | awk 'NF && !seen[$0]++')
       fi
       if [ "$rc" -eq 0 ]; then
-        verdict=$(merge_gate_verify_verdict "$run_dir/$step.out" CONFIRMED,REFUTED,PRE_EXISTING,UNSURE)
+        verdict=$(merge_gate_verify_verdict "$run_dir/$step.out" "$MERGE_GATE_VERIFY_VERDICTS")
         reason=$(merge_gate_verify_reason "$run_dir/$step.out")
       fi
       [ -n "$verdict" ] || log "merge gate '$gate': finding verifier gave no result (rc=$rc; 127 = did not start, 124 = timeout) — read as UNSURE: $loc"
     else
       log "merge gate '$gate': cannot render the verifier prompt — read as UNSURE: $loc"
     fi
-    case "${verdict:-UNSURE}" in
-      REFUTED|PRE_EXISTING)
-        [ "$verdict" = REFUTED ] && n_ref=$((n_ref + 1)) || n_pre=$((n_pre + 1))
-        GATE_VERIFIED="$GATE_VERIFIED$verdict|$reason|$row"$'\n'
-        log "merge gate '$gate': finding $verdict by verifier: $loc — $desc" ;;
-      CONFIRMED)
-        n_conf=$((n_conf + 1)); kept="$kept$row"$'\n' ;;
-      *)
-        n_uns=$((n_uns + 1)); kept="$kept$row"$'\n' ;;
-    esac
+    if merge_gate_verify_sets_aside "$verdict"; then
+      [ "$verdict" = REFUTED ] && n_ref=$((n_ref + 1)) || n_pre=$((n_pre + 1))
+      GATE_VERIFIED="$GATE_VERIFIED$verdict|$reason|$row"$'\n'
+      log "merge gate '$gate': finding $verdict by verifier: $loc — $desc"
+    else
+      [ "$verdict" = CONFIRMED ] && n_conf=$((n_conf + 1)) || n_uns=$((n_uns + 1))
+      kept="$kept$row"$'\n'
+    fi
   done <<<"$GATE_FINDINGS"
   GATE_FINDINGS="${kept%$'\n'}"
   GATE_VERIFIED="${GATE_VERIFIED%$'\n'}"
