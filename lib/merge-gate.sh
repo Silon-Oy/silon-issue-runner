@@ -41,6 +41,7 @@ MERGE_GATE_SEVERITIES="critical high medium low"
 # Every PR_WATCH_* read is `${X-}`-guarded so a caller that does not define the
 # watcher's settings can source this under `set -u`; pr-watch.sh sets them all
 # before the first call, so its values are unchanged.
+# shellcheck disable=SC2034  # the GATE_* globals are the callers' interface
 _merge_gate_spec() {
   GATE_TRIGGER=""
   GATE_KEY_BASE=0
