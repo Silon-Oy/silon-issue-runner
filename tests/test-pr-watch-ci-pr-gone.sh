@@ -115,10 +115,13 @@ SH
 }
 
 # commit_fix <work> — agent.sh body that commits a fix in the worktree (CWD).
+# The fix lands in a test path: rewriting f.txt would remove the line the
+# feature commit added, and the revert gate (#482) would stop it before push.
 commit_fix() {
   cat <<'SH'
-echo "fixed" > f.txt
-git add f.txt
+mkdir -p tests
+echo "fixed" > tests/f.test.sh
+git add tests/f.test.sh
 git -c user.email=ci@t.t -c user.name=ci commit -qm "fix: make e2e pass"
 SH
 }
