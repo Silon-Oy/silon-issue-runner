@@ -908,11 +908,11 @@ Turvamalli:
 
 - Korjaus tehdään **feature-haaran omassa worktreessä**, ei koskaan mainissa
   ([`prompts/05-ci-repair.md`](prompts/05-ci-repair.md)).
-- Agentti korjaa **todellisen virheen**. Se **ei saa** viherryttää CI:tä huijaamalla: testin
-  poistaminen, assertion löysääminen, `skip`/`only`/`continue-on-error`, timeoutin kasvatus tai
-  CI-workflown muokkaus ovat kiellettyjä. Jos oikea korjaus ei ole yksiselitteinen, oikea
-  lopputulos on **luovutus ihmiselle, ei vihreä CI** — väärin korjattu punainen CI on huonompi
-  kuin korjaamaton.
+- Agentti korjaa **todellisen virheen**. Se **ei saa** viherryttää CI:tä huijaamalla (testin
+  poisto, assertion löysäys, `skip`/`only`/`continue-on-error`, timeoutin kasvatus, workflown
+  muokkaus). Moniselitteinen korjaus ⇒ **luovutus ihmiselle, ei vihreä CI**.
+- **Hyväksymiskriteerien käytös on lukittu** (#482): korjaus, joka poistaa tai muuttaa ajon
+  toteutuksen tuotantorivejä, tai agentin `AC_CONFLICT` ⇒ ei pushia, luovutus.
 - **CI-revalidointi on pakollinen** korjauksen jälkeen (sama portti kuin konfliktipolussa).
   Punainen CI, committamaton yritys tai täyttynyt yrityskatto (`PR_WATCH_MAX_CI_REPAIRS`,
   oletus `1`) ⇒ `needs-human`-label, PR-kommentti ja exit 8.

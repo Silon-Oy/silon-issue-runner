@@ -461,8 +461,9 @@ Neljä sääntöä, jotka eivät näy taulukosta:
   `class_confidence`in ja tarkentaa syytä; yhden repon verkkovirhe → `repos_failed`, sen ajot
   jäävät `github: null`, muut rikastuvat, exit-koodi ennallaan.
 - **CI-korjaus ei saa viherryttää CI:tä huijaamalla** (testin poisto, assertion löysäys,
-  `skip`). Rajoitetta vartioi prompt **ja** pakollinen CI-revalidointi — turvaportti on
-  revalidointi, ei luottamus agenttiin.
+  `skip`) **eikä muuttaa ajon oman toteutuksen tuotantorivejä** (AC:n käytös on lukittu).
+  Rajoitetta vartioi prompt, pushia edeltävä diff-portti **ja** pakollinen CI-revalidointi —
+  turvaportit ovat mekaanisia, eivät luottamus agenttiin.
 - **Käynnistysvirhettä ei saa raportoida löydöksenä.** `rc=127` (CLI puuttuu) on eri asia kuin
   "agentti ei löytänyt korjausta", eikä yrityskatto saa kulua agenttiin joka ei koskaan
   käynnistynyt: preflight ajetaan **ennen** yritys-eventtiä.
