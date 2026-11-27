@@ -1336,3 +1336,36 @@ detect_answer() {
     | if . == null then empty else (.body[0:$max]) end
   ' "$fixture"
 }
+
+# issue_acceptance_criteria <body> — the ONE acceptance-criteria parser: the
+# epic review (lib/epic-review.sh) and the CI-repair prompt (pr-watch.sh) both
+# read criteria through it. Prints the lines under the first markdown heading
+# naming "Hyväksyntäkriteerit", "Hyväksymiskriteerit" or "Acceptance criteria"
+# (case-insensitive), up to the next heading of the same or a higher level.
+# Headings inside code fences do not end the section. Leading/trailing blank
+# lines are trimmed. Empty output = no criteria.
+issue_acceptance_criteria() {
+  printf '%s\n' "$1" | tr -d '\r' | awk '
+    function hlevel(s,   n) { n = match(s, /^#+[ \t]/); return n ? RLENGTH - 1 : 0 }
+    /^[ \t]*(```|~~~)/ { fence = !fence }
+    {
+      lvl = fence ? 0 : hlevel($0)
+      if (!found) {
+        if (lvl > 0) {
+          l = tolower($0)
+          if (index(l, "hyväksyntäkriteerit") || index(l, "hyväksymiskriteerit") || index(l, "acceptance criteria")) {
+            found = 1; want = lvl
+          }
+        }
+        next
+      }
+      if (lvl > 0 && lvl <= want) exit
+      buf[++n] = $0
+    }
+    END {
+      first = 1; last = n
+      while (first <= last && buf[first] ~ /^[ \t]*$/) first++
+      while (last >= first && buf[last] ~ /^[ \t]*$/) last--
+      for (i = first; i <= last; i++) print buf[i]
+    }'
+}

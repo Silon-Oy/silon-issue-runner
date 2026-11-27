@@ -34,6 +34,10 @@
 #
 # Function-only: safe to source more than once.
 
+# test_path(): the shared test-path rule (lib/test-paths.sh).
+# shellcheck source=test-paths.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/test-paths.sh"
+
 # _test_skips_added_lines <base> <head> — the diff's added lines, one TSV line
 # "<file>\t<line>\t<prev>\t<text>" each, where <line> is the line number in the
 # new file and <prev> is the preceding line of the new file when the diff shows
@@ -82,13 +86,8 @@ _test_skips_added_lines() {
 # kind one of skip, only; justified 1 or 0; text is the trimmed added line.
 # Runs in the current directory's repository. Always returns 0.
 test_skips_added() {
-  _test_skips_added_lines "$1" "$2" | awk -F '\t' '
+  _test_skips_added_lines "$1" "$2" | awk -F '\t' "$TEST_PATH_AWK_FN"'
     function has_text(s) { return s ~ /[A-Za-z0-9]/ }
-    function test_path(p,   b) {
-      b = p; sub(/^.*\//, "", b)
-      if (b ~ /\.bats$/ || b ~ /\.(test|spec)\./ || b ~ /_test\./ || b ~ /^test_.*\.py$/ || b ~ /Test\.php$/) return 1
-      return ("/" p) ~ /\/(test|tests|e2e|__tests__|spec)\//
-    }
     function lang_of(p) {
       if (p ~ /\.(js|jsx|ts|tsx|mjs|cjs|mts|cts)$/) return "js"
       if (p ~ /\.php$/) return "php"

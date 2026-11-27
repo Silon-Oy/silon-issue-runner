@@ -17,7 +17,7 @@
 # docs/epic-orchestration.md §1.1). The epic's own criteria section wins when it
 # exists. Without one — the shape /issue-runner:new-epic writes — the criteria
 # are collected from each child body's criteria section, under a sub-heading
-# naming the child, through the same parser (_epic_review_criteria) as the epic
+# naming the child, through the same parser (issue_acceptance_criteria) as the epic
 # body. A child body read is part of the fail-closed collection: any unreadable
 # child body => rc 1 and EMPTY stdout.
 #
@@ -76,38 +76,6 @@ _EPIC_REVIEW_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 EPIC_REVIEW_STEP="09-epic-review"
 EPIC_REVIEW_TIMEOUT_DEFAULT=1800
 
-# _epic_review_criteria <body> — print the acceptance-criteria section of an
-# issue body: the lines under the first markdown heading naming
-# "Hyväksyntäkriteerit" or "Acceptance criteria" (case-insensitive), up to the
-# next heading of the same or a higher level. Headings inside code fences do
-# not end the section. Leading/trailing blank lines are trimmed. Empty output =
-# no criteria.
-_epic_review_criteria() {
-  printf '%s\n' "$1" | tr -d '\r' | awk '
-    function hlevel(s,   n) { n = match(s, /^#+[ \t]/); return n ? RLENGTH - 1 : 0 }
-    /^[ \t]*(```|~~~)/ { fence = !fence }
-    {
-      lvl = fence ? 0 : hlevel($0)
-      if (!found) {
-        if (lvl > 0) {
-          l = tolower($0)
-          if (index(l, "hyväksyntäkriteerit") || index(l, "acceptance criteria")) {
-            found = 1; want = lvl
-          }
-        }
-        next
-      }
-      if (lvl > 0 && lvl <= want) exit
-      buf[++n] = $0
-    }
-    END {
-      first = 1; last = n
-      while (first <= last && buf[first] ~ /^[ \t]*$/) first++
-      while (last >= first && buf[last] ~ /^[ \t]*$/) last--
-      for (i = first; i <= last; i++) print buf[i]
-    }'
-}
-
 # _epic_review_bytes <text> — byte length of the text.
 _epic_review_bytes() {
   printf '%s' "$1" | LC_ALL=C wc -c | tr -d ' '
@@ -140,7 +108,7 @@ epic_review_collect() {
   # 3. Per child: PR references and — only when the epic body has no criteria
   # section — the child's own criteria. Nothing is printed yet.
   local criteria child_criteria="" cjson cbody ccrit
-  criteria=$(_epic_review_criteria "$body")
+  criteria=$(issue_acceptance_criteria "$body")
   local child_lines="" pr_set="" line num state ctitle child_repo child_ref prs pr
   while IFS= read -r line; do
     [ -n "$line" ] || continue
@@ -154,7 +122,7 @@ epic_review_collect() {
     if [ -z "$criteria" ]; then
       cjson=$(fetch_issue_json "$repo" "$num" "$child_repo" 2>/dev/null) || return 1
       cbody=$(printf '%s' "$cjson" | jq -r '.body // ""' 2>/dev/null) || return 1
-      ccrit=$(_epic_review_criteria "$cbody")
+      ccrit=$(issue_acceptance_criteria "$cbody")
       [ -z "$ccrit" ] || child_criteria+="#### ${child_ref} — ${ctitle}"$'\n\n'"${ccrit}"$'\n\n'
     fi
     for pr in $prs; do
