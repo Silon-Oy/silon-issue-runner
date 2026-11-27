@@ -260,7 +260,12 @@ machine_env_capture
 # shellcheck source=lib/issue.sh
 # issue_run_path, the ONE run-path label reader: the code review gate runs on a
 # heavy-run PR, read from the run's own issue.json as the orchestrator read it.
+# issue_acceptance_criteria, the ONE criteria parser, feeds the CI-repair prompt.
 . "$SCRIPT_DIR/lib/issue.sh"
+# shellcheck source=lib/test-paths.sh
+# TEST_PATH_AWK_FN, the ONE test-path rule: the CI-repair revert gate exempts
+# test and fixture paths by the same rule the skip-marker scan uses (#482).
+. "$SCRIPT_DIR/lib/test-paths.sh"
 # shellcheck source=lib/evolution-findings.sh
 # evolution_review_guide: the heavy-run evolution's review guide (issue #413),
 # handed to the code review gate as the PR body shows it. Functions only.
@@ -1727,13 +1732,22 @@ pr_fix_ci() {
   local head_before
   head_before=$( cd "$worktree" && git rev-parse HEAD 2>/dev/null || echo "" )
 
+  # The issue's acceptance criteria are locked (#482): the agent gets them so a
+  # red test that contradicts a criterion is fixed in the test, not in the
+  # behaviour. Read from the run's own issue.json — no API call.
+  local issue_ac=""
+  if jq -e 'type == "object"' "$run_dir/issue.json" >/dev/null 2>&1; then
+    issue_ac=$(issue_acceptance_criteria "$(jq -r '.body // ""' "$run_dir/issue.json")")
+  fi
+
   local prompt_file="$run_dir/05-ci-repair.prompt"
   render_prompt "$SCRIPT_DIR/prompts/05-ci-repair.md" "$prompt_file" \
     PR_NUMBER="$pr_num" \
     BRANCH="$branch" \
     BASE_REF="$base_ref" \
     FAILED_CHECKS="${failed_checks:-（ei listattavissa — tarkista PR:n checkit）}" \
-    CI_LOG="${ci_log:-（ei saatavilla — toista virhe worktreessä ajamalla epäonnistunut check）}"
+    CI_LOG="${ci_log:-（ei saatavilla — toista virhe worktreessä ajamalla epäonnistunut check）}" \
+    ISSUE_ACCEPTANCE="${issue_ac:-（issuessa ei ole tunnistettavaa hyväksymiskriteeriosiota）}"
 
   local arc=0
   _pr_call_agent "$run_dir" "$worktree" "05-ci-repair" "$prompt_file" \
@@ -1755,11 +1769,26 @@ pr_fix_ci() {
     return 8
   fi
 
+  # The agent's AC_CONFLICT line can only ADD a stop, never remove one (#482):
+  # it is checked before the no-commit test so the comment names the real
+  # reason, and a commit made anyway is left local, never pushed.
+  local head_after
+  head_after=$( cd "$worktree" && git rev-parse HEAD 2>/dev/null || echo "" )
+  local ac_conflict
+  if ac_conflict=$(_pr_ci_repair_ac_conflict "$run_dir/05-ci-repair.out"); then
+    log "CI-repair agent reported an acceptance-criteria conflict for PR #$pr_num — not publishing"
+    _pw_state_event "$run_dir" "pr_ci_repair_ac_conflict" "pr=$pr_num"
+    local why="agentti tunnisti ristiriidan issuen hyväksymiskriteerien kanssa, eikä mitään pushattu${ac_conflict:+: $ac_conflict}"
+    if [ -n "$head_after" ] && [ -n "$head_before" ] && [ "$head_after" != "$head_before" ]; then
+      why="$why"$'\n\n'"$(_pr_ci_repair_park "$worktree" "$pr_num" "$head_before" "$head_after")"
+    fi
+    _pr_ci_handover_to_human "$pr_num" "$run_dir" "$worktree" "$failed_checks" "$why" || return 4
+    return 8
+  fi
+
   # Verify the agent produced a NEW commit on a CLEAN worktree. No new commit =>
   # a failed attempt (nothing to push, CI would not change) — hand to a human
   # WITHOUT a pointless push. A dirty worktree must never be published either.
-  local head_after
-  head_after=$( cd "$worktree" && git rev-parse HEAD 2>/dev/null || echo "" )
   if [ -z "$head_after" ] || [ "$head_after" = "$head_before" ]; then
     log "CI-repair agent produced no commit for PR #$pr_num — failed attempt"
     _pr_ci_handover_to_human "$pr_num" "$run_dir" "$worktree" "$failed_checks" \
@@ -1773,6 +1802,32 @@ pr_fix_ci() {
     return 8
   fi
   _pw_state_event "$run_dir" "pr_ci_repair_committed" "pr=$pr_num" "head=$head_after"
+
+  # Deterministic gate (#482), independent of what the agent reported: a repair
+  # may change tests and fixtures and ADD code, but never remove or rewrite a
+  # production line the run's own implementation added — that changes the
+  # behaviour the issue asked for, and on an auto-merge PR nobody would see it.
+  # Unresolvable (no merge-base, diff failed) => fail-closed handover.
+  local reverted rrc=0
+  reverted=$(_pr_ci_repair_reverts_impl "$worktree" "${PR_ROUTE_REMOTE:-origin}/$base_ref" \
+    "$head_before" "$head_after") || rrc=$?
+  if [ "$rrc" -ne 0 ]; then
+    local why
+    if [ "$rrc" -eq 1 ]; then
+      local files
+      files=$(printf '%s\n' "$reverted" | sed -n 's/^\([^:]*\):.*/\1/p' | sort -u | paste -sd, -)
+      log "CI-repair for PR #$pr_num removes production lines the run's implementation added ($files) — not publishing"
+      _pw_state_event "$run_dir" "pr_ci_repair_reverted_impl" "pr=$pr_num" "files=$files"
+      why="korjaus kumosi ajon oman toteutuksen tuotantokoodia ($files), joten sitä ei pushattu. CI-korjaus saa muuttaa testejä ja fixtureita tai lisätä koodia, mutta ei poistaa tai muuttaa toteutuksen lisäämiä rivejä. Poistetut rivit:"$'\n'"\`\`\`"$'\n'"$reverted"$'\n'"\`\`\`"$'\n\n'"$(_pr_ci_repair_park "$worktree" "$pr_num" "$head_before" "$head_after")"
+    else
+      log "CI-repair revert check could not be resolved for PR #$pr_num — not publishing (fail-closed)"
+      _pw_state_event "$run_dir" "pr_ci_repair_reverted_impl" "pr=$pr_num" "files=unresolved"
+      why="korjauksen tarkistusta toteutuksen kumoamisen varalta ei voitu tehdä (merge-base tai diff ei ratkennut), joten sitä ei pushattu"
+      [ -n "$head_before" ] && why="$why"$'\n\n'"$(_pr_ci_repair_park "$worktree" "$pr_num" "$head_before" "$head_after")"
+    fi
+    _pr_ci_handover_to_human "$pr_num" "$run_dir" "$worktree" "$failed_checks" "$why" || return 4
+    return 8
+  fi
 
   # The repair call can take tens of minutes: a human may have merged or closed
   # the PR meanwhile, and a push onto a gone PR's branch is never wanted.
@@ -1799,6 +1854,84 @@ pr_fix_ci() {
   _pr_ci_handover_to_human "$pr_num" "$run_dir" "$worktree" "$failed_checks" \
     "korjaus ei vihreyttänyt CI:tä" || return 4
   return 8
+}
+
+# _pr_ci_repair_ac_conflict <out-file> — rc 0 when the agent's LAST
+# CI_REPAIR_RESULT line is AC_CONFLICT; prints its explanation (markdown
+# emphasis dropped, one line, at most 500 characters). rc 1 otherwise, also for a
+# missing file.
+_pr_ci_repair_ac_conflict() {
+  local f="$1" line
+  [ -f "$f" ] || return 1
+  line=$(grep -E 'CI_REPAIR_RESULT:' "$f" 2>/dev/null | tail -n 1 | tr -d '\r`*') || return 1
+  line=$(printf '%s' "$line" | sed -e 's/^.*CI_REPAIR_RESULT:[[:space:]]*//')
+  case "$line" in
+    AC_CONFLICT*) ;;
+    *) return 1 ;;
+  esac
+  line=$(printf '%s' "$line" | sed -E -e 's/^AC_CONFLICT[[:space:]]*//' -e 's/^(—|–|-|:)[[:space:]]*//')
+  printf '%s' "${line:0:500}"
+  return 0
+}
+
+# _pr_ci_repair_park <worktree> <pr> <head-before> <head-after> — set a rejected
+# repair aside (#482): keep head-after under a non-branch ref
+# refs/run-issues/ci-repair-rejected/pr-<n>-<short>, which no push ever sends,
+# and put the branch back on head-before. Left on the branch, the commit would
+# be published by the next push of this worktree (a rebase, a re-armed run).
+# Prints one Finnish sentence for the handover comment; never fails the caller.
+_pr_ci_repair_park() {
+  local wt="$1" pr="$2" before="$3" after="$4" ref
+  ref="refs/run-issues/ci-repair-rejected/pr-$pr-${after:0:12}"
+  if ( cd "$wt" && git update-ref "$ref" "$after" && git reset -q --hard "$before" ) >/dev/null 2>&1; then
+    printf 'Hylätty korjauscommit on tallessa viitteessä `%s` (`git show %s`), ja haara on palautettu korjausta edeltävään committiin `%s`.' \
+      "$ref" "$ref" "${before:0:12}"
+  else
+    printf 'Hylättyä korjauscommitia `%s` ei saatu siirrettyä sivuun: se on yhä haaran kärjessä worktreessä. **Älä pushaa haaraa ennen kuin commit on tarkistettu tai poistettu.**' \
+      "${after:0:12}"
+  fi
+  return 0
+}
+
+# _pr_ci_repair_reverts_impl <worktree> <base-ref> <head-before> <head-after>
+# Does the repair head-before..head-after remove a production line the run's own
+# implementation merge-base(<base-ref>, head-before)..head-before added (#482)?
+# Lines are compared by content per file, trimmed, and only lines with a letter
+# or digit count (a lone `}` or `);` is shared structure, not behaviour). Test
+# and fixture paths (lib/test-paths.sh) are exempt on both sides. A line the
+# implementation added in several places counts as long as any copy is removed:
+# conservative, which is the right direction for a gate.
+# rc 0 = no reverted line; rc 1 = reverted, prints up to 5 "file: line" rows;
+# rc 2 = could not be resolved (no merge-base, diff failed) — fail-closed.
+_pr_ci_repair_reverts_impl() {
+  local wt="$1" base="$2" before="$3" after="$4" mb impl fix
+  [ -n "$before" ] && [ -n "$after" ] || return 2
+  mb=$(cd "$wt" && git merge-base "$base" "$before" 2>/dev/null) || return 2
+  [ -n "$mb" ] || return 2
+  impl=$(cd "$wt" && git -c core.quotePath=false diff --no-color --no-ext-diff --no-renames \
+    --unified=0 "$mb" "$before" -- 2>/dev/null) || return 2
+  fix=$(cd "$wt" && git -c core.quotePath=false diff --no-color --no-ext-diff --no-renames \
+    --unified=0 "$before" "$after" -- 2>/dev/null) || return 2
+  local hits
+  hits=$( { printf '%s\n' "$impl"; printf '%s\n' '@@PR_CI_REPAIR_SPLIT@@'; printf '%s\n' "$fix"; } \
+    | awk "$TEST_PATH_AWK_FN"'
+      function norm(s) { sub(/\r$/, "", s); gsub(/^[ \t]+|[ \t]+$/, "", s); return s }
+      $0 == "@@PR_CI_REPAIR_SPLIT@@" { side = 1; file = ""; next }
+      /^diff --git / { header = 1; file = ""; next }
+      header && side == 0 && /^\+\+\+ / { file = substr($0, 5); sub(/^b\//, "", file); next }
+      header && side == 1 && /^--- /    { file = substr($0, 5); sub(/^a\//, "", file); next }
+      /^@@ / { header = 0; next }
+      header { next }
+      file == "" || file == "/dev/null" || test_path(file) { next }
+      side == 0 && /^\+/ { t = norm(substr($0, 2)); if (t ~ /[A-Za-z0-9]/) added[file "\t" t] = 1; next }
+      side == 1 && /^-/  {
+        t = norm(substr($0, 2))
+        if ((file "\t" t) in added && n < 5) { n++; printf "%s: %s\n", file, substr(t, 1, 160) }
+      }
+    ') || return 2
+  [ -z "$hits" ] && return 0
+  printf '%s\n' "$hits"
+  return 1
 }
 
 # _pr_collect_ci_log <branch> — best-effort, bounded excerpt of the most recent

@@ -23,6 +23,13 @@ mergetä PR:n.
 {{CI_LOG}}
 ```
 
+- **Issuen hyväksymiskriteerit (lukittu)** — PR toteuttaa nämä; et saa muuttaa niiden
+  nimeämää käytöstä:
+
+```
+{{ISSUE_ACCEPTANCE}}
+```
+
 ## Ehdoton rajoite — mikä on korjaus
 
 Korjaat **tuotantokoodin tai testin todellisen virheen**. Et **missään tapauksessa**
@@ -33,6 +40,18 @@ saa viherryttää CI:tä huijaamalla. Kielletty:
 - `skip` / `only` / `xfail` / `continue-on-error` lisääminen,
 - timeoutin kasvattaminen aidon virheen peittämiseksi,
 - CI-workflown muokkaaminen niin, ettei vaihe enää aja.
+
+**Hyväksymiskriteereissä nimetty käytös on lukittu.** Jos punainen testi näyttää olevan
+ristiriidassa hyväksymiskriteerien kanssa — testi odottaa jotain muuta kuin kriteeri
+vaatii, tai kriteeri hyväksyy testin kaatumisen syyn tietoisena seurauksena — korjaa
+**testi tai fixture**, tai luovuta. **Älä muuta tuotantokäytöstä** kriteerien vastaiseksi.
+Ristiriidasta ilmoitetaan lopetusrivillä `AC_CONFLICT` (ks. alla).
+
+**Älä poista äläkä muuta tuotantokoodin rivejä, jotka tämän PR:n oma toteutus lisäsi**
+(`git diff origin/{{BASE_REF}}...HEAD`, muut kuin testi- ja fixture-polut). Saat muuttaa
+testejä ja fixtureita sekä **lisätä** tuotantokoodia. Valvoja tarkistaa tämän mekaanisesti
+ennen pushia: korjaus, joka kumoaa toteutuksen tuotantorivejä kokonaan tai osittain, ei
+pushaudu vaan luovutetaan ihmiselle. Tuotantokäytöksen muutos on ihmisen päätös.
 
 **Jos oikea korjaus ei ole yksiselitteinen, oikea lopputulos on luovutus ihmiselle,
 ei vihreä CI.** Väärin korjattu punainen CI on huonompi kuin korjaamaton. Tämä on
@@ -79,8 +98,11 @@ Tulosta vastauksesi loppuun yksi seuraavista riveistä:
 ```
 CI_REPAIR_RESULT: FIXED
 CI_REPAIR_RESULT: UNRESOLVED — <selitys>
+CI_REPAIR_RESULT: AC_CONFLICT — <mikä kriteeri ja miten punainen testi on ristiriidassa sen kanssa>
 ```
 
-Valvoja **ei** luota tähän riviin sokeasti: se tarkistaa, että worktreehen syntyi
-uusi commit ja tila on puhdas, pushaa haaran ja **revalidoi CI:n** ennen mergeä.
-Punainen CI korjauksen jälkeen ⇒ PR luovutetaan ihmiselle. Rivi on diagnostiikkaa.
+Valvoja **ei** luota `FIXED`-riviin sokeasti: se tarkistaa, että worktreehen syntyi
+uusi commit ja tila on puhdas, ettei korjaus poista toteutuksen lisäämiä tuotantorivejä,
+pushaa haaran ja **revalidoi CI:n** ennen mergeä. Punainen CI korjauksen jälkeen ⇒ PR
+luovutetaan ihmiselle. `AC_CONFLICT` pysäyttää **aina**: valvoja ei pushaa mitään, vaikka
+olisit committannut, vaan luovuttaa PR:n ihmiselle selityksesi kanssa.
