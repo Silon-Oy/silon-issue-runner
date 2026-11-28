@@ -20,6 +20,10 @@
 #   (j) orchestrate.sh: unjustified skip -> draft + "Added test skips" section
 #       with file:line; justified only -> no draft, no section; .only -> draft;
 #       test_runs lands in run.json; no lines -> [] and no draft
+#   (k) Playwright conditional skip test.skip(cond, 'why') / test.fixme(cond,
+#       'why') -> justified=1; a string first argument, one argument, an empty
+#       or non-string reason, three arguments, a call split over lines -> 0;
+#       commas inside strings or brackets do not split arguments
 #
 # Run: bash tests/test-test-skips.sh   (exit 0 = all pass)
 
@@ -101,6 +105,21 @@ fdescribe('g', () => {});
 // it.skip('h', () => {});
 test.fixme('i', () => {});
 EOF
+cat > "$FX/e2e/cond.spec.ts" <<'EOF'
+test.skip(!process.env.X, 'syy');
+test.skip(({ browserName }) => browserName === 'webkit', 'ei tuettu');
+test.skip(cond, '');
+test.skip('title', () => {});
+test.skip(cond);
+test.fixme(cond, 'syy');
+test.skip(cond, 'a, b');
+test.skip(f('x', y), 'syy');
+test.skip(titleVar, async () => {});
+test.skip(cond,
+  'syy');
+test.skip(cond, 'syy', extra);
+test.describe.skip (isCI, "flaky on CI");
+EOF
 cat > "$FX/src/util.js" <<'EOF'
 const rest = arr.skip(1);
 it.skip('not a test file', () => {});
@@ -154,6 +173,20 @@ expect_hit "(b): @pytest.mark.skip" $'tests/test_x.py\t1\tskip\t0'
 expect_hit "(b): @pytest.mark.skipif without reason" $'tests/test_x.py\t5\tskip\t0'
 expect_hit "(b): bats skip" $'tests/x.bats\t2\tskip\t0'
 
+# === (k) Playwright conditional skip: test.skip(cond, 'why') ==============
+expect_hit "(k): test.skip(!process.env.X, 'why') is justified" $'e2e/cond.spec.ts\t1\tskip\t1'
+expect_hit "(k): arrow condition with a comma in its brackets is justified" $'e2e/cond.spec.ts\t2\tskip\t1'
+expect_hit "(k): empty reason string is no reason" $'e2e/cond.spec.ts\t3\tskip\t0'
+expect_hit "(k): string first argument is a title, not a condition" $'e2e/cond.spec.ts\t4\tskip\t0'
+expect_hit "(k): one argument is no reason" $'e2e/cond.spec.ts\t5\tskip\t0'
+expect_hit "(k): test.fixme(cond, 'why') is justified" $'e2e/cond.spec.ts\t6\tskip\t1'
+expect_hit "(k): comma inside the reason string does not split" $'e2e/cond.spec.ts\t7\tskip\t1'
+expect_hit "(k): comma inside a nested call does not split" $'e2e/cond.spec.ts\t8\tskip\t1'
+expect_hit "(k): non-string second argument is no reason" $'e2e/cond.spec.ts\t9\tskip\t0'
+expect_hit "(k): call continuing on the next line is no reason" $'e2e/cond.spec.ts\t10\tskip\t0'
+expect_hit "(k): three arguments is no reason" $'e2e/cond.spec.ts\t12\tskip\t0'
+expect_hit "(k): describe.skip (cond, \"why\") with a space is justified" $'e2e/cond.spec.ts\t13\tskip\t1'
+
 # === (c) focus ==============================================================
 expect_hit "(c): .only" $'e2e/a.spec.ts\t7\tonly\t0'
 expect_hit "(c): fdescribe with a comment is still kind=only" $'e2e/a.spec.ts\t9\tonly\t1'
@@ -181,7 +214,7 @@ else
 fi
 
 total=$(printf '%s\n' "$OUT" | grep -c .)
-[ "$total" = 16 ] && pass "(a-f): exactly 16 hits" || { fail "(a-f): $total hits, want 16"; printf '%s\n' "$OUT" | sed 's/^/      /'; }
+[ "$total" = 28 ] && pass "(a-f, k): exactly 28 hits" || { fail "(a-f, k): $total hits, want 28"; printf '%s\n' "$OUT" | sed 's/^/      /'; }
 
 # === (g) git error ==========================================================
 err_out=$(cd "$FX" && test_skips_added no-such-ref HEAD 2>"$WORK/err"); rc=$?

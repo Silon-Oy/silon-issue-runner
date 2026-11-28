@@ -26,8 +26,12 @@
 # A marker is "justified" when the same line carries a comment after it, when
 # the preceding line of the new file is a comment with text, or when the
 # marker carries its own reason: markTestSkipped('why'), skip "why" (bats),
-# @pytest.mark.skip(reason="why") / skip("why"). A JS argument is never a
-# reason — `test.skip('title', fn)` takes the test's title there.
+# @pytest.mark.skip(reason="why") / skip("why"). A JS title is no reason —
+# `test.skip('title', fn)` takes the test's title as its first argument — but
+# Playwright's conditional form `test.skip(cond, 'why')` / `test.fixme(cond,
+# 'why')` carries one: the second argument is the reason when the call has
+# exactly two arguments, the first is not a string literal, the second is a
+# string literal with words in it, and the whole call is on one line.
 #
 # Never fails: a git error is one stderr line and no output, not a dead caller
 # under `set -e` (the same contract as lib/evolution-findings.sh).
@@ -115,6 +119,46 @@ test_skips_added() {
       if (match(rest, /(^|[[:space:]])(\/\/|#|\/\*)/) == 0) return 0
       return has_text(substr(rest, RSTART + RLENGTH))
     }
+    # Playwright conditional skip: the call opening at or after <from> - 1
+    # (after blanks) is (cond, "why") on this line. Commas inside strings or
+    # brackets do not split arguments; an unclosed call is no reason.
+    function js_cond_reason(s, from,   n, i, c, q, depth, comma, rparen, a1, a2, j) {
+      n = length(s)
+      i = from - 1
+      while (i <= n && substr(s, i, 1) ~ /[[:space:]]/) i++
+      if (substr(s, i, 1) != "(") return 0
+      q = ""; depth = 0; comma = 0; rparen = 0
+      for (j = i + 1; j <= n; j++) {
+        c = substr(s, j, 1)
+        if (q != "") {
+          if (c == "\\") j++
+          else if (c == q) q = ""
+          continue
+        }
+        if (c == "\047" || c == "\"" || c == "`") q = c
+        else if (c == "(" || c == "[" || c == "{") depth++
+        else if (c == ")" || c == "]" || c == "}") {
+          if (depth == 0) { rparen = j; break }
+          depth--
+        } else if (c == "," && depth == 0) {
+          if (comma) return 0
+          comma = j
+        }
+      }
+      if (!rparen || !comma) return 0
+      a1 = substr(s, i + 1, comma - i - 1)
+      a2 = substr(s, comma + 1, rparen - comma - 1)
+      sub(/^[[:space:]]+/, "", a1); sub(/^[[:space:]]+/, "", a2)
+      if (a1 == "" || a1 ~ /^["\047`]/) return 0
+      q = substr(a2, 1, 1)
+      if (q != "\047" && q != "\"" && q != "`") return 0
+      for (j = 2; j <= length(a2); j++) {
+        c = substr(a2, j, 1)
+        if (c == "\\") { j++; continue }
+        if (c == q) return has_text(substr(a2, 2, j - 2))
+      }
+      return 0
+    }
     function emit(kind, end,   just, t) {
       just = (reason || trailing_comment(text, end) || reason_line(prev)) ? 1 : 0
       t = text
@@ -134,8 +178,12 @@ test_skips_added() {
             match(text, /(^|[^A-Za-z0-9_$.])(fit|fdescribe|ftest)[[:space:]]*\(/)) {
           emit("only", RSTART + RLENGTH); next
         }
-        if (match(text, /(^|[^A-Za-z0-9_$])(it|test|describe|suite|context)\.(skip|fixme)([^A-Za-z0-9_$]|$)/) ||
-            match(text, /(^|[^A-Za-z0-9_$.])(xit|xdescribe|xtest)[[:space:]]*\(/)) {
+        if (match(text, /(^|[^A-Za-z0-9_$])(it|test|describe|suite|context)\.(skip|fixme)([^A-Za-z0-9_$]|$)/)) {
+          end = RSTART + RLENGTH
+          reason = js_cond_reason(text, end)
+          emit("skip", end); next
+        }
+        if (match(text, /(^|[^A-Za-z0-9_$.])(xit|xdescribe|xtest)[[:space:]]*\(/)) {
           emit("skip", RSTART + RLENGTH); next
         }
       } else if (lang == "php") {
