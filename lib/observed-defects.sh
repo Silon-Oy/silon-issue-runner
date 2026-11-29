@@ -117,7 +117,7 @@ Korjaa vika, jonka runnerin cycle review havaitsi koodissa toteuttaessaan issuet
 
 - Vain tämä yksi havainto.
 - Kirjattu cycle reviewn havaintona: issue ei saa poimintalabeleita, vaan ihminen päättää jatkosta. Lisää poimintalabel itse, jos haluat runnerin korjaavan vian.
-- Jos havainto osoittautuu vääräksi, sulje issue tilaan *not planned*, jolloin seuraava ajo ei avaa sitä uudelleen.
+- Jos havainto osoittautuu vääräksi, ajo sulkee issuen tilaan *not planned*, jolloin seuraava ajo ei avaa sitä uudelleen.
 
 $(finding_marker "$OBSERVED_DEFECT_KIND" "$fp")
 EOF

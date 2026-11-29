@@ -231,6 +231,7 @@ poista kaari issuen näkymästä — issue lähtee ajoon seuraavalla tikillä.
 | PR auki, ei mergeydy | Puuttuva `auto-merge`-label, punainen CI tai konflikti | Tarkista label ja CI; loput vahti hoitaa itse |
 | Ajo näyttää jumittuneen | Ei rakenteellista edistymää | **Odota ensin**: poller finalisoi jumiutuneen ajon itse noin tunnin rajalla. Kiireessä `stop-run.sh` |
 | Issueen ilmestyi "blocked by" -kaari ja sarjoituskommentti, ei `needs-human`-labelia | Ajo sarjoitettiin aiemman sisarajon perään (exit 14) | Ei mitään: ajo jatkuu itsestään, kun estäjä sulkeutuu. Väärän sarjoituksen kumoat poistamalla kaaren |
+| Auditoinnin löydösissue suljettiin tilaan *not planned* ajon kommentilla, ei PR:ää | Cycle review totesi löydöksen vääräksi hälytykseksi (`DISMISS`, exit 16) | Ei mitään. Jos luokittelu on väärä, avaa issue uudelleen ja lisää kommenttiin tieto, joka puuttui |
 | Issue ei lähde ajoon lainkaan | Jokin poimintaehto ei täyty | Ks. triage alla |
 
 **Yhden kommentin vastaussääntö.** Automaatio ei lue koko keskusteluketjua, vaan **vain

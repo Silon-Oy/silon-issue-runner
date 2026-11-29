@@ -420,7 +420,7 @@ $fix
 ## Rajaukset
 
 - Vain tämän paketin tämä versio. Muiden pakettien löydökset ovat omia issueitaan.
-- Jos löydös osoittautuu vääräksi, älä muuta koodia: kirjaa perustelu ja pysähdy. Ihminen sulkee issuen tilaan *not planned*, jolloin auditointi ei avaa sitä uudelleen.
+- Jos löydös osoittautuu vääräksi, älä muuta koodia: kirjaa perustelu. Ajo sulkee issuen tilaan *not planned*, jolloin auditointi ei avaa sitä uudelleen.
 
 $(finding_marker "$AUDIT_KIND" "$fp")
 $(finding_ids_marker "$fp" "$ids")
@@ -454,7 +454,7 @@ Mitä vastaus tarkoittaa:
       extra="
 ## Väärä hälytys
 
-Jos osuma on väärä hälytys, sulje issue tilaan *not planned*. Auditointi ei avaa sitä uudelleen, vaikka sama osuma löytyisi seuraavalla kierroksella. Kommentointi ennen sulkemista ei ole tarpeen: kommentti avoimeen issueen käynnistäisi ajon uudelleen.
+Jos osuma on väärä hälytys, ajo sulkee issuen tilaan *not planned* perustelunsa kanssa. Auditointi ei avaa sitä uudelleen, vaikka sama osuma löytyisi seuraavalla kierroksella.
 " ;;
     osv-scanner)
       src_txt="osv-scanner (riippuvuuksien tunnetut haavoittuvuudet)"
@@ -485,7 +485,7 @@ $fix
 ## Rajaukset
 
 - Vain tämä yksi löydös. Auditoinnin muut löydökset ovat omia issueitaan.
-- Jos löydös osoittautuu vääräksi, älä muuta koodia: kirjaa perustelu ja pysähdy. Ihminen sulkee issuen tilaan *not planned*, jolloin auditointi ei avaa sitä uudelleen.
+- Jos löydös osoittautuu vääräksi, älä muuta koodia: kirjaa perustelu. Ajo sulkee issuen tilaan *not planned*, jolloin auditointi ei avaa sitä uudelleen.
 $extra
 $(finding_marker "$AUDIT_KIND" "$fp")
 EOF
