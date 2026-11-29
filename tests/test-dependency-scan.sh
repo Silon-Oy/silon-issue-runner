@@ -93,6 +93,10 @@ printf '%s\n' "\$*" >> "$WORK/gh.log"
 [ "\$1" = api ] || exit 0
 case "\$*" in
   *--paginate*) cat "$WORK/issues.json"; exit 0 ;;
+  *" --jq .state")   # finding_issue_close reads the state before it writes
+    n=\${2##*/}
+    jq -r --argjson n "\$n" '.[] | select(.number == \$n) | .state' "$WORK/issues.json"
+    exit 0 ;;
   *"--method POST repos/Silon-Oy/app/issues -f"*)
     n=\$(cat "$WORK/next"); echo \$((n + 1)) > "$WORK/next"
     body=""; title=""

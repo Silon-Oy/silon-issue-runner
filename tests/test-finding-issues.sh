@@ -84,7 +84,13 @@ check "ids marker" "$(finding_ids_marker abc A,B)" "<!-- run-issues:finding-ids 
 
 # Writes go through a recording stub from here on.
 WRITES="$WORK/writes"
-labels_gh() { printf '%s\n' "$*" >> "$WRITES"; [ -f "$WORK/fail" ] && return 1; echo '{"number":7,"assignees":[]}'; }
+labels_gh() {
+  printf '%s\n' "$*" >> "$WRITES"; [ -f "$WORK/fail" ] && return 1
+  case " $* " in
+    *" --jq .state "*) cat "$WORK/state" 2>/dev/null || echo open ;;
+    *) echo '{"number":7,"assignees":[]}' ;;
+  esac
+}
 labels_ensure() { return 0; }
 labels_add() { printf 'labels_add %s\n' "$*" >> "$WRITES"; }
 res=$(finding_issue_apply o/r "$IDX" security bbbb000000000001 "t" "new body" "security,auto-run" "c" "" "GHSA-a,CVE-1,GHSA-b")
@@ -108,6 +114,37 @@ touch "$WORK/fail"
 finding_issue_supersede o/r "$IDX" 7 "x" >/dev/null 2>&1; rc=$?
 check "failed supersede is rc 1" "$rc" 1
 rm -f "$WORK/fail"
+
+# ---- close (#481): the one close-with-a-reason, idempotent ---------------------
+: > "$WRITES"
+finding_issue_close o/r 5 "why" not_planned; rc=$?
+check "close rc" "$rc" 0
+check "close reads the state first" "$(head -1 "$WRITES")" "api repos/o/r/issues/5 --jq .state"
+grep -q 'issues/5/comments -f body=why' "$WRITES" && echo "PASS: close comments" || { echo "FAIL: close: no comment"; FAIL=1; }
+grep -q 'PATCH repos/o/r/issues/5 -f state=closed -f state_reason=not_planned' "$WRITES" && echo "PASS: close closes with the reason" || { echo "FAIL: close: $(cat "$WRITES")"; FAIL=1; }
+: > "$WRITES"; echo closed > "$WORK/state"
+finding_issue_close o/r 5 "why" not_planned; rc=$?
+check "close of a closed issue is rc 0" "$rc" 0
+check "close of a closed issue writes nothing" "$(grep -c -- '--method' "$WRITES")" 0
+: > "$WRITES"; echo '' > "$WORK/state"
+finding_issue_close o/r 5 "why" not_planned 2>/dev/null; rc=$?
+check "close with an unreadable state is rc 1" "$rc" 1
+check "close with an unreadable state writes nothing" "$(grep -c -- '--method' "$WRITES")" 0
+rm -f "$WORK/state"
+: > "$WRITES"
+finding_issue_close "" 5 "why" not_planned >/dev/null
+grep -q 'PATCH repos/{owner}/{repo}/issues/5 ' "$WRITES" && echo "PASS: close with no owner/repo uses gh's placeholders" || { echo "FAIL: close path: $(cat "$WRITES")"; FAIL=1; }
+touch "$WORK/fail"
+finding_issue_close o/r 5 "why" not_planned 2>/dev/null; rc=$?
+check "failed close is rc 1" "$rc" 1
+rm -f "$WORK/fail"
+
+# ---- marker present (#481) ---------------------------------------------------
+finding_marker_present "x $(finding_marker security 801c13ea614ba619) y" && echo "PASS: marker found in a body" || { echo "FAIL: marker not found"; FAIL=1; }
+printf 'a\n%s\n' "$(finding_marker quality-x abc)" | finding_marker_present && echo "PASS: marker found on stdin" || { echo "FAIL: stdin marker"; FAIL=1; }
+finding_marker_present "a human-written issue" && { echo "FAIL: marker-less body matched"; FAIL=1; } || echo "PASS: no marker, no match"
+finding_marker_present "<!-- run-issues:finding kind=security fp=XYZ -->" && { echo "FAIL: malformed marker matched"; FAIL=1; } || echo "PASS: malformed marker does not match"
+finding_marker_present "$(finding_ids_marker abc A)" && { echo "FAIL: ids marker matched"; FAIL=1; } || echo "PASS: ids marker alone is not a finding marker"
 
 touch "$WORK/fail"
 finding_issues_index o/r security "$WORK/index2.tsv"; rc=$?

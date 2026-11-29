@@ -79,8 +79,26 @@ finding_fingerprint() {
 }
 
 # finding_marker <kind> <fingerprint> — the hidden marker an issue body carries.
+# finding_marker_present below reads the same shape: change the two together.
 finding_marker() {
   printf '<!-- run-issues:finding kind=%s fp=%s -->' "$1" "$2"
+}
+
+# FINDING_MARKER_RE — the extended regex of finding_marker's output, for the
+# readers (finding_marker_present). finding_issues_index's jq scan uses the
+# same character classes.
+FINDING_MARKER_RE='<!-- run-issues:finding kind=[a-z0-9-]+ fp=[0-9a-f]+ -->'
+
+# finding_marker_present [<body>] — rc 0 when the issue body (the argument, or
+# stdin without one) carries a finding marker, i.e. the issue was written by an
+# audit (or the cycle review's observed defects), not by a human. The
+# orchestrator's DISMISS gate (issue #481) closes only such issues.
+finding_marker_present() {
+  if [ "$#" -gt 0 ]; then
+    printf '%s\n' "$1" | grep -qE "$FINDING_MARKER_RE"
+  else
+    grep -qE "$FINDING_MARKER_RE"
+  fi
 }
 
 # finding_ids_marker <fingerprint> <ids-csv> — the marker of the ids an issue
@@ -164,23 +182,53 @@ finding_ids_missing() {
     | paste -sd, -
 }
 
+# finding_issue_close <owner/repo> <number> <comment> <state-reason>
+# Close issue <number> as <state-reason> (completed | not_planned) with
+# <comment>. The one place an issue is closed with a reason (single-rule):
+# finding_issue_supersede and the orchestrator's DISMISS gate both call it.
+# <owner/repo> may be empty: the API path then uses gh's {owner}/{repo}
+# placeholders, filled from the cwd's git remote.
+#
+# Idempotent: the state is read first, and an issue that is already closed
+# gets no comment and no PATCH (rc 0) — a retried close, or a human who closed
+# it first, must not produce a second comment. An unreadable state is a
+# failure (rc 1), not "open": a close we cannot see is no close. rc 1 on a
+# failed GitHub write; the diagnostic goes to stderr.
+finding_issue_close() {
+  local owner_repo="$1" n="$2" comment="$3" reason="$4" path resp state
+  path="repos/$(_labels_repo_path "$owner_repo")/issues/$n"
+  if ! state=$(labels_gh api "$path" --jq .state 2>&1); then
+    _labels_diag "finding_issue_close($owner_repo#$n: read state)" "$state"
+    return 1
+  fi
+  state=$(printf '%s' "$state" | tr -d '[:space:]')
+  case "$state" in
+    closed) return 0 ;;
+    open) ;;
+    *) _labels_diag "finding_issue_close($owner_repo#$n: read state)" "unexpected state '$state'"
+       return 1 ;;
+  esac
+  if ! resp=$(labels_gh api --method POST "$path/comments" -f "body=$comment" 2>&1 >/dev/null); then
+    _labels_diag "finding_issue_close($owner_repo#$n: comment)" "$resp"
+    return 1
+  fi
+  if ! resp=$(labels_gh api --method PATCH "$path" -f state=closed \
+                -f "state_reason=$reason" 2>&1 >/dev/null); then
+    _labels_diag "finding_issue_close($owner_repo#$n: close)" "$resp"
+    return 1
+  fi
+}
+
 # finding_issue_supersede <owner/repo> <index-file> <number> <comment>
 #                         [<state-reason>]
 # Close issue <number> as replaced by another: post <comment> (which names the
-# replacement), then close it as <state-reason> (default completed). Every
-# index row of the issue is marked closed, so the same audit does not close it
-# twice. Prints "superseded #<N>"; rc 1 on a failed GitHub write.
+# replacement), then close it as <state-reason> (default completed), through
+# finding_issue_close. Every index row of the issue is marked closed, so the
+# same audit does not close it twice. Prints "superseded #<N>"; rc 1 on a
+# failed GitHub write.
 finding_issue_supersede() {
-  local owner_repo="$1" index="$2" n="$3" comment="$4" reason="${5:-completed}" resp
-  if ! resp=$(labels_gh api --method POST "repos/$owner_repo/issues/$n/comments" -f "body=$comment" 2>&1 >/dev/null); then
-    _labels_diag "finding_issue_supersede($owner_repo#$n: comment)" "$resp"
-    return 1
-  fi
-  if ! resp=$(labels_gh api --method PATCH "repos/$owner_repo/issues/$n" -f state=closed \
-                -f "state_reason=$reason" 2>&1 >/dev/null); then
-    _labels_diag "finding_issue_supersede($owner_repo#$n: close)" "$resp"
-    return 1
-  fi
+  local owner_repo="$1" index="$2" n="$3" comment="$4" reason="${5:-completed}"
+  finding_issue_close "$owner_repo" "$n" "$comment" "$reason" || return 1
   awk -F'\t' -v OFS='\t' -v n="$n" '$3 == n { $4 = "closed" } { print }' "$index" > "$index.tmp" \
     && mv "$index.tmp" "$index"
   printf 'superseded #%s' "$n"
