@@ -121,6 +121,14 @@
 #       issue #355) — the run is finalized blocked/serialize_unclaim_failed,
 #       keeps its artefacts and is handed to a human (needs-human + answerable
 #       comment); a reply tears the run down via scan_blocked_answered.
+#  16   cycle review dismissed a finding issue as a false positive (S7, auto mode
+#       only, issue #481) — the issue body carries an audit's finding marker, so
+#       the runner closed it as not planned with the review's reasoning (an
+#       audit never reopens a not-planned finding), released the claim and tore
+#       the local artefacts down. The run is finalized cancelled/finding_dismissed
+#       with NO needs-human label. A DISMISS on an issue without the marker, or a
+#       close that failed, never exits 16: it is logged as dismiss_rejected /
+#       dismiss_close_failed and the run is handled as a BLOCKER (exit 4).
 #
 # --restart <run-dir> resumes a timed_out run with a ramped, capped timeout
 # (base*(1+retry_count), cap RUN_ISSUES_CLAUDE_TIMEOUT_MAX). It skips pick/claim
@@ -1566,6 +1574,77 @@ serialize_gate() {
   exit 14
 }
 
+# _dismiss_reject <reason> — a DISMISS that is not taken. Unlike a rejected
+# SERIALIZE (whose fallback is the pre-#338 PROCEED), a rejected DISMISS falls
+# back to BLOCKER: the review said "no code change", so implementing anyway
+# would act against it, and the run goes to a human the way any unknown
+# decision does.
+_dismiss_reject() {
+  log "dismiss gate: DISMISS rejected ($1) — handling as BLOCKER"
+  state_event "$RUN_DIR" "$2" "reason=$1"
+  CR_DECISION="BLOCKER"
+  state_set "$RUN_DIR" "cycle_review_decision" "$CR_DECISION"
+}
+
+# dismiss_gate — S7, auto mode, CR_DECISION=DISMISS (issue #481). The cycle
+# review showed an audit finding to be a false positive: the task is done and
+# no code changes. Either exits 16 or returns with CR_DECISION=BLOCKER.
+#
+# server-state-guard: the open → closed-as-not-planned transition is taken only
+# for an issue whose body (fetched by the orchestrator at S1, not reported by
+# the agent) carries a finding marker — an issue an audit wrote. A human's
+# issue is never closed on the agent's word.
+#
+# Order (atomic-write): the GitHub close comes first; only once it holds is the
+# run finalized locally. A failed close leaves the run on the BLOCKER path, so
+# no "closed here, open on GitHub" half state exists. The close is idempotent
+# (finding_issue_close): an issue a human already closed gets no second comment.
+#
+# not_planned is what keeps it closed: finding_issues_index reads it as
+# dismissed, and an audit never reopens a dismissed finding.
+dismiss_gate() {
+  local cr_out="$RUN_DIR/01-cycle-review.out"
+  if ! finding_marker_present "$ISSUE_BODY"; then
+    _dismiss_reject not_a_finding dismiss_rejected
+    return 0
+  fi
+  local body
+  body=$(_situation_body "finding_dismissed" \
+    "Ajo totesi löydöksen vääräksi hälytykseksi ja sulki issuen tilaan *not planned*. Koodia ei muutettu, eikä auditointi avaa issueta uudelleen. Perustelu on alla olevassa cycle review -tulosteessa. Jos luokittelu on väärä, avaa issue uudelleen." \
+    "$cr_out" 0 prose)
+  # pipefail: the pipeline fails when the close does (_log_label_err only
+  # forwards its diagnostics into the run log).
+  if ! ( cd "$REPO_ROOT" && finding_issue_close "$OWNER_REPO" "$ISSUE_NUM" "$body" not_planned ) \
+       2>&1 | _log_label_err; then
+    _dismiss_reject close_failed dismiss_close_failed
+    return 0
+  fi
+  log "dismiss gate: #$ISSUE_NUM closed as not planned (finding false positive)"
+  state_event "$RUN_DIR" "situation_posted" "kind=finding_dismissed" "awaitable=0" || true
+
+  # Release the claim. The issue is closed, so a leftover reservation label
+  # stops nothing now — but a human who reopens the issue would find it never
+  # picked up, so say so in the log rather than fail a run that is done.
+  unclaim_issue "$REPO_ROOT" "$ISSUE_NUM" "$OWNER_REPO" "$SELF_PREASSIGNED"
+  [ "$IS_CONTINUE" = "1" ] && _remove_waiting_label
+  local labels
+  if ! labels=$(issue_label_names "$REPO_ROOT" "$ISSUE_NUM" "$OWNER_REPO" "$REMOTE_NAME") \
+     || printf '%s\n' "$labels" | grep -qx "$AUTO_CLAIMED_LABEL"; then
+    log "dismiss gate: could not verify $AUTO_CLAIMED_LABEL gone from #$ISSUE_NUM — remove it by hand if the issue is reopened"
+    state_event "$RUN_DIR" "dismiss_unclaim_unverified" || true
+  fi
+
+  # Finalize as cancelled (a status the view already classifies as cleanup),
+  # then tear the local artefacts down as the serialize gate does: there is no
+  # PR, so nothing else would. cleanup-run.sh archives the run-dir.
+  state_finalize "$RUN_DIR" "cancelled" "finding_dismissed"
+  state_event "$RUN_DIR" "finding_dismissed"
+  local cl_rc=0
+  "$SCRIPT_DIR/cleanup-run.sh" --repo "$REPO_ROOT" "$RUN_ID" --yes >&2 || cl_rc=$?
+  [ "$cl_rc" = 0 ] || log "dismiss gate: cleanup-run.sh exited $cl_rc — local artefacts may remain"
+  exit 16
+}
+
 # ===========================================================================
 # Review gate (S7) — between phase A and phase B
 # ===========================================================================
@@ -1576,6 +1655,8 @@ review_gate() {
     auto)
       # SERIALIZE (issue #338): exits 14/15, or falls through as PROCEED.
       [ "$CR_DECISION" = "SERIALIZE" ] && serialize_gate
+      # DISMISS (issue #481): exits 16, or falls through as BLOCKER.
+      [ "$CR_DECISION" = "DISMISS" ] && dismiss_gate
       if [ "$CR_DECISION" = "PROCEED" ]; then
         state_event "$RUN_DIR" "review_gate_auto_proceed"
         # A continue that now PROCEEDs clears the waiting label so the issue is
@@ -2027,6 +2108,20 @@ RUN_ISSUES_SITUATION_ARTIFACT_MAX="${RUN_ISSUES_SITUATION_ARTIFACT_MAX:-60000}"
 #                   wraps it in a code fence to keep monospace log formatting.
 _post_situation_to_issue() {
   local kind="$1"
+  local body
+  body=$(_situation_body "$@")
+  comment_issue "$REPO_ROOT" "$ISSUE_NUM" "$body" "$OWNER_REPO" "$REMOTE_NAME" || true
+  state_event "$RUN_DIR" "situation_posted" "kind=${kind}" "awaitable=${4:-0}" || true
+  return 0
+}
+
+# _situation_body <kind> <headline> [<artifact-file>] [<awaitable>]
+#                 [<artifact-mode>]
+# The situation report _post_situation_to_issue posts, on stdout, built from
+# the same arguments. Split out so a caller that posts through another write
+# (the DISMISS gate's finding_issue_close, issue #481) reports in the same shape.
+_situation_body() {
+  local kind="$1"
   local headline="$2"
   local artifact_file="${3:-}"
   local awaitable="${4:-0}"
@@ -2090,9 +2185,7 @@ _post_situation_to_issue() {
     fi
   fi
 
-  comment_issue "$REPO_ROOT" "$ISSUE_NUM" "$body" "$OWNER_REPO" "$REMOTE_NAME" || true
-  state_event "$RUN_DIR" "situation_posted" "kind=${kind}" "awaitable=${awaitable}" || true
-  return 0
+  printf '%s\n' "$body"
 }
 
 # _gh_for_labels — choose the gh-invocation flavour for label management.
