@@ -95,6 +95,11 @@ stateDiagram-v2
     S7_ReviewGate --> S7b_EnvBootstrap: auto + SERIALIZE rejected or edge write failed → PROCEED
     S7_ReviewGate --> [*]: auto + SERIALIZE #N accepted → blocked/serialized_behind_sibling (rc=14, no label)
     S7_ReviewGate --> [*]: auto + SERIALIZE #N accepted, unclaim unverified → blocked/serialize_unclaim_failed + needs-human (rc=15)
+    %% DISMISS (issue #481): accepted only for an issue whose body carries an
+    %% audit's run-issues:finding marker; the issue is closed as not planned
+    %% with the review's reasoning BEFORE the local finalize. A marker-less
+    %% DISMISS or a failed close takes the BLOCKER edge (rc=4).
+    S7_ReviewGate --> [*]: auto + DISMISS on a finding issue → closed not planned, cancelled/finding_dismissed (rc=16, no label)
     S7_ReviewGate --> [*]: auto + BLOCKER → blocked/cycle_review_BLOCKER + needs-human (rc=4)
     S7_ReviewGate --> S_AwaitingClarification: auto + NEEDS_CLARIFICATION (rc=11)
     S7_ReviewGate --> S_AwaitingReview: interactive (rc=10)

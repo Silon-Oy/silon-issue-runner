@@ -126,8 +126,9 @@ if [ -n "$RD" ] && [ -f "$RD/run.json" ]; then
 else
   bad A "run.json not found (live or archived)"
 fi
-[ -d "$REPO/.claude/worktrees" ] && ls "$REPO/.claude/worktrees" | grep -q 'issue-481' \
-  && bad A "worktree left behind"
+for wt in "$REPO"/.claude/worktrees/*issue-481*; do
+  [ -e "$wt" ] && bad A "worktree left behind: $wt"
+done
 [ "$FAIL" = 0 ] && echo "PASS A: finding issue → closed not planned, exit 16, no needs-human"
 
 # --- B: an issue without the marker is never closed --------------------------

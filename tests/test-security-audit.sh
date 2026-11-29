@@ -445,7 +445,7 @@ for q in 'Onko arvo oikea salaisuus' 'testidata' 'julkiseksi tarkoitettu avain' 
 done
 grep -qx '## Väärä hälytys' "$B" 2>/dev/null || bad N "body lacks the false-positive section"
 grep -q 'not planned' "$B" 2>/dev/null || bad N "body lacks the not-planned instruction"
-grep -q 'Kommentointi ennen sulkemista ei ole tarpeen' "$B" 2>/dev/null \
+grep -q 'kommentointi ennen sulkemista ei ole tarpeen' "$B" 2>/dev/null \
   && grep -q 'käynnistäisi ajon uudelleen' "$B" 2>/dev/null || bad N "body does not say a comment would restart the run"
 grep -q '`' "$B" 2>/dev/null || bad N "body lost its code spans"
 [ "$FAIL" = "$F0" ] && ok N "scanner finding filed, value masked"

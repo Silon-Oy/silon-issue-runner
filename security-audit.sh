@@ -454,7 +454,7 @@ Mitä vastaus tarkoittaa:
       extra="
 ## Väärä hälytys
 
-Jos osuma on väärä hälytys, ajo sulkee issuen tilaan *not planned* perustelunsa kanssa. Auditointi ei avaa sitä uudelleen, vaikka sama osuma löytyisi seuraavalla kierroksella.
+Jos osuma on väärä hälytys, ajo sulkee issuen tilaan *not planned* perustelunsa kanssa. Auditointi ei avaa sitä uudelleen, vaikka sama osuma löytyisi seuraavalla kierroksella. Jos suljet issuen itse, kommentointi ennen sulkemista ei ole tarpeen: kommentti avoimeen issueen käynnistäisi ajon uudelleen.
 " ;;
     osv-scanner)
       src_txt="osv-scanner (riippuvuuksien tunnetut haavoittuvuudet)"
