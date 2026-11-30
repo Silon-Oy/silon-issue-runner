@@ -16,6 +16,10 @@
 #   (d) teardown via cleanup-run.sh: the hook is invoked as `cleanup <run-id>`
 #       before the worktree is removed, and a FAILING cleanup hook is best-effort
 #       (teardown still completes, run-dir removed).
+#   (e) the hook sees RUN_ISSUES_DB_CLONE in its environment (issue #489):
+#       e1 the run.json db_clone value reaches the hook on the resume path;
+#       e2 with no clone the variable is set but empty, even when the caller's
+#          environment carries a stale value.
 #
 # The orchestrator cases drive orchestrate.sh in resume mode (PROCEED) so they
 # jump straight to phase_b (S7b -> S7c -> S8) without pick/claim. The worktree
@@ -278,6 +282,51 @@ echo "--- (d2) teardown w/ failing hook (rc=$RC_E) ---"; echo "$OUT_E" | grep -i
 echo "$OUT_E" | grep -q 'provision-test-env cleanup failed' \
   || { echo "FAIL (d2): failing cleanup not reported"; FAIL=1; }
 [ "$FAIL" = "0" ] && echo "PASS (d2) failing cleanup hook is best-effort, teardown completes"
+
+# ===========================================================================
+# (e) the hook receives RUN_ISSUES_DB_CLONE from its environment
+# ===========================================================================
+# The hook records `${RUN_ISSUES_DB_CLONE+set}` (set vs unset) and the value, so
+# an empty-but-set variable is distinguishable from a missing one.
+DBENV_LOG="$WORK/hook-db-clone.log"
+write_db_clone_hook() {
+  cat > "$1/.claude/provision-test-env.sh" <<SH
+#!/usr/bin/env bash
+printf '%s|%s\n' "\${RUN_ISSUES_DB_CLONE+set}" "\${RUN_ISSUES_DB_CLONE-}" > "$DBENV_LOG"
+exit 0
+SH
+  chmod +x "$1/.claude/provision-test-env.sh"
+}
+
+# e1: db_clone recorded in run.json -> the hook sees it (resume path).
+RID_E1="20260523-1706-issue-76"
+WT_E1="$WORK/wt-e1"; mkdir -p "$WT_E1/.claude"
+write_db_clone_hook "$WT_E1"
+RD_E1=$(seed_run "$RID_E1" 76 "$WT_E1")
+state_set "$RD_E1" "db_clone" "wp_run_e_clone"
+rm -f "$DBENV_LOG"
+set +e
+run_orch "$ORCH" --resume "$RD_E1" --decision PROCEED >/dev/null 2>&1
+set -e
+GOT_E1=$(cat "$DBENV_LOG" 2>/dev/null || echo "MISSING")
+[ "$GOT_E1" = "set|wp_run_e_clone" ] \
+  || { echo "FAIL (e1): hook saw '$GOT_E1' (want 'set|wp_run_e_clone')"; FAIL=1; }
+[ "$FAIL" = "0" ] && echo "PASS (e1) hook receives RUN_ISSUES_DB_CLONE from run.json db_clone"
+
+# e2: no db_clone -> exported empty; a stale caller value must not leak through.
+RID_E2="20260523-1707-issue-77"
+WT_E2="$WORK/wt-e2"; mkdir -p "$WT_E2/.claude"
+write_db_clone_hook "$WT_E2"
+RD_E2=$(seed_run "$RID_E2" 77 "$WT_E2")
+rm -f "$DBENV_LOG"
+set +e
+RUN_ISSUES_DB_CLONE="stale_from_caller" \
+  run_orch "$ORCH" --resume "$RD_E2" --decision PROCEED >/dev/null 2>&1
+set -e
+GOT_E2=$(cat "$DBENV_LOG" 2>/dev/null || echo "MISSING")
+[ "$GOT_E2" = "set|" ] \
+  || { echo "FAIL (e2): hook saw '$GOT_E2' (want 'set|' — set but empty)"; FAIL=1; }
+[ "$FAIL" = "0" ] && echo "PASS (e2) no clone -> RUN_ISSUES_DB_CLONE set but empty, no stale leak"
 
 echo "----------------------------------------"
 [ "$FAIL" -eq 0 ] && echo "provision-test-env: all passed" || echo "provision-test-env: FAILURES"

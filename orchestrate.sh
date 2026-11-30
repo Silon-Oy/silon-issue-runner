@@ -2744,7 +2744,11 @@ _run_env_install() {
 #     into the implementer's environment. Diagnostics go to stderr (or any
 #     non-KEY=VALUE stdout line, which is ignored);
 #   - static credentials (Postgres host/user/password) come from the existing
-#     machine-local env file (source_machine_env), never from the committed hook.
+#     machine-local env file (source_machine_env), never from the committed hook;
+#   - the hook receives RUN_ISSUES_DB_CLONE in its environment: the S5 clone
+#     name (DB_CLONE_VALUE, reloaded from run.json on resume/restart/continue).
+#     It is always set explicitly — empty means no clone — so a stale value
+#     inherited from the caller's environment never reaches the hook.
 #
 #   no hook / not executable -> no-op (benign skip), proceed.
 #   hook succeeds            -> collect KEY=VALUE, record keys in run.json,
@@ -2777,7 +2781,7 @@ run_provision_test_env() {
   set +e
   (
     cd "$WORKTREE_PATH"
-    "$hook" provision "$RUN_ID"
+    RUN_ISSUES_DB_CLONE="$DB_CLONE_VALUE" "$hook" provision "$RUN_ID"
   ) > "$prov_stdout" 2> "$prov_stderr"
   local prov_rc=$?
   set -e
