@@ -29,6 +29,7 @@ provision-test-env.sh cleanup   <run-id>     # teardown (cleanup-run.sh / auto-c
 |---|---|
 | **Työhakemisto** | worktreen juuri (CWD). Näin esim. `pnpm prisma` löytää schema-polun ja S7b:n asentaman `node_modules`-hakemiston. |
 | **`<run-id>`** | **Pakollinen eristysavain.** Hook johtaa resurssien nimet siitä (esim. `test_<run-id>`), jotta kaksi rinnakkaista ajoa ei törmää. Älä provisioi jaettua resurssia. |
+| **Ympäristö** | Hook saa ympäristöstään muuttujan **`RUN_ISSUES_DB_CLONE`**: vaiheen S5 db-clonen luoman kloonikannan nimen (jatkopoluilla luettuna ajon tilasta). Muuttuja asetetaan aina eksplisiittisesti; **tyhjä arvo = ei kloonia**. Hookin ei tarvitse eikä pidä lukea ajon `run.json`:ia itse. |
 | **stdout** | `KEY=VALUE`-rivit. Orkestraattori kerää ne ja injektoi implementerin ympäristöön. Useampi rivi tuetaan. Vain rivit joiden avain on validi shell-env-muuttujanimi (`^[A-Za-z_][A-Za-z0-9_]*$`) poimitaan. |
 | **stderr** | Diagnostiikka. Mikä tahansa muu (ei-`KEY=VALUE`) tuloste — myös stdoutiin eksynyt proosa — jätetään huomiotta. **Suosi stderriä diagnostiikalle.** |
 | **paluuarvo** | `0` = onnistui. `≠0` = ajo blokataan (`provision_test_env_failed`, ks. alla). |
@@ -96,7 +97,7 @@ mode="$1"; runid="$2"
 # Run-id-eristys: rinnakkaiset ajot saavat eri Valet-linkin/portin eivätkä törmää.
 slug="run-$(printf '%s' "$runid" | tr -c 'a-zA-Z0-9' '-')"
 host="$slug.test"                          # per-ajo Valet-domain
-url="https://$host"
+url="http://$host"                        # http, ei https: ks. huomautus alla
 wt="$PWD"                                  # CWD = worktreen juuri (S7c-sopimus)
 
 case "$mode" in
@@ -129,6 +130,19 @@ ENV
     ;;
 esac
 ```
+
+> **Kaksi rajoitusta, jotka hookin kirjoittajan on tiedettävä:**
+>
+> - **Env bootstrap (S7b) asentaa vain worktreen juuren riippuvuudet.** Se katsoo vain
+>   juuren `composer.lock`- ja `package.json`-tiedostoja (`lib/env-bootstrap.sh`). Teeman (tai muun
+>   alihakemiston) omat Composer- ja npm-riippuvuudet puuttuvat siis worktreestä, ja hookin
+>   on asennettava ne itse, jos sivusto tai sen build tarvitsee niitä (esim.
+>   `composer install -d "$wt/web/app/themes/<teema>"` ja `npm ci --prefix …`, diagnostiikka
+>   stderriin).
+> - **`valet secure` vaatii sudon**, jota orkestroitu ajo ei voi antaa: ihmistä ei ole
+>   vastaamassa salasanakyselyyn, ja ajo jäisi roikkumaan. Siksi esimerkki käyttää
+>   `http:`tä eikä `https:`ää. Jos sivusto vaatii HTTPS:n, varmenne on luotava etukäteen
+>   ajon ulkopuolella.
 
 > Sama invariantit kuin Postgres-esimerkissä: **run-id-eristys pakollinen** (eri ajo → eri
 > Valet-domain, ei jaettua serving-osoitetta), salaisuudet `source_machine_env`:stä, ja
