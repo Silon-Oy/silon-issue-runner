@@ -207,6 +207,13 @@ for repo in "${REPOS[@]}"; do
         summary+=("$repo #$issue: needs-human rc=15")
         consecutive_blocked=0
         ;;
+      16)
+        # A finding issue dismissed as a false positive (issue #481): closed as
+        # not planned with the review's reasoning — done, not a failure.
+        log "run #$started: issue #$issue dismissed as a false positive — closed as not planned"
+        summary+=("$repo #$issue: dismissed")
+        consecutive_blocked=0
+        ;;
       1|8)
         # Usage error or a missing dependency. Retrying cannot fix either, and
         # exit 8 means the preflight gate refused before touching anything.

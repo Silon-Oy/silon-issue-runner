@@ -55,7 +55,10 @@ comment_issue() {  # <repo> <N> <text> [<owner/repo>] [<remote>] — capture bod
 }
 
 # Extract _post_situation_to_issue and the artifact-max default from orchestrate.sh.
+# The body builder (_situation_body, issue #481) is extracted the same way.
 FN=$(awk '/^_post_situation_to_issue\(\) \{/{p=1} p{print} p&&/^\}/{exit}' "$ORCH")
+eval "$FN"
+FN=$(awk '/^_situation_body\(\) \{/{p=1} p{print} p&&/^\}/{exit}' "$ORCH")
 eval "$FN"
 # shellcheck disable=SC2034
 RUN_ISSUES_SITUATION_ARTIFACT_MAX=60000

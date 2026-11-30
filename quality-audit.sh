@@ -276,7 +276,7 @@ Auditoitu commit: \`$HEAD_SHA\` (\`$BASE_REF\`).
 ## Rajaukset
 
 - Vain tämä yksi löydös. Auditoinnin muut löydökset ovat omia issueitaan.
-- Jos löydös osoittautuu vääräksi, älä muuta koodia: kirjaa perustelu ja pysähdy. Ihminen sulkee issuen tilaan *not planned*, jolloin auditointi ei avaa sitä uudelleen.
+- Jos löydös osoittautuu vääräksi, älä muuta koodia: kirjaa perustelu. Ajo sulkee issuen tilaan *not planned*, jolloin auditointi ei avaa sitä uudelleen.
 
 $(finding_marker "$AUDIT_KIND" "$fp")
 EOF

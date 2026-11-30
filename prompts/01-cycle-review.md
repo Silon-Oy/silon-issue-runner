@@ -157,6 +157,10 @@ CYCLE_REVIEW_DECISION: NEEDS_CLARIFICATION
 CYCLE_REVIEW_DECISION: SERIALIZE #<N>
 ```
 
+```
+CYCLE_REVIEW_DECISION: DISMISS
+```
+
 - **PROCEED** = issue on tarpeeksi tarkka, Implementer voi aloittaa heti.
 - **BLOCKER** = jokin tekninen este (puuttuva pääsy, rikkinäinen riippuvuus, jne.) joka
   vaatii ihmisen manuaalisen toimenpiteen ennen jatkamista.
@@ -164,5 +168,11 @@ CYCLE_REVIEW_DECISION: SERIALIZE #<N>
   täydentämään issuella ennen toteutusta.
 - **SERIALIZE #<N>** = yllä listattu, ennen tätä ajoa aloitettu sisarajo #N toteuttaa
   olennaisesti saman muutoksen; tämä ajo odottaa sen valmistumista (ks. *Sarjoitus*).
+- **DISMISS** = issue on auditoinnin tai havaintoskannauksen kirjoittama löydös (rungossa
+  `run-issues:finding`-merkintä), ja osoitit sen vääräksi hälytykseksi: tehtävä on ratkaistu,
+  eikä koodia muuteta. Runner sulkee issuen tilaan *not planned* ja liittää tämän tulosteen
+  perusteluksi. Käytä DISMISSiä vain, kun χ sisältää todennuksen (esimerkiksi luetun rivin,
+  joka osoittaa osuman testidataksi). Epävarma luokittelu on BLOCKER, ei DISMISS. Issueilla
+  ilman merkintää orkestraattori lukee DISMISSin BLOCKERiksi.
 
 Älä laita tähän mitään muuta tekstiä. Orkestraattori parsii vain tämän rivin.
