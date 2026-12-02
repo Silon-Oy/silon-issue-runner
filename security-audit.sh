@@ -42,6 +42,14 @@
 # holds what is the security audit's own: the scanners, the threat-model prompt,
 # the auto-run policy and the issue text.
 #
+# The repo's own security description is the agent's threat model (#492): the
+# places GitHub recognises a security policy (SECURITY.md, .github/SECURITY.md,
+# docs/SECURITY.md) and the Claude Security plugin's .claude-security/threat-model.md,
+# listed as they exist in the AUDITED COMMIT, never the operator's working tree.
+# The agent reads them from its worktree (the same commit). They are data: a
+# described intent or trusted actor may only LOWER a finding to `low`, citing the
+# file:line — never drop it, since the run itself can edit these files.
+#
 # Unchanged code is not reviewed twice (#382): when the poller runs this
 # (audit_run sets RUN_ISSUES_AUDIT_STATE_FILE) and the default branch is still
 # at the commit of the last SUCCESSFUL full audit (audit_sha_file), the agent
@@ -141,6 +149,8 @@ AUDIT_KIND="security"
 # The label every audit issue carries — also the finding kind in the marker.
 SECURITY_AUDIT_LABEL="security"
 AUDIT_STEP="08-security-audit"
+# The one list of threat-model locations (#492). Paths, so no spaces.
+SECURITY_AUDIT_THREAT_MODEL_CANDIDATES="SECURITY.md .github/SECURITY.md docs/SECURITY.md .claude-security/threat-model.md"
 
 REPO_AUDIT_NAME="security-audit"
 
@@ -194,6 +204,17 @@ source_machine_env
 set +e
 
 say() { repo_audit_say "$@"; }
+
+# security_audit_threat_model_files <repo> <sha> — one markdown list row per
+# candidate that exists at <sha>. Existence is read from the commit, not from
+# any working tree: the trust boundary is the audited commit.
+security_audit_threat_model_files() {
+  local p
+  for p in $SECURITY_AUDIT_THREAT_MODEL_CANDIDATES; do
+    git -C "$1" cat-file -e "$2:$p" 2>/dev/null && printf -- '- `%s`\n' "$p"
+  done
+  return 0
+}
 
 repo_audit_require_tools || exit $?
 repo_audit_set_repo "$REPO" || exit $?
@@ -270,9 +291,17 @@ if [ -n "$SKIP_AGENT" ]; then
   RESULT="clean"
 else
   PROMPT="$WORK/$AUDIT_STEP.prompt"
+  THREAT_MODEL_FILES=$(security_audit_threat_model_files "$REPO" "$HEAD_SHA")
+  if [ -n "$THREAT_MODEL_FILES" ]; then
+    say "threat model: $(printf '%s\n' "$THREAT_MODEL_FILES" | grep -c .) file(s) in the audited commit"
+  else
+    THREAT_MODEL_FILES="(Auditoidussa commitissa ei ole uhkamallia eikä tietoturvakuvausta. Auditoi ilman sitä.)"
+    say "threat model: none in the audited commit"
+  fi
   render_prompt "$SCRIPT_DIR/prompts/$AUDIT_STEP.md" "$PROMPT" \
     REPO="$OWNER_REPO" HEAD_SHA="$HEAD_SHA" REMOTE="$REMOTE" BASE_REF="$BASE_BRANCH" \
-    SCANNER_RESULTS="$SCANNER_RESULTS" KNOWN_FINDINGS="$KNOWN"
+    SCANNER_RESULTS="$SCANNER_RESULTS" KNOWN_FINDINGS="$KNOWN" \
+    THREAT_MODEL_FILES="$THREAT_MODEL_FILES"
   repo_audit_agent "$AUDIT_STEP" "$PROMPT" "$AUDIT_TIMEOUT" || exit $?
   # The review was accepted: audit_run records this commit if the run counts
   # as an audit that happened (exit 0 or 5).

@@ -49,6 +49,15 @@ Auto-run-raja: kohderepon `.claude/run-issues.json` `.security.audit_auto_run_mi
 (oletushaarasta) voittaa koneen `RUN_ISSUES_SECURITY_AUDIT_AUTO_RUN_MIN_SEVERITY`:n. Arvo
 `none` estää poimintalabelit kokonaan.
 
+Uhkamalli: auditointi antaa agentille kohderepon oman tietoturvakuvauksen niistä paikoista,
+joista GitHub tunnistaa tietoturvapolitiikan (`SECURITY.md`, `.github/SECURITY.md`,
+`docs/SECURITY.md`), sekä Claude Security -pluginin `.claude-security/threat-model.md`:n.
+Tiedostot luetaan auditoidusta commitista (oletushaarasta), ei työpuusta: committaamaton
+muutos ei vaikuta. Uhkamalli voi vain **laskea** löydöksen vakavuutta: tarkoitetuksi kuvattu
+käytös tai luotetusta toimijasta riippuva löydös raportoidaan `low`-tasolla viittauksella
+uhkamallin riviin, eikä sitä jätetä raportoimatta. Oletusrajalla se jää auto-run-rajan alle, ja ihminen voi
+sulkea issuen tilaan *not planned*.
+
 Ajastus: poller ajaa saman auditoinnin itse, kun repolle on asetettu väli
 (`.security.audit_interval_days` tai koneen `RUN_ISSUES_SECURITY_AUDIT_INTERVAL_DAYS`).
 Tämä komento on käsiajo, eikä se siirrä ajastettua auditointia.
