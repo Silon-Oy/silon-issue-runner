@@ -336,11 +336,12 @@ merge_gate_verify_reason() {
 #   PRECONDITION: <met|not met|not shown> | <precondition and its file:line>
 #
 # printed as "<state>\t<text>", one per line, in answer order. The state is the
-# part before the first `|`, blanks squeezed, compared lower-cased; an unknown
-# state, or a line without `|` (then the whole rest is the text), reads as
-# "not shown" — fail-closed, since the caller keeps CONFIRMED only when every
-# state is "met". The text is cleaned by _merge_gate_verify_clean, so it holds
-# no tab and the separator stays unambiguous. No file or no lines: nothing.
+# part before the first `|`, backticks and asterisks dropped, blanks squeezed,
+# compared lower-cased; an unknown state, or a line without `|` (then the
+# whole rest is the text), reads as "not shown" — fail-closed, since
+# the caller keeps CONFIRMED only when every state is "met". The text is
+# cleaned by _merge_gate_verify_clean, so it holds no tab and the separator
+# stays unambiguous. No file or no lines: nothing.
 merge_gate_verify_preconditions() {
   local out="$1" line state text
   [ -s "$out" ] || return 0
@@ -348,7 +349,7 @@ merge_gate_verify_preconditions() {
     line="${line%$'\r'}"
     case "$line" in
       *'|'*)
-        state=$(printf '%s' "${line%%|*}" | tr '[:upper:]' '[:lower:]' | tr -s '[:space:]' ' ' | sed -e 's/^ //' -e 's/ $//')
+        state=$(printf '%s' "${line%%|*}" | tr -d '`*' | tr '[:upper:]' '[:lower:]' | tr -s '[:space:]' ' ' | sed -e 's/^ //' -e 's/ $//')
         text="${line#*|}" ;;
       *) state=""; text="$line" ;;
     esac
