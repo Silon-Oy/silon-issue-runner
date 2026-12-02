@@ -1079,17 +1079,12 @@ tikkiä: jos koneella on elävä ajo (`run.json`, tila `initialized`, host == t�
 ohitetaan — koodia ei liikuteta elävän ajon alta.
 
 **Arkistointivaihe (run-dirien elinkaari).** Asennuksen jälkeen tikki siirtää kunkin watchlistin
-repon **terminaalitilaiset, ikääntyneet ja PR:ttä vailla olevat** ajohakemistot pois aktiivisesta
-`.claude/run-issues/`-hakemistosta repo-kohtaiseen arkistoon `.claude/run-issues-archive/`. Run-dirit
-eivät ennen poistuneet koskaan itsestään, ja niiden määrä kasvatti jokaista skannausta joka luki
-hakemistoja tai issueita ajoa kohti (`scan_clean`, `status.sh`). Arkistointi **ei poista** mitään —
-ajohistoria säilyy levyllä, se vain lakkaa maksamasta kuumilla poluilla. Siirretään vain
-`completed`/`merged`-tila (elävä `initialized` sekä vastausta odottavat `blocked`/
-`awaiting_clarification` jätetään rauhaan), ja `completed`-ajo jonka PR on paikallisen tilan mukaan
-yhä auki suojataan (tarkistus tehdään ilman gh-kutsua). Ikäraja on `RUN_ISSUES_ARCHIVE_AFTER_DAYS`
-(oletus 30 vrk; `0` tai alle poistaa arkistoinnin käytöstä). Siirto on atominen `mv` samalla levyllä,
-idempotentti ja keskeytyskestävä. Tämä elää self-updatessa — ei pollerin kiintiökriittisessä tikissä —
-juuri siksi että se on jo tunnittainen ja idle-portitettu.
+repon **terminaalitilaiset, ikääntyneet ja PR:ttä vailla olevat** ajohakemistot
+`.claude/run-issues/`-hakemistosta arkistoon `.claude/run-issues-archive/`, jotta ne lakkaavat
+maksamasta kuumilla poluilla (`scan_clean`, `status.sh`). Arkistointi **ei poista** mitään, ja vain
+`completed`/`merged`-tila siirretään; auki olevan PR:n ajo suojataan ilman gh-kutsua. Ikäraja on
+`RUN_ISSUES_ARCHIVE_AFTER_DAYS` (oletus 30 vrk; `0` poistaa käytöstä). Siirto on atominen ja
+idempotentti, ja se elää self-updatessa, koska tikki on jo tunnittainen ja idle-portitettu.
 
 **Käyttöönotto** on sama kuin muillakin LaunchAgenteilla: `install.sh --with-launchagents` linkittää
 plistin ja **tulostaa** `launchctl bootstrap gui/<uid> <plist>` -komennon, jonka ajat käsin.
@@ -1104,6 +1099,11 @@ ei asennushetki** — samalla tavalla kuin `RUN_ISSUES_AUTO=1` (§7.3) siirtää
 katselmointiin. Kehittäjäkoneella tämä tarkoittaa: jokainen `main`iin mergetty commit ajautuu
 koneellesi tunnin sisällä. Jos et halua sitä, älä bootstrappaa self-update-agenttia — tai aja klooni
 submodulena, jolloin pull ohitetaan ja päivitys on eksplisiittinen pinnin nosto.
+
+**Käyttäytymismuutokset (#496):** commit, joka kytkee oletuksena päälle kohderepoissa näkyvää
+toimintaa, kantaa trailerin `Behavior-Change: <mitä ja miten pois>`. Tikki kirjaa uudet trailerit
+lokiin (`NOTICE behavior change: …`) ja `status.sh` näyttää ne
+(`docs/env-reference.md`: `RUN_ISSUES_NOTICE_DAYS`). Trailer ei pysäytä päivitystä.
 
 ### 7.11 Agentin kehotteeseen pääsevät vain kirjoitusoikeudellisten kommentit
 

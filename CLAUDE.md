@@ -455,7 +455,7 @@ virhe.** Tämä on koko listan kantava sääntö.
 | Riippuvuuslöydösten merge-label | oletus päällä; `dependency_auto_merge`: sama ketju | poimittava riippuvuuspäivitys odottaa käsin mergeä |
 | `REVIEW.md`-ehdotukset (`review-guide`) | oletus päällä, 7 vrk; `review_guide_interval_days: 0`: sama ketju | repo ei saa katselmointiohjetta; ehdotusta ei mergetä koskaan automaattisesti |
 
-Neljä sääntöä, jotka eivät näy taulukosta:
+Viisi sääntöä, jotka eivät näy taulukosta:
 
 - **Rikastus ei saa muuttaa lopputulosta, vain tarkkuutta.** `--github` nostaa
   `class_confidence`in ja tarkentaa syytä; yhden repon verkkovirhe → `repos_failed`, sen ajot
@@ -469,6 +469,10 @@ Neljä sääntöä, jotka eivät näy taulukosta:
   käynnistynyt: preflight ajetaan **ennen** yritys-eventtiä.
 - **`needs-human` on pidätyslippu.** Sen ollessa paikallaan vahti ohittaa ajon hiljaa (ei
   uudelleenkommentointia joka tikillä); kun ihminen poistaa sen, ajo re-armataan.
+- **Poikkeus oletuksesta ilmoitetaan commitissa.** Commit, joka kytkee oletuksena päälle uuden
+  kohderepoihin näkyvän toiminnan (issueiden, kommenttien, labelien, PR:ien tai ajojen luonti),
+  kantaa trailerin `Behavior-Change: <mitä runner nyt tekee oletuksena ja miten sen kytkee pois>`.
+  Itsepäivitys nostaa sen operaattorin koneelle (`lib/behavior-notice.sh`).
 
 Ohjaamon toimintopalvelu delegoi viisi toimintoa `execve`llä olemassa oleville skripteille —
 **ei riviäkään uutta purku-, merge- tai restart-logiikkaa**, eikä Python koske gh:hun tai

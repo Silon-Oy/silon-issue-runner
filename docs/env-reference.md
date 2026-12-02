@@ -223,7 +223,7 @@ ohitetaan, joten tiedostosiirrot eivät kilpaile ajavan orkestraattorin kanssa) 
 
 | Muuttuja | Oletus | Vaikutus |
 |---|---|---|
-| `RUN_ISSUES_SELF_UPDATE` | `1` | `0` = ohita tikki (kill-switch). Luetaan `poller.env`istä |
+| `RUN_ISSUES_SELF_UPDATE` | `1` | `0` = ohita tikki (kill-switch), myös käyttäytymismuutosten skannaus (#496). Luetaan `poller.env`istä |
 | `RUN_ISSUES_ARCHIVE_AFTER_DAYS` | `30` | Ikäraja (vrk), jonka ylittävä terminaalitilainen + PR:tön run-dir siirretään `.claude/run-issues-archive/`iin arkistointivaiheessa (#128, `lib/archive.sh`). `0` tai alle poistaa arkistoinnin käytöstä (kill-switch samalla perusteella kuin muut portit — uusi vaihe ei saa olla syy siihen, ettei tikki toimi). Luetaan `poller.env`istä |
 | `RUN_ISSUES_SELF_UPDATE_INSTALL` | *(pakettijuuren `install.sh`)* | **Testien injektiopiste** asennusvaiheen kutsulle, `RUN_EPIC_ORCHESTRATE`-mallin mukaan. Ei käyttäjäkonfiguraatio |
 | `RUN_ISSUES_HOME` | *(scriptin oma `SCRIPT_DIR`)* | Pakettijuuri, johon git-operaatiot, versiorivi ja asennusvaihe kohdistuvat. Testien injektiopiste, luetaan vain ympäristöstä |
@@ -242,6 +242,7 @@ ohitetaan, joten tiedostosiirrot eivät kilpaile ajavan orkestraattorin kanssa) 
 | `RUN_ISSUES_STATUS_DETAIL_TTL` | `86400` | **Vain `--github` (#125).** Per-merkintä-TTL suljettujen issueiden detail-luvuille (`status_github_issue_detail`: tila, sulkusyy, otsikko, labelit). Toisin kuin owner-laajuinen `CACHE_TTL`, joka koskee PR/issue/epic-listoja, detail on **terminaalitilan** tieto ⇒ se **kannetaan cache-missin yli** ja luetaan uudelleen vasta kun merkinnän `fetched_epoch` on tätä vanhempi. Vakaassa tilassa poistaa ~318 turhaa `gh issue view` -kutsua per päivitys (mitattu Studiolla). `0` poistaa carry-forwardin (detail luetaan joka missillä). Aikaleimaton legacy-merkintä käsitellään vanhentuneena (kertaluontoinen luku deployn jälkeen). `--no-cache` ohittaa carry-forwardin kokonaan |
 | `RUN_ISSUES_STATUS_HUMAN_QUEUE_PAGES` | `5` | **Vain `--github` (#414).** Sivukatto `human_queue`-sweepin REST-listauksille (avoimet PR:t per repo, tapahtumat per jonossa oleva PR, kommentit per `needs-human`-PR), 100 riviä sivulla. Katon täyttävä PR-listaus merkitsee repon `human_queue.repos_truncated`-listaan; katkennut tapahtumaluku palaa luontiaikaan (`waiting_source: "created"`). Katkennut kommenttiluku jättää `held`-kentän pois. Virheellinen tai `0` ⇒ oletus |
 | `RUN_ISSUES_LOG_DIR` | *(kuten pollerit)* | Hakemisto, josta `audit_results[]` (#373) lukee auditointien tila- ja tulostiedostot. Vain luku |
+| `RUN_ISSUES_NOTICE_DAYS` | `30` | Ikkuna (vrk), jonka sisällä koneelle tulleet käyttäytymismuutosten ilmoitukset näkyvät: `--human`-osio `KÄYTTÄYTYMISMUUTOKSET` ja JSONin top-level `notices[]` (#496). Ilmoitukset kirjoittaa `self-update.sh` lokihakemiston tiedostoon `.behavior-notices.jsonl` (tila: `.behavior-notice-head`, `lib/behavior-notice.sh`). Kelvoton arvo ⇒ oletus |
 | `RUN_ISSUES_HOME` | *(scriptin oma hakemisto)* | Testien injektiopiste, luetaan vain ympäristöstä |
 
 `--github` lukee myös PR-vahdin togglet (`PR_WATCH_ENABLE_CONFLICT_RESOLUTION`,
