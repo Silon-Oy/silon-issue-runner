@@ -280,6 +280,8 @@ merge_gate_format_findings() {
 # ----- Finding verification (issue #474) -----------------------------------
 # A verifier (an agent told to disprove one finding) ends its answer with
 #
+#   PRECONDITION: <state> | <text>               (security audit only, #493;
+#                                                 zero or more, before the result)
 #   VERIFY_REASON: <one line, the evidence>      (optional, before the result)
 #   VERIFY_RESULT: <verdict>
 #
@@ -305,19 +307,56 @@ merge_gate_verify_verdict() {
   return 0
 }
 
-# merge_gate_verify_reason <out-file> — the last VERIFY_REASON line's text on
-# one line: CR stripped, `|` and tabs replaced (the reason is stored next to a
-# `|`-separated finding row), cut to MERGE_GATE_VERIFY_REASON_MAX characters.
-# Nothing when there is none.
-merge_gate_verify_reason() {
-  local out="$1" r
-  [ -s "$out" ] || return 0
-  r=$(sed -nE 's/^[[:space:]`*]*VERIFY_REASON:[[:space:]]*(.*)$/\1/p' "$out" 2>/dev/null | tail -n 1)
-  r=$(printf '%s' "$r" | tr -d '\r' | tr '|\t' '/ ' | sed -e 's/[[:space:]`*]*$//')
+# _merge_gate_verify_clean <text> — one verifier line made safe to store: CR
+# stripped, `|` and tabs replaced (the text is stored next to `|`-separated
+# finding rows and in tab-separated files), trailing blanks, backticks and
+# asterisks dropped, cut to MERGE_GATE_VERIFY_REASON_MAX characters (a bad
+# value reads as 300). The one cleaning rule of VERIFY_REASON and PRECONDITION.
+_merge_gate_verify_clean() {
+  local r
+  r=$(printf '%s' "$1" | tr -d '\r' | tr '|\t' '/ ' | sed -e 's/[[:space:]`*]*$//')
   local max="$MERGE_GATE_VERIFY_REASON_MAX"
   case "$max" in ''|*[!0-9]*) max=300 ;; esac
   if [ "${#r}" -gt "$max" ]; then r="${r:0:$max}..."; fi
   printf '%s' "$r"
+}
+
+# merge_gate_verify_reason <out-file> — the last VERIFY_REASON line's text on
+# one line, cleaned by _merge_gate_verify_clean. Nothing when there is none.
+merge_gate_verify_reason() {
+  local out="$1" r
+  [ -s "$out" ] || return 0
+  r=$(sed -nE 's/^[[:space:]`*]*VERIFY_REASON:[[:space:]]*(.*)$/\1/p' "$out" 2>/dev/null | tail -n 1)
+  _merge_gate_verify_clean "$r"
+}
+
+# merge_gate_verify_preconditions <out-file> — every PRECONDITION line of a
+# security finding's verifier answer (issue #493):
+#
+#   PRECONDITION: <met|not met|not shown> | <precondition and its file:line>
+#
+# printed as "<state>\t<text>", one per line, in answer order. The state is the
+# part before the first `|`, blanks squeezed, compared lower-cased; an unknown
+# state, or a line without `|` (then the whole rest is the text), reads as
+# "not shown" — fail-closed, since the caller keeps CONFIRMED only when every
+# state is "met". The text is cleaned by _merge_gate_verify_clean, so it holds
+# no tab and the separator stays unambiguous. No file or no lines: nothing.
+merge_gate_verify_preconditions() {
+  local out="$1" line state text
+  [ -s "$out" ] || return 0
+  while IFS= read -r line; do
+    line="${line%$'\r'}"
+    case "$line" in
+      *'|'*)
+        state=$(printf '%s' "${line%%|*}" | tr '[:upper:]' '[:lower:]' | tr -s '[:space:]' ' ' | sed -e 's/^ //' -e 's/ $//')
+        text="${line#*|}" ;;
+      *) state=""; text="$line" ;;
+    esac
+    case "$state" in met|'not met'|'not shown') ;; *) state='not shown' ;; esac
+    text="${text#"${text%%[![:space:]]*}"}"
+    printf '%s\t%s\n' "$state" "$(_merge_gate_verify_clean "$text")"
+  done < <(sed -nE 's/^[[:space:]`*]*PRECONDITION:[[:space:]`*]*(.*)$/\1/p' "$out" 2>/dev/null)
+  return 0
 }
 
 # merge_gate_format_verified <rows> — a Markdown list for a PR comment of the

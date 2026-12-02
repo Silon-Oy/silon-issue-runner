@@ -21,6 +21,15 @@
 #      allowed login as assignee (pick_assignee_route, issue #374): the issue
 #      is written by the runner's own identity, which the list does not name.
 #
+# With RUN_ISSUES_AUDIT_VERIFY=1 (the poller sets it) each agent finding is
+# first handed to a verifier (repo_audit_verify, prompts/13-finding-verify.md).
+# For a security finding the verifier lists the attack's preconditions as
+# PRECONDITION lines (met / not met / not shown, issue #493): CONFIRMED stays
+# confirmed only when at least one is listed and every one is "met"; otherwise
+# the finding is filed as UNSURE — the `security` label only, no assignee and a
+# note. The issue body lists the preconditions with their states, so a human
+# sees which condition to check. Scanner findings are not verified.
+#
 # Dependency findings are one issue per package VERSION, not per advisory
 # (#397, lib/dependency-findings.sh): one upgrade fixes them all, so one issue
 # lists every advisory id of `<ecosystem>/<package>@<version>`, the most severe

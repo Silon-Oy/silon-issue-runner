@@ -196,16 +196,25 @@ repo_audit_agent() {
 #   REFUTED   → dropped from FINDINGS and logged
 #   UNSURE    → kept, and listed in $WORK/verify.unsure: repo_audit_apply files
 #               it with the kind's label only, no assignee, and a note
+# A security finding's verifier also lists the attack's preconditions
+# (PRECONDITION lines, issue #493). CONFIRMED stays confirmed only when there
+# is at least one and every one is "met"; otherwise it reads as UNSURE (one log
+# line with the location). The preconditions of every kept security finding
+# are stored for repo_audit_apply, which lists them in the issue body:
+#   $WORK/verify.rows           <n>\t<finding row>
+#   $WORK/verify.preconditions  <n>\t<state>\t<text>
 # A launch failure, a timeout or an unparseable answer reads as UNSURE, never
 # REFUTED: a finding must not vanish because its verifier did. Scanner rows are
 # deterministic tool output and pass unverified. Every verifier runs under the
 # same read-only gate as the audit agent: rc 3 rejects the whole audit.
 repo_audit_verify() {
   local kind="$1" row rest sev conf loc desc i=0 rc verdict prompt step kept=""
-  local n_conf=0 n_ref=0 n_uns=0
+  local n_conf=0 n_ref=0 n_uns=0 pre
   local timeout="${RUN_ISSUES_AUDIT_VERIFY_TIMEOUT:-600}"
   local template="$_REPO_AUDIT_DIR/../prompts/13-finding-verify.md"
   : > "$WORK/verify.unsure"
+  : > "$WORK/verify.rows"
+  : > "$WORK/verify.preconditions"
   [ "${RUN_ISSUES_AUDIT_VERIFY:-0}" = 1 ] || return 0
   while IFS= read -r row; do
     [ -n "$row" ] || continue
@@ -220,6 +229,7 @@ repo_audit_verify() {
     step="13-finding-verify-$i"
     prompt="$WORK/$step.prompt"
     verdict=""
+    pre=""
     if render_prompt "$template" "$prompt" \
          REPO="$OWNER_REPO" HEAD_SHA="$HEAD_SHA" AUDIT_KIND="$kind" \
          FINDING_SEVERITY="$sev" FINDING_CONFIDENCE="$conf" \
@@ -229,10 +239,22 @@ repo_audit_verify() {
       repo_audit_readonly_check "finding verifier" || return 3
       if [ "$rc" -eq 0 ]; then
         verdict=$(merge_gate_verify_verdict "$WORK/$step.out" CONFIRMED,REFUTED,UNSURE)
+        [ "$kind" = security ] && pre=$(merge_gate_verify_preconditions "$WORK/$step.out")
       fi
       [ -n "$verdict" ] || repo_audit_say "finding verifier gave no result (rc=$rc; 127 = did not start, 124 = timeout) — read as UNSURE: $loc"
     else
       repo_audit_say "cannot render the verifier prompt — read as UNSURE: $loc"
+    fi
+    # The one place of the rule: a security CONFIRMED needs every precondition
+    # "met", and at least one listed (issue #493).
+    if [ "$kind" = security ] && [ "$verdict" = CONFIRMED ] \
+       && { [ -z "$pre" ] || printf '%s\n' "$pre" | grep -qv $'^met\t'; }; then
+      verdict=UNSURE
+      repo_audit_say "security finding CONFIRMED but a precondition is not met/not shown (or none listed) — read as UNSURE: $loc"
+    fi
+    if [ -n "$pre" ] && [ "$verdict" != REFUTED ]; then
+      printf '%s\t%s\n' "$i" "$row" >> "$WORK/verify.rows"
+      printf '%s\n' "$pre" | awk -v n="$i" '{ print n "\t" $0 }' >> "$WORK/verify.preconditions"
     fi
     case "${verdict:-UNSURE}" in
       CONFIRMED)
@@ -248,6 +270,24 @@ repo_audit_verify() {
   FINDINGS="${kept%$'\n'}"
   [ "$i" -gt 0 ] && repo_audit_say "verified: $n_conf confirmed, $n_ref refuted, $n_uns unsure"
   return 0
+}
+
+# _repo_audit_preconditions_section <row> — the issue body section listing the
+# preconditions repo_audit_verify stored for the finding row (issue #493),
+# with a leading blank line; nothing when there are none. The row is matched
+# whole, never as a substring.
+_repo_audit_preconditions_section() {
+  local row="$1" n lines
+  [ -s "${WORK:-}/verify.preconditions" ] || return 0
+  n=$(awk -F'\t' -v r="$row" '{ k = $1; sub(/^[^\t]*\t/, "") } $0 == r { print k; exit }' "$WORK/verify.rows")
+  [ -n "$n" ] || return 0
+  lines=$(awk -F'\t' -v n="$n" '$1 == n {
+      w = ($2 == "met") ? "täyttyy" : ($2 == "not met") ? "ei täyty" : "ei näytetty"
+      t = $3; for (i = 4; i <= NF; i++) t = t " " $i
+      printf "- **%s** (%s) — %s\n", w, $2, t
+    }' "$WORK/verify.preconditions")
+  [ -n "$lines" ] || return 0
+  printf '\n\n### Hyödynnettävyyden esiehdot\n\nRiippumaton tarkistus luetteli esiehdot, joiden on täytyttävä, jotta haavoittuvuus on hyödynnettävissä. Vain kaikkien täyttyessä löydös katsotaan vahvistetuksi.\n\n%s\n' "$lines"
 }
 
 # REPO_AUDIT_UNSURE_NOTE — prepended to the body of an UNSURE finding's issue.
@@ -321,6 +361,7 @@ repo_audit_apply() {
     else
       title=$("$title_fn" "$sev" "$loc" "$desc")
       body=$("$body_fn" "$sev" "$conf" "$loc" "$desc" "$source" "$fp")
+      body="$body$(_repo_audit_preconditions_section "$row")"
       [ "$unsure" = 1 ] && body="$REPO_AUDIT_UNSURE_NOTE
 
 $body"

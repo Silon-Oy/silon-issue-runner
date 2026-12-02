@@ -523,7 +523,7 @@ auditoinnin (exit 3). Skannerien löydöksiä ei tarkisteta, koska ne ovat deter
 
 | Muuttuja | Oletus | Vaikutus |
 |---|---|---|
-| `RUN_ISSUES_AUDIT_VERIFY` | `0` (poller: `1`) | `1` = löydökset tarkistetaan. Auditointiskriptit ovat oletuksena pois päältä; poller nostaa arvon `1`:ksi auditointisessiolle, ja `poller.env` voi viedä `RUN_ISSUES_AUDIT_VERIFY=0` kytkeäkseen sen pois |
+| `RUN_ISSUES_AUDIT_VERIFY` | `0` (poller: `1`) | `1` = löydökset tarkistetaan. Auditointiskriptit ovat oletuksena pois päältä; poller nostaa arvon `1`:ksi auditointisessiolle, ja `poller.env` voi viedä `RUN_ISSUES_AUDIT_VERIFY=0` kytkeäkseen sen pois. Tietoturvalöydöksen `CONFIRMED` pysyy vahvistettuna vain, kun tarkastaja merkitsee jokaisen hyödynnettävyyden esiehdon tilaan `met` (`PRECONDITION`-rivit). Muuten löydös kirjataan epävarmana, ja esiehdot näkyvät issuessa |
 | `RUN_ISSUES_AUDIT_VERIFY_TIMEOUT` | `600` | Yhden tarkastajakutsun aikakatto sekunteina |
 | `RUN_ISSUES_CLAUDE_MODEL_FINDING_VERIFY`, `RUN_ISSUES_CLAUDE_EFFORT_FINDING_VERIFY` | *(tyhjä)* = yleinen asetus | Tarkastajan malli ja effort (`RUN_ISSUES_CLAUDE_MODEL_<VAIHE>`). Koskee myös koodikatselmusportin löydösten tarkastajaa (`19-gate-finding-verify`, #474) |
 

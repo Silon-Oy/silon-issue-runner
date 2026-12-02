@@ -52,12 +52,33 @@ näytön perusteella.
    - `CONFIRMED`, kun koodi osoittaa löydöksen todeksi etkä löydä sitä kumoavaa näyttöä.
    - `UNSURE` aina, kun et pysty ratkaisemaan kumpaankaan suuntaan varmasti — esimerkiksi
      kun ratkaisu riippuu ajonaikaisesta konfiguraatiosta tai koodista, jota et näe.
+4. **Vain kun auditoinnin laji on `security`:** luettele hyökkäyspolun esiehdot, eli ehdot,
+   joiden on täytyttävä, jotta haavoittuvuus on hyödynnettävissä. Esiehtoja ovat esimerkiksi
+   hyökkääjän rooli tai kirjautuminen, reitin julkisuus, ajonaikainen konfiguraatio ja
+   syötteen alkuperä. Merkitse kukin tilaan:
+   - `met`, kun koodi osoittaa ehdon täyttyvän
+   - `not met`, kun koodi osoittaa, ettei ehto täyty
+   - `not shown`, kun et näe koodista, täyttyykö ehto.
+
+   `CONFIRMED` edellyttää, että esiehtoja on vähintään yksi ja jokainen niistä on `met`. Jos
+   yksikin on `not met` tai `not shown` tai esiehtoja ei ole lueteltu, runner käsittelee
+   tuloksen `UNSURE`na. Esiehdot kirjoitetaan issueen, jotta ihminen näkee, mikä ehto on
+   tarkistettava. Muissa lajeissa esiehtorivejä ei tarvita.
 
 ## Lopetuksen muoto (kiinteä, ajaja jäsentää sen)
 
 Kirjoita lyhyt perustelu. Jokainen väite viittaa koodiin muodossa `tiedosto:rivi`
 (polku repon juuresta), jotta ihminen voi tarkistaa sen. **Älä koskaan kirjoita salaisuuden
 arvoa perusteluun.**
+
+Jos auditoinnin laji on `security`, kirjoita perustelun jälkeen ja ennen tulosriviä yksi rivi
+per esiehto:
+
+```
+PRECONDITION: <met|not met|not shown> | <esiehto ja näyttö muodossa tiedosto:rivi>
+```
+
+Muu tila kuin nämä kolme luetaan tilaksi `not shown`.
 
 Viimeinen rivi on **täsmälleen** yksi seuraavista:
 

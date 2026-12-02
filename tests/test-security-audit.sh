@@ -52,6 +52,13 @@
 #                            the worktree rejects the audit (exit 3, no write);
 #                            scanner rows are not verified; off => no verifier
 #                            call; --dry-run marks [unsure]
+#  V11-V15) preconditions (#493) -> all "met": pickup labels and route as
+#                            before, the body lists them; one "not shown":
+#                            security label only, no assignee, the note, the
+#                            list, a log line with the location and the summary
+#                            counts it unsure; CONFIRMED without preconditions
+#                            or with an unknown state reads as UNSURE; the
+#                            parser cleans the text like VERIFY_REASON
 #
 # Run: bash tests/test-security-audit.sh
 
@@ -165,7 +172,7 @@ case "\$*" in
         exit 0 ;;
       esac
     done
-    printf 'Looks real: src/a.php:1\nVERIFY_RESULT: CONFIRMED\n'
+    printf 'Looks real: src/a.php:1\nPRECONDITION: met | reachable from a public route src/a.php:1\nVERIFY_RESULT: CONFIRMED\n'
     exit 0 ;;
 esac
 echo AUDIT >> "$WORK/calls.log"
@@ -723,7 +730,7 @@ verifier_fails V5 "result not on the last line" 'VERIFY_RESULT: REFUTED\nmore te
 for v in V6 V7; do   # a verifier that moves HEAD / dirties the worktree
   setup "$v"
   printf '%s\nMERGE_GATE_RESULT: FINDINGS\n' "$F_HIGH" > "$WORK/review.txt"
-  printf 'VERIFY_RESULT: CONFIRMED\n' > "$WORK/verify/xss.txt"
+  printf 'PRECONDITION: met | public route src/a.php:1\nVERIFY_RESULT: CONFIRMED\n' > "$WORK/verify/xss.txt"
   if [ "$v" = V6 ]; then
     echo 'git -c user.email=t@t.t -c user.name=t commit -q --allow-empty -m moved' > "$WORK/verify/xss.sh"
   else
@@ -764,6 +771,67 @@ AUDIT_ENV="$VON" run_audit --dry-run
 if [ "$RC" = 0 ] && [ "$(writes)" = 0 ] && grep -q '^create \[security\] \[unsure\]' <<<"$OUT"; then ok V10 "dry run shows the unsure plan"
 else show V10; bad V10 "rc $RC, $(writes) write(s), plan not '[security] [unsure]'"; fi
 done_case
+setup V11  # every precondition met: confirmed, routed, the body lists them
+printf '%s\nMERGE_GATE_RESULT: FINDINGS\n' "$F_HIGH" > "$WORK/review.txt"
+printf 'Real.\nPRECONDITION: met | anonymous user reaches src/a.php:1\nPRECONDITION: met | q is request input src/a.php:1\nVERIFY_RESULT: CONFIRMED\n' > "$WORK/verify/xss.txt"
+jq -n --arg p "$REPO" '{repos: [{path: $p, labels: ["auto-run"], assignees: ["bot-a"]}]}' > "$WORK/wl.json"
+WL="$WORK/wl.json" AUDIT_ENV="$VON" run_audit
+F1=$FAIL
+[ "$RC" = 0 ] || { show V11; bad V11 "rc $RC, want 0"; }
+grep -qx auto-run "$WORK/created/100.labels" 2>/dev/null || bad V11 "the confirmed finding lost its pickup label"
+grep -qx bot-a "$WORK/created/100.assignees" 2>/dev/null || bad V11 "the confirmed finding lost its route"
+grep -q 'Tarkistus:' "$WORK/created/100.body" 2>/dev/null && bad V11 "a confirmed finding carries the unsure note"
+grep -q '### Hyödynnettävyyden esiehdot' "$WORK/created/100.body" 2>/dev/null || bad V11 "no precondition section"
+grep -qF -- '- **täyttyy** (met) — anonymous user reaches src/a.php:1' "$WORK/created/100.body" 2>/dev/null || bad V11 "the first precondition is not listed"
+grep -qF -- '- **täyttyy** (met) — q is request input src/a.php:1' "$WORK/created/100.body" 2>/dev/null || bad V11 "the second precondition is not listed"
+grep -q 'verified: 1 confirmed, 0 refuted, 0 unsure' <<<"$OUT" || bad V11 "summary is not 1 confirmed"
+[ "$FAIL" = "$F1" ] && ok V11 "all preconditions met: confirmed, listed in the body"
+done_case
+
+setup V12  # one precondition not shown: filed as unsure, with the list
+printf '%s\nMERGE_GATE_RESULT: FINDINGS\n' "$F_HIGH" > "$WORK/review.txt"
+printf 'Real.\nPRECONDITION: met | q is request input src/a.php:1\nPRECONDITION: not shown | the route is public, depends on server config\nVERIFY_RESULT: CONFIRMED\n' > "$WORK/verify/xss.txt"
+jq -n --arg p "$REPO" '{repos: [{path: $p, labels: ["auto-run"], assignees: ["bot-a"]}]}' > "$WORK/wl.json"
+WL="$WORK/wl.json" AUDIT_ENV="$VON" run_audit
+F1=$FAIL
+[ "$RC" = 0 ] || { show V12; bad V12 "rc $RC, want 0"; }
+[ "$(cat "$WORK/created/100.labels" 2>/dev/null)" = security ] || bad V12 "labels '$(tr '\n' ',' < "$WORK/created/100.labels" 2>/dev/null)', want security only"
+[ ! -e "$WORK/created/100.assignees" ] || bad V12 "the downgraded finding was routed"
+grep -q '^> \*\*Tarkistus:\*\*' "$WORK/created/100.body" 2>/dev/null || bad V12 "no unsure note"
+grep -qF -- '- **ei näytetty** (not shown) — the route is public, depends on server config' "$WORK/created/100.body" 2>/dev/null || bad V12 "the not-shown precondition is not listed"
+grep -qF -- '- **täyttyy** (met) — q is request input src/a.php:1' "$WORK/created/100.body" 2>/dev/null || bad V12 "the met precondition is not listed"
+grep -qF '<!-- run-issues:finding kind=security' "$WORK/created/100.body" 2>/dev/null || bad V12 "the marker is lost"
+grep -q 'precondition is not met/not shown.*read as UNSURE: src/a.php:1' <<<"$OUT" || bad V12 "no downgrade log line with the location"
+grep -q 'verified: 0 confirmed, 0 refuted, 1 unsure' <<<"$OUT" || bad V12 "summary does not count it unsure"
+[ "$FAIL" = "$F1" ] && ok V12 "a precondition not shown: filed as unsure with the list"
+done_case
+
+precondition_unsure() { # <label> <what> <reply>
+  setup "$1"
+  printf '%s\nMERGE_GATE_RESULT: FINDINGS\n' "$F_HIGH" > "$WORK/review.txt"
+  printf '%b' "$3" > "$WORK/verify/xss.txt"
+  AUDIT_ENV="$VON" run_audit
+  if [ "$RC" = 0 ] && [ "$(cat "$WORK/created/100.labels" 2>/dev/null)" = security ] \
+     && grep -q 'Tarkistus:' "$WORK/created/100.body" \
+     && grep -q 'verified: 0 confirmed, 0 refuted, 1 unsure' <<<"$OUT"; then
+    ok "$1" "$2: read as unsure"
+  else show "$1"; bad "$1" "$2: rc $RC, labels '$(tr '\n' ',' < "$WORK/created/100.labels" 2>/dev/null)'"; fi
+  done_case
+}
+precondition_unsure V13 "CONFIRMED without preconditions" 'Real.\nVERIFY_RESULT: CONFIRMED\n'
+precondition_unsure V14 "an unknown precondition state" 'PRECONDITION: met | a\nPRECONDITION: maybe | b\nVERIFY_RESULT: CONFIRMED\n'
+
+# V15: the parser, sourced — same cleaning as VERIFY_REASON, unknown -> not shown.
+F1=$FAIL
+P15=$(mktemp -d)
+printf 'PRECONDITION: met | a|b\tc\r\n**PRECONDITION:** Not  Met | x\nPRECONDITION: maybe | y\nPRECONDITION: no sep\nPRECONDITION: met | %s\n' "$(printf 'z%.0s' $(seq 1 20))" > "$P15/out"
+got=$( . "$HERE/../lib/merge-gate.sh"; MERGE_GATE_VERIFY_REASON_MAX=10; merge_gate_verify_preconditions "$P15/out" )
+want=$(printf 'met\ta/b c\nnot met\tx\nnot shown\ty\nnot shown\tno sep\nmet\tzzzzzzzzzz...')
+[ "$got" = "$want" ] || bad V15 "parser output '$got', want '$want'"
+got=$( . "$HERE/../lib/merge-gate.sh"; merge_gate_verify_preconditions "$P15/missing" )
+[ -z "$got" ] || bad V15 "a missing file printed '$got'"
+rm -rf "$P15"
+[ "$FAIL" = "$F1" ] && ok V15 "precondition parser"
 [ "$FAIL" = "$F0" ] && ok V "finding verification"
 
 # ===========================================================================

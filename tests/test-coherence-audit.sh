@@ -21,7 +21,8 @@
 #   I) first run without a cursor: the window is the interval (repo setting wins)
 #   J) first run without a cursor and without a repo setting: the watchlist
 #      entry's coherence_audit_interval_days wins over the environment (#373)
-#   V) finding verification (#394, RUN_ISSUES_AUDIT_VERIFY=1): CONFIRMED filed,
+#   V) finding verification (#394, RUN_ISSUES_AUDIT_VERIFY=1): CONFIRMED filed
+#      (without PRECONDITION lines too: that rule is security's, #493),
 #      REFUTED dropped and logged, UNSURE filed with a note; a failing verifier
 #      (rc 1, rc 124, unparseable) reads as UNSURE; a verifier that dirties the
 #      worktree rejects the audit (exit 3, no write, cursor unchanged); off =>
@@ -423,6 +424,10 @@ AUDIT_ENV="$VON" run_audit; AUDIT_ENV=""
 grep -q 'finding refuted by verifier: lib/c.sh:1' <<<"$OUT" || bad V1 "the refuted finding is not logged"
 n=$(created_for duplicate-implementation)
 grep -q 'Tarkistus:' "$WORK/created/$n.body" 2>/dev/null && bad V1 "the confirmed finding carries the unsure note"
+# The precondition rule (#493) is the security audit's alone: a coherence
+# CONFIRMED without PRECONDITION lines stays confirmed, with no section.
+grep -q 'esiehdot' "$WORK/created/$n.body" 2>/dev/null && bad V1 "a coherence finding carries a precondition section"
+grep -q 'verified: 1 confirmed, 1 refuted, 1 unsure' <<<"$OUT" || bad V1 "summary is not 1 confirmed, 1 refuted, 1 unsure"
 n=$(created_for parallel-abstraction)
 grep -q '^> \*\*Tarkistus:\*\*' "$WORK/created/$n.body" 2>/dev/null || bad V1 "the unsure finding lacks the note"
 [ "$(cat "$WORK/created/$n.labels" 2>/dev/null)" = coherence ] || bad V1 "unsure labels are not coherence only"

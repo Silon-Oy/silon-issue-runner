@@ -131,7 +131,8 @@ case "\$*" in
     cat "$WORK/group.txt"; exit 0 ;;
   *"VERIFY_RESULT: CONFIRMED|REFUTED|UNSURE"*)
     case "\$*" in *"[csrf]"*) [ -f "$WORK/csrf-unsure" ] && { echo 'VERIFY_RESULT: UNSURE'; exit 0; } ;; esac
-    echo 'VERIFY_RESULT: CONFIRMED'; exit 0 ;;
+    # A security CONFIRMED needs its preconditions listed and met (#493).
+    printf 'PRECONDITION: met | reachable src/a.php:1\nVERIFY_RESULT: CONFIRMED\n'; exit 0 ;;
 esac
 echo AUDIT >> "$WORK/calls.log"
 cat "$WORK/review.txt"
