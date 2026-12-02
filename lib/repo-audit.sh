@@ -279,7 +279,9 @@ repo_audit_verify() {
 _repo_audit_preconditions_section() {
   local row="$1" n lines
   [ -s "${WORK:-}/verify.preconditions" ] || return 0
-  n=$(awk -F'\t' -v r="$row" '{ k = $1; sub(/^[^\t]*\t/, "") } $0 == r { print k; exit }' "$WORK/verify.rows")
+  # The row goes through ENVIRON, not -v: awk expands backslash escapes in a
+  # -v value, so a description holding `\` would never match its stored row.
+  n=$(_RA_ROW="$row" awk -F'\t' '{ k = $1; sub(/^[^\t]*\t/, "") } $0 == ENVIRON["_RA_ROW"] { print k; exit }' "$WORK/verify.rows")
   [ -n "$n" ] || return 0
   lines=$(awk -F'\t' -v n="$n" '$1 == n {
       w = ($2 == "met") ? "täyttyy" : ($2 == "not met") ? "ei täyty" : "ei näytetty"

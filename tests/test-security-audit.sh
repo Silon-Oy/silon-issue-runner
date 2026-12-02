@@ -818,6 +818,15 @@ precondition_unsure() { # <label> <what> <reply>
   else show "$1"; bad "$1" "$2: rc $RC, labels '$(tr '\n' ',' < "$WORK/created/100.labels" 2>/dev/null)'"; fi
   done_case
 }
+setup V16  # a description with backslashes still gets its precondition section
+printf 'FINDING: high | high | src/a.php:1 | [xss] q is echoed raw, the filter strips only \\x3c and \\d\nMERGE_GATE_RESULT: FINDINGS\n' > "$WORK/review.txt"
+printf 'PRECONDITION: met | q is request input src/a.php:1\nVERIFY_RESULT: CONFIRMED\n' > "$WORK/verify/xss.txt"
+AUDIT_ENV="$VON" run_audit
+if [ "$RC" = 0 ] && grep -qF -- '- **täyttyy** (met) — q is request input src/a.php:1' "$WORK/created/100.body" 2>/dev/null; then
+  ok V16 "a backslash in the description keeps the precondition section"
+else show V16; bad V16 "rc $RC, precondition section missing for a description with backslashes"; fi
+done_case
+
 precondition_unsure V13 "CONFIRMED without preconditions" 'Real.\nVERIFY_RESULT: CONFIRMED\n'
 precondition_unsure V14 "an unknown precondition state" 'PRECONDITION: met | a\nPRECONDITION: maybe | b\nVERIFY_RESULT: CONFIRMED\n'
 
