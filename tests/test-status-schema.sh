@@ -104,7 +104,7 @@ check "exit code clean" "$rc" "0"
 if jq -e . "$OUT" >/dev/null 2>&1; then ok "output is valid JSON"; else bad "output is not valid JSON"; fi
 
 # ---- top-level required keys ----
-for k in schema_version generated_at host stale_after_seconds runner enrichment sources totals runs recent_usage epics human_queue audits audit_results read_errors; do
+for k in schema_version generated_at host stale_after_seconds runner enrichment sources totals runs recent_usage epics notices human_queue audits audit_results read_errors; do
   if jq -e "has(\"$k\")" "$OUT" >/dev/null 2>&1; then ok "top-level key: $k"; else bad "missing top-level key: $k"; fi
 done
 
@@ -282,6 +282,40 @@ if grep -nE 'state\.jsonl|runs\.log' "$ROOT/status.sh" | grep -i audit >/dev/nul
 else
   ok "the audit view reads no history (§5.3)"
 fi
+
+# ---- behavior-change notices (issue #496): top-level notices[], read from the
+# file self-update.sh writes in RUN_ISSUES_LOG_DIR, windowed by
+# RUN_ISSUES_NOTICE_DAYS (default 30). Elements carry exactly four named fields
+# (allowlist-output): seen_at_iso and any stray key in the file stay out. ----
+check "notices is an array" "$(jq -r '.notices | type' "$OUT")" "array"
+check "notices empty without a notice file" "$(jq -r '.notices | length' "$OUT")" "0"
+NLOGS="$FX/notice-logs"
+mkdir -p "$NLOGS"
+NOW_N="$(date -u +%s)"
+{
+  jq -nc --argjson t "$((NOW_N - 3600))" \
+    '{sha:"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",short_sha:"aaaaaaa",text:"fresh change",seen_at:$t,seen_at_iso:"x",stray:"leak"}'
+  printf '{"broken":\n'
+  jq -nc --argjson t "$((NOW_N - 40*86400))" \
+    '{sha:"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",short_sha:"bbbbbbb",text:"old change",seen_at:$t}'
+} > "$NLOGS/.behavior-notices.jsonl"
+OUT_N="$FX/out-notices.json"
+HOME="$FX/home" RUN_ISSUES_LOG_DIR="$NLOGS" RUN_ISSUES_WATCHLIST="$WL" bash "$STATUS" --json > "$OUT_N"
+check "notices: only the fresh one within 30 days" "$(jq -r '[.notices[].text] | join(",")' "$OUT_N")" "fresh change"
+check "notices element keys are the allowlist" "$(jq -c '.notices[0] | keys' "$OUT_N")" '["seen_at","sha","short_sha","text"]'
+OUT_N2="$FX/out-notices2.json"
+HOME="$FX/home" RUN_ISSUES_LOG_DIR="$NLOGS" RUN_ISSUES_NOTICE_DAYS=60 RUN_ISSUES_WATCHLIST="$WL" bash "$STATUS" --json > "$OUT_N2"
+check "notices: RUN_ISSUES_NOTICE_DAYS=60 widens the window" "$(jq -r '.notices | length' "$OUT_N2")" "2"
+HUM_N="$(HOME="$FX/home" RUN_ISSUES_LOG_DIR="$NLOGS" RUN_ISSUES_WATCHLIST="$WL" bash "$STATUS" --human 2>/dev/null)"
+case "$HUM_N" in
+  *"KÄYTTÄYTYMISMUUTOKSET (1)"*"aaaaaaa  fresh change"*) ok "human output lists the behavior-change notice" ;;
+  *) bad "human output lacks the notice section: $(printf '%s' "$HUM_N" | head -8)" ;;
+esac
+HUM_N0="$(HOME="$FX/home" RUN_ISSUES_WATCHLIST="$WL" bash "$STATUS" --human 2>/dev/null)"
+case "$HUM_N0" in
+  *"KÄYTTÄYTYMISMUUTOKSET"*) bad "notice section shown with no notices" ;;
+  *) ok "notice section omitted with no notices" ;;
+esac
 
 # ---- runner degrades cleanly outside a git repo (issue #105, criterion 5).
 # Point RUN_ISSUES_HOME at a non-git dir (with lib/ symlinked so status.sh can

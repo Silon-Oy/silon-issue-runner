@@ -18,6 +18,13 @@
 #   4. Submodule (git-shim'd superproject) -> no pull; install still runs
 #   5. Diverged main -> ff-only refuses, the local-only commit survives
 #   6. Live run (run.json initialized, this host) -> whole tick skipped, no install
+#   7-11. Behavior-change notices (issue #496), HEAD moved by a direct commit,
+#      never a pull — the scan must not depend on the pull step:
+#   7. trailer commit in range -> one NOTICE log line, one notice-file line
+#   8. another tick on the same HEAD -> nothing new
+#   9. no state file, trailer in history -> no notice, HEAD recorded
+#  10. commit without a trailer -> no notice
+#  11. state names a non-ancestor -> one reset line, no notice, HEAD recorded
 #
 # Run: bash tests/test-self-update.sh
 
@@ -277,6 +284,90 @@ JSON
     echo "PASS: case6 install NOT called under a live run"
   else
     echo "FAIL: case6 install was called despite a live run (got: $(cat "$REC6"))"; FAIL=1
+  fi
+fi
+
+# === Cases 7-11: behavior-change notices (issue #496) =========================
+if ! command -v jq >/dev/null 2>&1; then
+  echo "SKIP: cases 7-11 need jq (notice file is JSONL)"
+else
+  NLOGS="$WORK/notice-logs"
+  NLOG="$NLOGS/run-issues-self-update.log"
+  NSTATE="$NLOGS/.behavior-notice-head"
+  NFILE="$NLOGS/.behavior-notices.jsonl"
+  notice_lines() { grep -c 'NOTICE behavior change:' "$NLOG" 2>/dev/null || true; }
+  notice_count() { if [ -f "$NFILE" ]; then grep -c . "$NFILE"; else echo 0; fi; }
+  H7="$WORK/home7"; make_home "$H7"
+  REC7="$WORK/rec7.txt"; : > "$REC7"
+  make_install_stub "$WORK/install-stub.sh" "$REC7" 0
+
+  # Case 9 first: no state file, a trailer already in history -> nothing.
+  ( cd "$H7" && git commit -q --allow-empty -m "feat: old" -m "Behavior-Change: historical default" ) \
+    || fixture_fail "case9: could not commit"
+  run_self_update "$H7" "$REC7" RUN_ISSUES_LOG_DIR="$NLOGS"
+  H7_HEAD=$(git -C "$H7" rev-parse HEAD)
+  if [ "$(notice_lines)" = "0" ] && [ "$(notice_count)" = "0" ] \
+     && [ "$(cat "$NSTATE" 2>/dev/null)" = "$H7_HEAD" ]; then
+    echo "PASS: case9 first tick records HEAD, announces no history"
+  else
+    echo "FAIL: case9 first tick (log=$(notice_lines) file=$(notice_count) state=$(cat "$NSTATE" 2>/dev/null))"; FAIL=1
+  fi
+
+  # Case 7: a trailer commit after the recorded HEAD -> one line each.
+  ( cd "$H7" && git commit -q --allow-empty -m "feat: new default" \
+      -m "Behavior-Change: runner now opens X by default; set Y=0 to disable" ) \
+    || fixture_fail "case7: could not commit"
+  run_self_update "$H7" "$REC7" RUN_ISSUES_LOG_DIR="$NLOGS"
+  H7_SHORT=$(git -C "$H7" rev-parse HEAD | cut -c1-7)
+  if [ "$(notice_lines)" = "1" ] && [ "$(notice_count)" = "1" ] \
+     && grep -q "NOTICE behavior change: $H7_SHORT runner now opens X by default; set Y=0 to disable" "$NLOG"; then
+    echo "PASS: case7 trailer commit -> one log line, one notice"
+  else
+    echo "FAIL: case7 trailer commit (log=$(notice_lines) file=$(notice_count))"; FAIL=1
+  fi
+  if [ "$(jq -r .text "$NFILE" 2>/dev/null)" = "runner now opens X by default; set Y=0 to disable" ]; then
+    echo "PASS: case7 notice file carries the trailer text"
+  else
+    echo "FAIL: case7 notice file content: $(cat "$NFILE" 2>/dev/null)"; FAIL=1
+  fi
+
+  # Case 8: same HEAD again -> nothing new.
+  run_self_update "$H7" "$REC7" RUN_ISSUES_LOG_DIR="$NLOGS"
+  if [ "$(notice_lines)" = "1" ] && [ "$(notice_count)" = "1" ]; then
+    echo "PASS: case8 same HEAD -> no second notice"
+  else
+    echo "FAIL: case8 same HEAD re-notified (log=$(notice_lines) file=$(notice_count))"; FAIL=1
+  fi
+  # Dedup by full SHA: a cut tick (notice written, state not) re-reads the range.
+  git -C "$H7" rev-parse HEAD~1 > "$NSTATE"
+  run_self_update "$H7" "$REC7" RUN_ISSUES_LOG_DIR="$NLOGS"
+  if [ "$(notice_lines)" = "1" ] && [ "$(notice_count)" = "1" ]; then
+    echo "PASS: case8 re-read range after a cut tick -> deduplicated"
+  else
+    echo "FAIL: case8 re-read range duplicated (log=$(notice_lines) file=$(notice_count))"; FAIL=1
+  fi
+
+  # Case 10: a commit without a trailer -> no notice.
+  ( cd "$H7" && git commit -q --allow-empty -m "fix: plain" ) || fixture_fail "case10: could not commit"
+  run_self_update "$H7" "$REC7" RUN_ISSUES_LOG_DIR="$NLOGS"
+  if [ "$(notice_lines)" = "1" ] && [ "$(notice_count)" = "1" ] \
+     && [ "$(cat "$NSTATE")" = "$(git -C "$H7" rev-parse HEAD)" ]; then
+    echo "PASS: case10 commit without trailer -> no notice, HEAD advanced"
+  else
+    echo "FAIL: case10 commit without trailer (log=$(notice_lines) file=$(notice_count))"; FAIL=1
+  fi
+
+  # Case 11: state names a commit that is not an ancestor of HEAD.
+  H11="$WORK/home11"; make_home "$H11"
+  ( cd "$H11" && git commit -q --allow-empty -m "x" -m "Behavior-Change: unrelated" ) \
+    || fixture_fail "case11: could not commit"
+  git -C "$H11" rev-parse HEAD > "$NSTATE"
+  run_self_update "$H7" "$REC7" RUN_ISSUES_LOG_DIR="$NLOGS"
+  if [ "$(grep -c 'is not an ancestor of HEAD' "$NLOG")" = "1" ] && [ "$(notice_count)" = "1" ] \
+     && [ "$(cat "$NSTATE")" = "$(git -C "$H7" rev-parse HEAD)" ]; then
+    echo "PASS: case11 non-ancestor state -> one reset line, HEAD recorded"
+  else
+    echo "FAIL: case11 non-ancestor state"; FAIL=1
   fi
 fi
 

@@ -32,6 +32,14 @@
 # This lives here — not in the poller's quota-critical tick — precisely because
 # it is already hourly and idle-ported. See lib/archive.sh.
 #
+# Behavior-change notices (issue #496): every tick that gets past the kill
+# switch compares the installed HEAD with the last HEAD it saw and logs each
+# `Behavior-Change:` commit trailer in between (`NOTICE behavior change: ...`),
+# also recording it for status.sh. Bound to HEAD, not to the pull, so a
+# submodule pin bump is seen too; it also runs on an idle-skipped tick, because
+# the pin can move then as well. Read-only git; never stops the update. The
+# first tick on a machine only records HEAD. See lib/behavior-notice.sh.
+#
 # Config channel is poller.env (LaunchAgent environmentlessness, CLAUDE.md §8).
 # Kill switch: RUN_ISSUES_SELF_UPDATE=0 skips the tick. There is NO host gate —
 # opt-in is the operator bootstrapping the agent. self-update NEVER calls
@@ -74,7 +82,8 @@ new and removed agents, commands and skills are linked and pruned. Intended to
 run from a LaunchAgent (StartInterval 3600), not by hand.
 
 Environment:
-  RUN_ISSUES_SELF_UPDATE       0 disables the tick (kill switch). Default 1.
+  RUN_ISSUES_SELF_UPDATE       0 disables the tick (kill switch), including the
+                               behavior-change notice scan. Default 1.
   RUN_ISSUES_ARCHIVE_AFTER_DAYS age at which a terminal, PR-closed run-dir is
                                moved to .claude/run-issues-archive/. Default 30;
                                0 or below disables archiving.
@@ -119,6 +128,10 @@ done
 # already idle-ported tick, NOT the poller's quota-critical path.
 # shellcheck source=lib/archive.sh
 . "${RUN_ISSUES_HOME}/lib/archive.sh"
+# behavior_notice_scan (issue #496): Behavior-Change trailers between the last
+# seen HEAD and the installed HEAD.
+# shellcheck source=lib/behavior-notice.sh
+. "${RUN_ISSUES_HOME}/lib/behavior-notice.sh"
 set +e
 
 # --- Machine configuration (poller.env) --------------------------------------
@@ -198,6 +211,8 @@ has_live_run() {
 
 if has_live_run; then
   log "NOTE: live run present on this host — skipping tick (not moving code under a running orchestrator)"
+  # Read-only, so safe under a live run; a submodule pin may have moved anyway.
+  behavior_notice_scan "$RUN_ISSUES_HOME"
   exit 0
 fi
 
@@ -280,6 +295,10 @@ run_install() {
 }
 
 run_install
+
+# --- Behavior-change notices (issue #496) -------------------------------------
+# After the pull and the install, so the HEAD compared is the one now installed.
+behavior_notice_scan "$RUN_ISSUES_HOME"
 
 # --- Archive phase (issue #128) ----------------------------------------------
 # Move terminal, aged, PR-closed run-dirs into each watched repo's archive so

@@ -92,6 +92,8 @@
 #                                human_queue sweep (default 5, 100 rows a page)
 #   RUN_ISSUES_LOG_DIR           where the audit schedule's state files live
 #                                (default: the pollers' log dir, lib/paths.sh)
+#   RUN_ISSUES_NOTICE_DAYS       window (days) for the behavior-change notices
+#                                self-update.sh recorded (issue #496, default 30)
 #   RUN_ISSUES_HOME              install root (test injection point; defaults to
 #                                this script's directory)
 
@@ -140,6 +142,10 @@ RUN_ISSUES_HOME="${RUN_ISSUES_HOME:-$HERE}"
 # default_log_dir: the audit state files (#373) live in the pollers' log dir.
 # shellcheck source=lib/paths.sh
 . "$RUN_ISSUES_HOME/lib/paths.sh"
+# behavior_notice_recent_json (issue #496): the reader side of the notices
+# self-update.sh records — same paths and window rule as the writer.
+# shellcheck source=lib/behavior-notice.sh
+. "$RUN_ISSUES_HOME/lib/behavior-notice.sh"
 # --github enrichment: pr_decide / pr_ci_state (pr-watch-lib.sh), gha_with_token
 # (github-app-auth.sh), the shared epic child-set resolver (issue.sh's
 # list_epic_children — issue #91: the view resolves epic children through the SAME
@@ -499,6 +505,11 @@ RUNNER_JSON="$(jq -nc \
     pin_age_seconds: (if $pinepoch == "" then null
                       else (($now - ($pinepoch | tonumber)) as $a | if $a < 0 then 0 else $a end) end)
   } + $rl + $ul' 2>/dev/null || printf '{"version":"?","behind_origin":null,"pinned_version":null,"update_state":"unknown","pin_age_seconds":null,"rate_limited_until":null,"rate_limit_backoff_seconds":null,"usage_limited_until":null,"usage_limit_wait_seconds":null}')"
+
+# ---- behavior-change notices (issue #496) -------------------------------------
+# Commits carrying a Behavior-Change trailer that reached this machine within the
+# last RUN_ISSUES_NOTICE_DAYS days. Local file, no network; [] when absent.
+NOTICES_JSON="$(behavior_notice_recent_json "$NOW_EPOCH" "${RUN_ISSUES_NOTICE_DAYS:-}")"
 
 # ---- running audit sessions (issue #360) -------------------------------------
 # A scheduled audit (#340) has no run-dir but takes a slot under the poller's
@@ -1206,6 +1217,7 @@ ${_STATUS_GITHUB_RECLASSIFY_JQ}
     runs: \$runs_final,
     recent_usage: \$recent_usage,
     epics: \$epics,
+    notices: \$notices,
     human_queue: \$human_queue,
     audits: \$audits,
     audit_results: \$audit_results,
@@ -1220,6 +1232,7 @@ DOC="$(jq -n \
   --slurpfile state "$TMPD/state.json" \
   --slurpfile ghmap "$TMPD/ghmap.json" \
   --argjson epics "$EPICS_JSON" \
+  --argjson notices "$NOTICES_JSON" \
   --argjson human_queue "$HUMAN_QUEUE_JSON" \
   --argjson audits "$AUDITS_JSON" \
   --argjson audit_results "$AUDIT_RESULTS_JSON" \
@@ -1282,6 +1295,16 @@ else
     printf '  %s⚠ vajaa luenta: %s lukuvirhettä%s\n' "$C_RED" "$n_err" "$C_RESET"
   fi
   printf '\n'
+
+  # Behavior-change notices (#496): new default-on behaviour that reached this
+  # machine through self-update. Omitted when there is none.
+  n_notice="$(printf '%s' "$DOC" | jq -r '.notices | length')"
+  if [ "$n_notice" != "0" ]; then
+    printf '%sKÄYTTÄYTYMISMUUTOKSET (%s)%s\n' "$C_BOLD" "$n_notice" "$C_RESET"
+    printf '%s' "$DOC" | jq -r '.notices[]
+      | "  \(.seen_at | strftime("%Y-%m-%d"))  \(.short_sha)  \(.text)"'
+    printf '\n'
+  fi
 
   # Attention list: age desc. Cap at 10 unless --class was given (then show all).
   ATT_CAP=10
