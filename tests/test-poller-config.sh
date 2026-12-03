@@ -322,7 +322,7 @@ done
 # (epic_review_round_state, #507) reads the epic review round cap.
 EXAMPLE_READERS=("${POLLERS[@]}" "$LIB" "$ROOT/lib/epic.sh" "$ROOT/status-render.sh" \
   "$ROOT/action-server.sh" "$ROOT/lib/action-service.py" "$ROOT/self-update.sh" \
-  "$ROOT/lib/github-app-auth.sh" "$ROOT/security-audit.sh" "$ROOT/coherence-audit.sh" "$ROOT/quality-audit.sh" "$ROOT/review-guide-audit.sh" "$ROOT/lib/audit-schedule.sh")
+  "$ROOT/lib/github-app-auth.sh" "$ROOT/security-audit.sh" "$ROOT/coherence-audit.sh" "$ROOT/quality-audit.sh" "$ROOT/review-guide-audit.sh" "$ROOT/lib/audit-schedule.sh" "$ROOT/lib/epic-log.sh")
 EXAMPLE="$ROOT/examples/run-issues-poller.env.example"
 if [ ! -f "$EXAMPLE" ]; then
   bad "case9 examples/run-issues-poller.env.example is missing"

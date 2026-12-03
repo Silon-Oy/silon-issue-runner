@@ -307,6 +307,8 @@ Skriptit ovat hakemistossa `$HOME/.claude/scripts/run-issues` ja ajettavissa suo
 - `epic-add-child.sh` — yhden alaissuen lisäys käynnissä olevaan epiciin (automaation
   lisäyksillä katto epiciä kohden).
 - `epic-review.sh` — epicin katselmus hyväksyntäkriteereitä vasten.
+- `epic-log.sh` — epicin tapahtumaloki annetusta numerosta eteenpäin (`--since`), JSONina tai
+  tekstinä; pollerin kirjoittama, kun `RUN_ISSUES_EPIC_LOG=1`.
 - `pr-watch.sh` — PR-vahti: CI-odotus, konfliktin ratkaisu, auto-merge.
 - `status.sh` — puhtaasti lukeva kokonaistila kaikista ajoista.
 - `stop-run.sh` — pysäytä yksi elävä ajo (ei siivoa jäänteitä).

@@ -200,6 +200,17 @@ GitHubista; ihmisen lisäys ei kuulu kattoon.
 `poller.env` asettaa `RUN_ISSUES_EPIC_AUTO_REVIEW=1` (#446). Epiciä se sulkee vain lipulla
 `--close-on-met` ja vain, kun kriteerit täyttyvät; lapsiin se ei koske eikä mergeä. Rakenne ja katselmuskierrokset: [`epic-orchestration.md`](epic-orchestration.md) §4.4.
 
+### Epicin tapahtumaloki (`epic-log.sh`)
+
+| Koodi | Merkitys |
+|---|---|
+| 0 | Luku onnistui (myös silloin, kun `--since`-numeron jälkeen ei ole tapahtumia) |
+| 1 | Käyttövirhe (tuntematon lippu / puuttuva tai epäkelpo `--owner-repo`, `--epic` tai `--since`) |
+| 2 | Epicillä ei ole lokia: kirjaus ei ole päällä (`RUN_ISSUES_EPIC_LOG`), tai poller ei ole vielä nähnyt epicissä muutosta |
+
+Lokin kirjoittaa poller (`RUN_ISSUES_EPIC_LOG=1`); ensimmäinen tilakuva on lähtötaso eikä
+tuota rivejä, joten loki syntyy vasta ensimmäisestä muutoksesta.
+
 ### Julkaisu julkiseen peiliin (`publish-release.sh`)
 
 | Koodi | Merkitys |

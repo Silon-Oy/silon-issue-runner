@@ -448,6 +448,7 @@ virhe.** Tämä on koko listan kantava sääntö.
 | Cycle reviewn havaintoissuet | poller nostaa `RUN_ISSUES_OBSERVED_DEFECTS=1` | havainto jää vain `.out`-tiedostoon |
 | Epicin automaattinen arvio | `RUN_ISSUES_EPIC_AUTO_REVIEW=1` | valmis epic odottaa käsin ajettua `epic-review.sh`:ta |
 | Epicin sulku täyttyneillä kriteereillä | `RUN_ISSUES_EPIC_AUTO_CLOSE_ON_MET=1` | arvio kirjataan, epic jää auki |
+| Epicin tapahtumaloki | `RUN_ISSUES_EPIC_LOG=1` | epicin muutoksista ei jää numeroitua lokia |
 | Tietoturva-auditoinnin ajastus | `security_audit_interval_days`: repo > watchlist > `poller.env` | repoa ei auditoida |
 | Koherenssiauditoinnin ajastus | `coherence_audit_interval_days`: sama ketju | repoa ei auditoida |
 | Laatuauditoinnin ajastus | `quality_audit_interval_days`: sama ketju | repoa ei auditoida |
