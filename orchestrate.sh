@@ -3101,6 +3101,12 @@ phase_b_deliver() {
     fi
     echo "Auto-run for issue #$ISSUE_NUM — $ISSUE_TITLE"
     echo
+    # The closing keyword precedes every embedded output (issue #502): text
+    # written after an agent's output cannot be swallowed by a code block that
+    # output leaves open, and GitHub links the PR to the issue only when the
+    # keyword is outside every block.
+    echo "Closes #$ISSUE_NUM"
+    echo
     # One line, only when the target repo has not declared the languages of its
     # human-visible surfaces. Never a blocker (see repo_declares_languages).
     if ! repo_declares_languages "$WORKTREE_PATH"; then
@@ -3116,9 +3122,14 @@ phase_b_deliver() {
     fi
     echo "## Cycle review"
     echo
-    echo '```'
+    # Every embedded output is fenced by markdown_fence (lib/markdown-fence.sh):
+    # the output carries its own fenced blocks, and a fixed ``` would pair with
+    # them instead (issue #502).
+    local embed_fence
+    embed_fence=$(markdown_fence "$cr_full")
+    echo "$embed_fence"
     echo "$cr_full"
-    echo '```'
+    echo "$embed_fence"
     echo
     if pr_is_heavy_run; then
       echo "> **heavy-run:** before any automatic merge, the PR watcher runs a code review of this PR's final head (merge gate \`review\`). A finding at or above the hold threshold is fixed by an agent or the PR is held for a human."
@@ -3131,24 +3142,25 @@ phase_b_deliver() {
       echo
       echo "Raw result of the diagnostic experiment:"
       echo
-      echo '```'
       # Agent-written and published: the implementer prompt forbids secrets in
       # it. Capped to a third of GitHub's 65536-byte body limit, which it shares
       # with the cycle review above.
+      local diag_raw="(missing)"
       if [ -s "$RUN_DIR/$DIAGNOSIS_FILE_NAME" ]; then
-        truncate_for_github 20000 < "$RUN_DIR/$DIAGNOSIS_FILE_NAME"
-        echo
-      else
-        echo "(missing)"
+        diag_raw=$(truncate_for_github 20000 < "$RUN_DIR/$DIAGNOSIS_FILE_NAME")
       fi
-      echo '```'
+      embed_fence=$(markdown_fence "$diag_raw")
+      echo "$embed_fence"
+      printf '%s\n' "$diag_raw"
+      echo "$embed_fence"
       echo
     fi
     echo "## Evolution result"
     echo
-    echo '```'
+    embed_fence=$(markdown_fence "${evo_result:-UNKNOWN}")
+    echo "$embed_fence"
     echo "${evo_result:-UNKNOWN}"
-    echo '```'
+    echo "$embed_fence"
     echo
     if [ -n "$test_skips_flagged" ]; then
       echo "## Added test skips"
@@ -3191,8 +3203,6 @@ phase_b_deliver() {
       fi
     fi
     echo "Run dir: \`$RUN_DIR\`"
-    echo
-    echo "Closes #$ISSUE_NUM"
   } > "$pr_body"
 
   local pr_draft_flag=""

@@ -38,7 +38,8 @@
 # second enable flag beside it.
 #
 # Sourced; defines functions and constants only, no top-level work, no `set`,
-# and it sources nothing: orchestrate.sh, pr-watch.sh, review-eval.sh and tests
+# and it sources nothing but lib/markdown-fence.sh (itself dependency-free):
+# orchestrate.sh, pr-watch.sh, review-eval.sh and tests
 # source it directly, and lib/pr-watch-lib.sh loads it into the PR watcher and
 # status.sh, whose shell options a transitive `set -e` (lib/git-remote.sh via
 # lib/version.sh) would change. review_guide_findings needs lib/version.sh's
@@ -47,6 +48,9 @@
 # REVIEW_GUIDE_FILE — the review guide's path, relative to the repo root. The
 # ONE spelling of the name: #472's reader must use this constant too.
 REVIEW_GUIDE_FILE="REVIEW.md"
+
+# shellcheck source=lib/markdown-fence.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/markdown-fence.sh"
 
 # REVIEW_GUIDE_LABEL — the label every review-guide issue carries; also the
 # finding kind in its fingerprint marker (lib/finding-issues.sh).
@@ -93,14 +97,9 @@ review_guide_section() {
   fi
 
   # The fence must outlast any backtick run inside the content, or the content
-  # would close it early.
-  local longest fence
-  longest=$(printf '%s\n' "$content" | awk '
-    { s = $0
-      while (match(s, /`+/)) { if (RLENGTH > m) m = RLENGTH; s = substr(s, RSTART + RLENGTH) } }
-    END { print m + 0 }')
-  [ "$longest" -lt 3 ] && longest=2
-  fence=$(printf '%*s' "$((longest + 1))" '' | tr ' ' '`')
+  # would close it early (lib/markdown-fence.sh).
+  local fence
+  fence=$(markdown_fence "$content")
 
   printf '%s\n\n' "Kohderepon juuressa on \`$REVIEW_GUIDE_FILE\`, repon omistajan katselmointiohje:"
   printf '%s\n%s\n%s\n' "$fence" "$content" "$fence"
