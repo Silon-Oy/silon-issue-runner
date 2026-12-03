@@ -225,7 +225,7 @@ if [ "\$1" = "api" ]; then
       # the view side (issue #91 AC5), carrying its own repo (o/other-repo).
       cat <<'JSON'
 [
- {"number":11,"state":"open","title":"Alpha sub one","repository_url":"https://api.github.com/repos/o/repo-a"},
+ {"number":11,"state":"open","title":"Alpha sub one","labels":[{"name":"auto-run"},{"name":"bug"},{"name":"needs-human"}],"repository_url":"https://api.github.com/repos/o/repo-a"},
  {"number":12,"state":"closed","title":"Alpha sub two","repository_url":"https://api.github.com/repos/o/repo-a"},
  {"number":13,"state":"open","title":"Cross-repo sub","repository_url":"https://api.github.com/repos/o/other-repo"}
 ]
@@ -453,8 +453,13 @@ check "epic #10 same-repo #11 repo o/repo-a" \
   "$(ge 10 | jq -r '.sub_issues[] | select(.number==11) | .repo')" "o/repo-a"
 # sub_issues carry number+state+repo (no title/body leak) plus repo_slug, which
 # status.sh injects at emit for the view's local grouping (issue #92).
-check "epic #10 sub keys number+repo+repo_slug+state" \
-  "$(ge 10 | jq -r '.sub_issues[0] | keys | sort | join(",")')" "number,repo,repo_slug,state"
+check "epic #10 sub keys labels+number+repo+repo_slug+state" \
+  "$(ge 10 | jq -r '.sub_issues[0] | keys | sort | join(",")')" "labels,number,repo,repo_slug,state"
+# Child labels pass the whitelist only (issue #504): "bug" never reaches the payload.
+check "epic #10 #11 labels whitelisted" \
+  "$(ge 10 | jq -r '.sub_issues[] | select(.number==11) | .labels | join(",")')" "auto-run,needs-human"
+check "epic #10 #12 no labels => []" \
+  "$(ge 10 | jq -c '.sub_issues[] | select(.number==12) | .labels')" "[]"
 # A same-repo child's repo_slug is the epic's slug; a cross-repo child with no
 # local run falls back to the repo basename (issue #92).
 check "epic #10 #11 repo_slug == epic slug (repo-a)" \

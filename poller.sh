@@ -293,6 +293,11 @@ LIB_EPIC="${RUN_ISSUES_HOME}/lib/epic.sh"
 # shellcheck source=lib/audit-schedule.sh
 . "${RUN_ISSUES_HOME}/lib/audit-schedule.sh"
 
+# epic_log_tick (issue #504, opt-in RUN_ISSUES_EPIC_LOG=1): one numbered event
+# log per open epic, written after the repo loop. Functions only; safe to source.
+# shellcheck source=lib/epic-log.sh
+. "${RUN_ISSUES_HOME}/lib/epic-log.sh"
+
 # _running_session_name <prefix> <remote> <repo-slug> <issue>
 # Prints the name of an existing tmux session for this (repo, remote, issue) and
 # returns 0, or returns 1 when none is running.
@@ -1643,6 +1648,15 @@ while IFS= read -r repo_json; do
       "$ORCH_ENV RUN_ISSUES_REVIEW_GATE=auto '$ORCH' --remote '$REMOTE' '$REPO_PATH' '$ISSUE_NUM' 2>&1 | tee -a '$RUNS_LOG'"
   done
 done < <(jq -c '.repos[]?' "$WATCHLIST")
+
+# ----- Epic event log (issue #504, opt-in) ----------------------------------
+# Once per tick, not per repo: one `status.sh --github` read (bounded by
+# RUN_ISSUES_EPIC_LOG_TIMEOUT, shared TTL cache with the status page) covers every
+# watchlist repo. Best-effort: it records only, never acts, and never fails the
+# tick. Skipped after a rate-limit rejection in this tick.
+if [ "${RUN_ISSUES_EPIC_LOG:-0}" = "1" ] && [ "$RATE_LIMIT_HIT" -eq 0 ]; then
+  epic_log_tick "$WATCHLIST" >> "$LOG" 2>&1 || true
+fi
 
 # A tick that got through every repo without a rejection means GitHub is serving
 # us again — forget the ladder so the next outage starts from the first rung.

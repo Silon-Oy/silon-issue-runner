@@ -75,6 +75,13 @@ status_github_build_issue_labels_map() {
     else {} end' <<<"$issues" 2>/dev/null || printf '{}'
 }
 
+# _STATUS_GH_CHILD_LABELS — the ONLY labels an epic's sub-issue carries in
+# epics[].sub_issues[].labels (issue #504: the epic event log reads a child's
+# pickup/reservation/hold/merge-mode state from the snapshot). Same whitelist
+# idiom as _STATUS_GH_STATE_LABELS: the child's full label set never reaches the
+# payload (allowlist-output).
+_STATUS_GH_CHILD_LABELS='["auto-run","auto-claimed","needs-human","wip","auto-merge","manual-merge","heavy-run"]'
+
 # _STATUS_GH_EPIC_FIELDS — the --json field set for `gh issue list --label epic`
 # (issue #79). number + title feed the epic lane header; body is only used for the
 # task-list fallback when the native sub-issues API returns nothing.
@@ -328,7 +335,7 @@ status_github_fetch_epics() {
 # resolver lib/issue.sh:list_epic_children (issue #91: the view no longer owns a
 # second resolution — no direct /sub_issues call, no task-list parsing here) and
 # return the resolved epic array:
-#   [{epic_number, epic_title, epic_url, sub_issues:[{number,state,repo}], source}]
+#   [{epic_number, epic_title, epic_url, sub_issues:[{number,state,repo,labels}], source}]
 # where sub_issues[].repo is the child's home owner/repo (issue #92) so a
 # cross-repo child is distinguishable; status.sh maps it to a local repo_slug at
 # emit time (repo_slug stays a LOCAL concept, out of the cached GitHub payload).
@@ -370,13 +377,13 @@ status_github_build_epics() {
       # Fail-closed: an unreadable native graph does NOT degrade to the task list.
       sub='[]'; source="unreadable"
     else
-      # TSV (<number>\t<state>\t<labels>\t<owner/repo>\t<title>) → [{number,state,repo}]
-      # only, so no label/title leaks into the payload (the schema carries
-      # number+state+repo; repo is the child's home owner/repo, issue #92 — a
-      # cross-repo child is distinguishable in the view). The jq program is ONE
-      # line on purpose: a multi-line single-quoted program inside "$(…)" is
-      # mis-parsed by bash 3.2 (macOS).
-      sub="$(printf '%s' "$lines" | jq -R -s -c '[ split("\n")[] | select(length > 0) | split("\t") | select(length >= 5 and (.[0] | test("^[0-9]+$"))) | {number: (.[0] | tonumber), state: .[1], repo: .[3]} ]' 2>/dev/null || printf '[]')"
+      # TSV (<number>\t<state>\t<labels>\t<owner/repo>\t<title>) → [{number,state,repo,labels}]
+      # only, so no title leaks into the payload and labels pass only through the
+      # _STATUS_GH_CHILD_LABELS whitelist (issue #504; repo is the child's home
+      # owner/repo, issue #92 — a cross-repo child is distinguishable in the
+      # view). The jq program is ONE line on purpose: a multi-line single-quoted
+      # program inside "$(…)" is mis-parsed by bash 3.2 (macOS).
+      sub="$(printf '%s' "$lines" | jq -R -s -c --argjson wl "$_STATUS_GH_CHILD_LABELS" '[ split("\n")[] | select(length > 0) | split("\t") | select(length >= 5 and (.[0] | test("^[0-9]+$"))) | {number: (.[0] | tonumber), state: .[1], repo: .[3], labels: ([.[2] | split(",")[] | select(. as $n | $wl | index($n))])} ]' 2>/dev/null || printf '[]')"
       [ -n "$sub" ] || sub='[]'
     fi
     obj="$(jq -nc --argjson num "$num" --arg title "$title" \

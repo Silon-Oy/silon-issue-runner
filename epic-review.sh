@@ -271,6 +271,20 @@ if [ "$RESULT" = "findings" ]; then
   FINDINGS="$(epic_review_findings "$AGENT_DIR/$EPIC_REVIEW_STEP.out" 2>/dev/null)"
 fi
 
+# The result into the epic's event log (issue #504, RUN_ISSUES_EPIC_LOG=1): the
+# poller's snapshot cannot see a review, so the review records it itself, through
+# the same writer (epic_log_append) the poller uses. Not on --dry-run.
+if [ "${RUN_ISSUES_EPIC_LOG:-0}" = "1" ] && [ "$DRY_RUN" -eq 0 ]; then
+  # shellcheck source=lib/epic-log.sh
+  . "$SCRIPT_DIR/lib/epic-log.sh"
+  case "$RESULT" in
+    criteria_met) EL_TULOS="criteria_met"; EL_LUOKKA="eteneminen"; EL_VIESTI="Loppukatselmus: kriteerit täyttyvät" ;;
+    findings)     EL_TULOS="findings";     EL_LUOKKA="huomio";     EL_VIESTI="Loppukatselmus: löydöksiä" ;;
+    *)            EL_TULOS="no_verdict";   EL_LUOKKA="huomio";     EL_VIESTI="Loppukatselmus ei tuottanut tulosta" ;;
+  esac
+  epic_log_append "$EPIC_REPO" "$EPIC" "$(jq -nc --arg l "$EL_LUOKKA" --arg v "$EL_VIESTI" --arg t "$EL_TULOS"     '{laji: "katselmus_tulos", luokka: $l, viesti: $v, tiedot: {tulos: $t}}')" >/dev/null 2>&1 || true
+fi
+
 # ---------- report (identical for --dry-run and a real run) ----------
 echo "epic-review — epic #$EPIC: ${EPIC_TITLE:-(ei otsikkoa)}"
 echo "  repo:          $REPO_ROOT ($EPIC_REPO)"

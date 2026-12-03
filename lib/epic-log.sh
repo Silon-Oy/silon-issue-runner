@@ -1,0 +1,408 @@
+#!/usr/bin/env bash
+# lib/epic-log.sh — per-epic event log (issue #504).
+#
+# WHY. Watching an epic meant a human (or a session) re-building the same
+# picture every time: snapshot the children, compare with the previous look,
+# keep the deadlines in their head. Nothing survived a break. This module lets
+# the poller write that comparison down once per tick as a numbered JSONL log per
+# open epic, so every consumer (a session, notifications, a report) resumes from
+# the sequence number it last read and no break loses an event.
+#
+# Pieces (the generic mechanism; the consumers own what they do with the log):
+#   epic_log_path / epic_log_state_path   — the ONE place the file paths are
+#       resolved. The poller, epic-review.sh and the read command (epic-log.sh)
+#       all call these, so they cannot disagree about which file is an epic's log.
+#   epic_log_append <owner/repo> <epic> <event-json>
+#       — the ONE writer of a log line: seq + ts + schema version + level are
+#       assigned here, the record is built from named fields only
+#       (allowlist-output) and appended with json_line_append (one write(2),
+#       atomic-write). Two writers exist (the poller and epic-review.sh), so the
+#       seq read-and-append runs under a short mkdir lock per log file.
+#   _EPIC_LOG_SNAPSHOT_JQ — status.sh --github JSON → one snapshot object per
+#       epic. The child set comes from epics[] (list_epic_children, via
+#       status.sh), the run class and PR verdict from runs[] (status_classify /
+#       pr_decide, via status.sh): nothing is resolved a second time here
+#       (single-rule).
+#   _EPIC_LOG_DIFF_JQ — pure: previous state + snapshot → events + next state.
+#   epic_log_tick [<watchlist>] — the poller's per-tick entry point.
+#
+# Noise rules (the reason a state file exists next to every log):
+#   - a failed read logs ONE haku_epaonnistui when it starts and ONE
+#     haku_palautui when it ends; during the failure nothing else is derived and
+#     the stored snapshot is kept;
+#   - a derived condition (ajo_jumissa, merge_odottaa, mergetty_issue_auki) is
+#     logged only when it held on two consecutive ticks, once per entry;
+#   - epic_valmis only when the child set was READ (source sub_issues/task_list),
+#     is non-empty and every child is closed; once until it stops holding.
+# The first snapshot of an epic is a baseline: no transition events.
+#
+# Write order: event lines first, then the state file (mktemp + mv -f). An
+# interruption between the two can repeat a line on the next tick, never lose
+# one; a consumer can deduplicate on (laji, lapsi, tiedot).
+#
+# Known limit: an epic missing from a successful snapshot is marked absent (it
+# was closed, or status.sh's best-effort epic fetch quietly failed for its repo
+# — status.sh cannot tell the two apart). Nothing is logged for it; it is no
+# longer named in a global read failure.
+#
+# Requires lib/paths.sh (default_log_dir) and lib/tick-log.sh
+# (json_line_append); lib/rate-limit.sh for epic_log_tick. Sources them itself
+# when they are missing. Defines functions only; no `set`.
+
+_EPIC_LOG_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+declare -F default_log_dir >/dev/null 2>&1 || . "$_EPIC_LOG_LIB_DIR/paths.sh"
+declare -F json_line_append >/dev/null 2>&1 || . "$_EPIC_LOG_LIB_DIR/tick-log.sh"
+declare -F rate_limit_active >/dev/null 2>&1 || . "$_EPIC_LOG_LIB_DIR/rate-limit.sh"
+
+EPIC_LOG_SCHEMA_VERSION=1
+
+# epic_log_dir — the directory every epic log and state file lives in.
+epic_log_dir() {
+  printf '%s/epic-events' "${RUN_ISSUES_LOG_DIR:-$(default_log_dir)}"
+}
+
+# _epic_log_base <owner/repo> <epic> — "<dir>/<owner>__<repo>__<N>", or rc 1 for
+# a value that is not a plain owner/repo and a number (it becomes a file name).
+_epic_log_base() {
+  local or="$1" n="$2"
+  case "$n" in ''|*[!0-9]*) return 1 ;; esac
+  printf '%s' "$or" | grep -Eq '^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$' || return 1
+  case "$or" in *..*) return 1 ;; esac
+  printf '%s/%s__%s__%s' "$(epic_log_dir)" "${or%%/*}" "${or#*/}" "$n"
+}
+
+# epic_log_path <owner/repo> <epic> — the epic's JSONL event log.
+epic_log_path() {
+  local b
+  b="$(_epic_log_base "$1" "$2")" || return 1
+  printf '%s.jsonl' "$b"
+}
+
+# epic_log_state_path <owner/repo> <epic> — the previous snapshot + noise state.
+epic_log_state_path() {
+  local b
+  b="$(_epic_log_base "$1" "$2")" || return 1
+  printf '%s.state.json' "$b"
+}
+
+# _epic_log_last_seq <file> — the highest seq among the last lines, 0 for none.
+# Only the tail is read (CLAUDE.md §5.3's rule for growing JSONL files).
+_epic_log_last_seq() {
+  local f="$1" s
+  [ -s "$f" ] || { printf '0'; return 0; }
+  s="$(tail -n 20 "$f" 2>/dev/null \
+    | jq -R -s '[split("\n")[] | (fromjson? // null) | .seq? | numbers] | max // 0' 2>/dev/null)"
+  case "$s" in ''|*[!0-9]*) s=0 ;; esac
+  printf '%s' "$s"
+}
+
+# epic_log_append <owner/repo> <epic> <event-json> — append ONE event line.
+# event-json: {laji, luokka, lapsi?: <number>, viesti, tiedot?: {...}}.
+# luokka is one of eteneminen / huomio / runnerin_poikkeama; taso follows it
+# (info / warn / error). rc 1 only for an invalid argument (nothing written);
+# a write failure is reported on stderr by json_line_append and swallowed.
+epic_log_append() {
+  local or="$1" n="$2" ev="$3" f lock seq ts line i=0
+  f="$(epic_log_path "$or" "$n")" || { echo "epic_log_append: invalid owner/repo or epic: $or #$n" >&2; return 1; }
+  if ! jq -e 'type == "object"
+        and ((.laji // "") | type == "string" and length > 0)
+        and ((.luokka // "") | IN("eteneminen", "huomio", "runnerin_poikkeama"))' \
+        >/dev/null 2>&1 <<<"$ev"; then
+    echo "epic_log_append: invalid event for $or #$n" >&2
+    return 1
+  fi
+  mkdir -p "$(dirname "$f")" 2>/dev/null || true
+  # Holders keep the lock for one tail + one append, so ~5 s of waiting means a
+  # holder died with it; take it over rather than drop the event.
+  lock="$f.lock"
+  until mkdir "$lock" 2>/dev/null; do
+    i=$((i + 1))
+    if [ "$i" -ge 50 ]; then
+      rm -rf "$lock" 2>/dev/null
+      mkdir "$lock" 2>/dev/null || true
+      break
+    fi
+    sleep 0.1
+  done
+  seq=$(( $(_epic_log_last_seq "$f") + 1 ))
+  ts="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  line="$(jq -c --argjson seq "$seq" --arg ts "$ts" --argjson v "$EPIC_LOG_SCHEMA_VERSION" \
+      --argjson epic "$n" --arg repo "$or" '
+    {seq: $seq, ts: $ts, v: $v,
+     taso: ({eteneminen: "info", huomio: "warn", runnerin_poikkeama: "error"}[.luokka]),
+     viesti: ((.viesti // "") | tostring),
+     laji: .laji, luokka: .luokka, epic: $epic, repo: $repo}
+    + (if (.lapsi | type) == "number" then {lapsi: .lapsi} else {} end)
+    + {tiedot: (if (.tiedot | type) == "object" then .tiedot else {} end)}' <<<"$ev" 2>/dev/null)"
+  if [ -n "$line" ]; then
+    json_line_append "$f" "$line"
+  else
+    echo "epic_log_append: could not build the record for $or #$n" >&2
+  fi
+  rmdir "$lock" 2>/dev/null || true
+  return 0
+}
+
+# _EPIC_LOG_SNAPSHOT_JQ — status.sh --github document → one snapshot per epic:
+#   {owner_repo, epic, source, failed, children:[{number, repo, state, labels,
+#    run:{class, class_reason, status, pr_url, pr_state, verdict, ci}|null}]}
+# A child joins its NEWEST run by (owner/repo, issue number); a run without a
+# resolved owner falls back to (repo_slug, number). `failed` is true when the
+# epic's repo is in enrichment.repos_failed. Every field is picked by name.
+_EPIC_LOG_SNAPSHOT_JQ='
+(.runs // []) as $runs
+| (.enrichment.repos_failed // []) as $failed
+| (.epics // [])[]
+| ((.epic_url // "") | (capture("github\\.com/(?<o>[^/]+/[^/]+)/issues/").o)? // "") as $or
+| select($or != "" and (.epic_number | type) == "number")
+| {owner_repo: $or, epic: .epic_number, source: (.source // ""),
+   failed: (($failed | index($or)) != null),
+   children: ([ (.sub_issues // [])[] | . as $c
+     | (if (($c.repo // "") == "") then $or else $c.repo end) as $crepo
+     | ([ $runs[]
+          | select(.issue_number == $c.number
+                   and (((.owner_repo // "") == $crepo)
+                        or ((.owner_repo // "") == "" and (.repo_slug // "") == ($c.repo_slug // "-"))))
+        ] | sort_by(.started_at // "") | last) as $r
+     | {number: $c.number, repo: $crepo,
+        state: (($c.state // "") | ascii_downcase),
+        labels: ($c.labels // []),
+        run: (if $r == null then null else
+               {class: ($r.class // null), class_reason: ($r.class_reason // null),
+                status: ($r.status // null), pr_url: ($r.pr_url // null),
+                pr_state: ($r.github.pr_state // null),
+                verdict: ($r.github.pr_decide_verdict // null),
+                ci: ($r.github.ci // null)} end)}
+   ] | sort_by(.repo, .number))}'
+
+# _EPIC_LOG_DIFF_JQ — pure. Args: $prev (state object or null), $snap (snapshot
+# or null when the read failed), $or, $epic, $now (epoch), $wait (seconds),
+# $reason (why the read failed). Output: {events:[...], state:{...}}.
+_EPIC_LOG_DIFF_JQ='
+def ckey: "\(.repo)#\(.number)";
+def ev($laji; $luokka; $lapsi; $viesti; $tiedot):
+  {laji: $laji, luokka: $luokka, lapsi: $lapsi, viesti: $viesti, tiedot: $tiedot};
+def stuck: .state == "open" and .run != null
+  and (.run.class == "stalled" or ((.run.class_reason // "") | IN("blocked", "timed_out")));
+(if ($prev | type) == "object" then $prev else {} end) as $p
+| if $snap == null or $snap.failed == true or $snap.source == "unreadable"
+     or ($snap.source | IN("sub_issues", "task_list") | not) then
+    (if $snap == null then $reason
+     elif $snap.failed == true then "repon GitHub-haku epäonnistui"
+     else "epicin alaissueita ei voitu lukea" end) as $why
+    | {events: (if ($p.fetch_failed // false) then []
+                else [ev("haku_epaonnistui"; "huomio"; null;
+                         "Epicin tilan haku epäonnistui: \($why)"; {syy: $why})] end),
+       state: ($p + {v: 1, owner_repo: $or, epic: $epic, fetch_failed: true,
+                     absent: false, pending: {}})}
+  else
+    ($p.children == null) as $baseline
+    | (reduce ($p.children // [])[] as $c ({}; .[$c | ckey] = $c)) as $pm
+    | (if ($p.fetch_failed // false) then
+         [ev("haku_palautui"; "huomio"; null; "Epicin tilan haku palautui"; {})]
+       else [] end) as $recovered
+    | [ $snap.children[] as $c | ($c | ckey) as $k
+        | ($pm[$k] // {state: $c.state, labels: $c.labels, run: null}) as $pc
+        | ($pc.run.pr_url // "") as $ppr | ($c.run.pr_url // "") as $cpr
+        | {lapsi_repo: $c.repo} as $base
+        | if $baseline then empty else
+            (if $pc.run == null and $c.run != null then
+               ev("lapsi_poimittu"; "eteneminen"; $c.number;
+                  "Lapsi #\($c.number) poimittu ajoon";
+                  $base + {ajon_luokka: $c.run.class, syy: $c.run.class_reason})
+             else empty end),
+            (if $cpr != "" and ($cpr != $ppr
+                 or ((($pc.run.pr_state // "OPEN") != "OPEN") and $c.run.pr_state == "OPEN")) then
+               ev("pr_avattu"; "eteneminen"; $c.number;
+                  "Lapsen #\($c.number) PR avattu: \($cpr)"; $base + {pr_url: $cpr})
+             else empty end),
+            (if ($c.run.status // "") == "merged" and ($pc.run.status // "") != "merged" then
+               ev("pr_mergetty"; "eteneminen"; $c.number;
+                  "Lapsen #\($c.number) PR mergetty"; $base + {pr_url: $c.run.pr_url})
+             else empty end),
+            (if $pc.state == "open" and $c.state == "closed" then
+               (if $cpr == "" and $ppr == "" then
+                  ev("lapsi_suljettu"; "runnerin_poikkeama"; $c.number;
+                     "Lapsi #\($c.number) suljettu ilman PR-viitettä"; $base + {pr_url: null})
+                else
+                  ev("lapsi_suljettu"; "eteneminen"; $c.number;
+                     "Lapsi #\($c.number) suljettu"; $base + {pr_url: (if $cpr != "" then $cpr else $ppr end)})
+                end)
+             else empty end),
+            (if ($c.run.class_reason // "") == "awaiting_clarification"
+                and ($pc.run.class_reason // "") != "awaiting_clarification" then
+               ev("ajo_kysyy"; "huomio"; $c.number;
+                  "Lapsen #\($c.number) ajo kysyy tarkennusta ja odottaa vastausta"; $base)
+             else empty end)
+          end
+      ] as $transitions
+    | (reduce ($snap.children[] | select(.state == "open" and .run.verdict == "MERGE")) as $c
+         ({}; .[$c | ckey] = (($p.merge_ready_since // {})[$c | ckey] // $now))) as $mrs
+    | [ $snap.children[] as $c | ($c | ckey) as $k | {lapsi_repo: $c.repo} as $base
+        | (if ($c | stuck) then
+             {k: "ajo_jumissa|\($k)",
+              ev: ev("ajo_jumissa"; "huomio"; $c.number;
+                     "Lapsen #\($c.number) ajo on jumissa tai pysähtynyt (\($c.run.class_reason))";
+                     $base + {syy: $c.run.class_reason})}
+           else empty end),
+          (if $mrs[$k] != null and ($now - $mrs[$k]) >= $wait then
+             {k: "merge_odottaa|\($k)",
+              ev: ev("merge_odottaa"; "huomio"; $c.number;
+                     "Lapsen #\($c.number) mergevalmis PR on odottanut \((($now - $mrs[$k]) / 60) | floor) min";
+                     $base + {pr_url: $c.run.pr_url, odottanut_s: ($now - $mrs[$k])})}
+           else empty end),
+          (if $c.state == "open" and ($c.run.status // "") == "merged" then
+             {k: "mergetty_issue_auki|\($k)",
+              ev: ev("mergetty_issue_auki"; "runnerin_poikkeama"; $c.number;
+                     "Lapsen #\($c.number) PR on mergetty, mutta issue on yhä auki";
+                     $base + {pr_url: $c.run.pr_url})}
+           else empty end)
+      ] as $held
+    | (reduce $held[] as $h ({}; .[$h.k] = ((($p.pending // {})[$h.k] // 0) + 1))) as $pending
+    | [ $held[] | select($pending[.k] >= 2 and ((($p.emitted // {})[.k] // false) | not)) | .ev ] as $derived
+    | (reduce ($held[] | select($pending[.k] >= 2)) as $h ({}; .[$h.k] = true)) as $emitted
+    | (($snap.children | length) > 0
+       and ([$snap.children[] | select(.state != "closed")] | length) == 0) as $complete
+    | (if $complete and (($p.done // false) | not) then
+         [ev("epic_valmis"; "eteneminen"; null;
+             "Kaikki epicin \($snap.children | length) lasta on suljettu";
+             {lapsia: ($snap.children | length)})]
+       else [] end) as $valmis
+    | {events: ($recovered + $transitions + $derived + $valmis),
+       state: {v: 1, owner_repo: $or, epic: $epic, fetch_failed: false, absent: false,
+               done: $complete, children: $snap.children, pending: $pending,
+               emitted: $emitted, merge_ready_since: $mrs}}
+  end'
+
+# _epic_log_write_state <file> <json> — mktemp in the same directory + mv -f, so
+# an interruption leaves the old state or the new one, never half of either.
+_epic_log_write_state() {
+  local f="$1" json="$2" tmp
+  mkdir -p "$(dirname "$f")" 2>/dev/null || return 1
+  tmp="$(mktemp "$f.tmp.XXXXXX" 2>/dev/null)" || return 1
+  if printf '%s\n' "$json" > "$tmp" 2>/dev/null && mv -f "$tmp" "$f" 2>/dev/null; then
+    return 0
+  fi
+  rm -f "$tmp" 2>/dev/null
+  return 1
+}
+
+# epic_log_process <owner/repo> <epic> <snapshot-json|null> [<reason>]
+# Diff one epic against its stored state, append the events, then store the new
+# state. Prints the number of events written.
+epic_log_process() {
+  local or="$1" n="$2" snap="${3:-null}" reason="${4:-}" sf prev res count i
+  sf="$(epic_log_state_path "$or" "$n")" || return 1
+  prev="null"
+  if [ -s "$sf" ] && jq -e 'type == "object"' "$sf" >/dev/null 2>&1; then
+    prev="$(jq -c . "$sf")"
+  fi
+  [ -n "$snap" ] || snap="null"
+  res="$(jq -nc --argjson prev "$prev" --argjson snap "$snap" --arg or "$or" \
+      --argjson epic "$n" --argjson now "$(date +%s)" \
+      --argjson wait "${RUN_ISSUES_EPIC_LOG_MERGE_WAIT:-1800}" --arg reason "$reason" \
+      "$_EPIC_LOG_DIFF_JQ" 2>/dev/null)"
+  if [ -z "$res" ]; then
+    echo "epic_log_process: diff failed for $or #$n" >&2
+    printf '0'
+    return 1
+  fi
+  count="$(jq '.events | length' <<<"$res")"
+  i=0
+  while [ "$i" -lt "$count" ]; do
+    epic_log_append "$or" "$n" "$(jq -c ".events[$i]" <<<"$res")" || true
+    i=$((i + 1))
+  done
+  _epic_log_write_state "$sf" "$(jq -c '.state' <<<"$res")" \
+    || echo "epic_log_process: could not write the state of $or #$n" >&2
+  printf '%s' "$count"
+}
+
+# _epic_log_timeout_bin — preflight_timeout_bin, sourcing lib/preflight.sh on
+# demand without letting its `set -euo pipefail` leak into the caller.
+_epic_log_timeout_bin() {
+  if ! declare -F preflight_timeout_bin >/dev/null 2>&1; then
+    local opts
+    opts="$(set +o)"
+    # shellcheck source=lib/preflight.sh
+    . "$_EPIC_LOG_LIB_DIR/preflight.sh"
+    eval "$opts"
+  fi
+  preflight_timeout_bin
+}
+
+# epic_log_tick [<watchlist>] — the poller's per-tick entry. Reads ONE
+# `status.sh --github --json` (shared TTL cache with the status page) under an
+# explicit timeout that bounds every gh call inside it, and logs every open epic
+# in it. A failed, timed-out or malformed read logs haku_epaonnistui for every
+# epic already known from its state file. Prints one summary line; returns 0.
+# Test injection: RUN_ISSUES_EPIC_LOG_STATUS_CMD replaces status.sh.
+epic_log_tick() {
+  local watchlist="${1:-}" tb tmo cmd out rc reason="" snaps line or n cnt total=0 epics=0 sf
+  local stamp; stamp="$(date -u +%FT%TZ)"
+  if rate_limit_active "$(rate_limit_state_file)"; then
+    echo "$stamp epic-log: skipped — GitHub rate limit backoff in force"
+    return 0
+  fi
+  tb="$(_epic_log_timeout_bin)"
+  if [ -z "$tb" ]; then
+    # external-timeout: an unbounded status read could hold the tick forever.
+    echo "$stamp epic-log: skipped — no GNU timeout binary (timeout/gtimeout) on PATH"
+    return 0
+  fi
+  tmo="${RUN_ISSUES_EPIC_LOG_TIMEOUT:-60}"
+  case "$tmo" in ''|*[!0-9]*) tmo=60 ;; esac
+  cmd="${RUN_ISSUES_EPIC_LOG_STATUS_CMD:-$_EPIC_LOG_LIB_DIR/../status.sh}"
+  out="$(mktemp "${TMPDIR:-/tmp}/epic-log-status.XXXXXX" 2>/dev/null)" || {
+    echo "$stamp epic-log: skipped — mktemp failed"; return 0; }
+  if [ -n "$watchlist" ]; then
+    "$tb" --kill-after=10 "$tmo" "$cmd" --github --json --watchlist "$watchlist" \
+      >"$out" 2>/dev/null </dev/null
+  else
+    "$tb" --kill-after=10 "$tmo" "$cmd" --github --json >"$out" 2>/dev/null </dev/null
+  fi
+  rc=$?
+  case "$rc" in
+    0|3) jq -e '.schema_version == 1 and (.epics | type) == "array"' "$out" >/dev/null 2>&1 \
+           || reason="tilan JSON oli epämuotoinen" ;;
+    124|137) reason="aikakatkaisu (${tmo} s)" ;;
+    *) reason="status.sh päättyi koodiin $rc" ;;
+  esac
+
+  if [ -n "$reason" ]; then
+    for sf in "$(epic_log_dir)"/*.state.json; do
+      [ -f "$sf" ] || continue
+      line="$(jq -r 'select(.absent != true) | "\(.owner_repo // "")\t\(.epic // "")"' "$sf" 2>/dev/null)"
+      [ -n "$line" ] || continue
+      or="${line%%	*}"; n="${line#*	}"
+      cnt="$(epic_log_process "$or" "$n" null "$reason")" || cnt=0
+      total=$((total + ${cnt:-0})); epics=$((epics + 1))
+    done
+    rm -f "$out"
+    echo "$stamp epic-log: read failed ($reason) — $epics known epic(s), $total event(s)"
+    return 0
+  fi
+
+  snaps="$(jq -c "$_EPIC_LOG_SNAPSHOT_JQ" "$out" 2>/dev/null)"
+  rm -f "$out"
+  local seen=" "
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    or="$(jq -r '.owner_repo' <<<"$line")"; n="$(jq -r '.epic' <<<"$line")"
+    cnt="$(epic_log_process "$or" "$n" "$line")" || cnt=0
+    total=$((total + ${cnt:-0})); epics=$((epics + 1))
+    seen="$seen$or#$n "
+  done <<EOF
+$snaps
+EOF
+  # Epics no longer in a successful read: mark absent (no event, see header).
+  for sf in "$(epic_log_dir)"/*.state.json; do
+    [ -f "$sf" ] || continue
+    line="$(jq -r 'select(.absent != true) | "\(.owner_repo // "")#\(.epic // "")"' "$sf" 2>/dev/null)"
+    [ -n "$line" ] || continue
+    case "$seen" in *" $line "*) continue ;; esac
+    _epic_log_write_state "$sf" "$(jq -c '. + {absent: true}' "$sf")" || true
+  done
+  echo "$stamp epic-log: $epics epic(s), $total event(s)"
+  return 0
+}

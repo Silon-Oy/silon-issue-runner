@@ -404,6 +404,30 @@ else
   pass "j: no close/merge/git write in epic-review.sh"
 fi
 
+# --- (l) epic event log (issue #504) ------------------------------------------
+# With RUN_ISSUES_EPIC_LOG=1 the result lands in the epic's log through the
+# shared writer; off, or on --dry-run, nothing is written.
+export RUN_ISSUES_LOG_DIR="$WORK/logs"
+ELOG="$RUN_ISSUES_LOG_DIR/epic-events/silon-oy__demo__100.jsonl"
+seed; printf '%s\n' "$REPLY_FINDINGS" > "$WORK/reply"
+run_cli
+[ ! -e "$ELOG" ] && pass "l1: log off => no epic log" || fail "l1: log written while off"
+seed; printf '%s\n' "$REPLY_FINDINGS" > "$WORK/reply"
+RUN_ISSUES_EPIC_LOG=1 run_cli --dry-run
+[ ! -e "$ELOG" ] && pass "l2: --dry-run => no epic log" || fail "l2: dry-run wrote the log"
+seed; printf '%s\n' "$REPLY_FINDINGS" > "$WORK/reply"
+RUN_ISSUES_EPIC_LOG=1 run_cli
+[ "$(jq -r 'select(.laji == "katselmus_tulos") | "\(.luokka) \(.tiedot.tulos) \(.seq)"' "$ELOG" 2>/dev/null)" = "huomio findings 1" ] \
+  && pass "l3: findings => katselmus_tulos huomio" || fail "l3: log: $(cat "$ELOG" 2>/dev/null)"
+seed; printf '%s\n' "$REPLY_MET" > "$WORK/reply"
+RUN_ISSUES_EPIC_LOG=1 run_cli
+[ "$(tail -n 1 "$ELOG" 2>/dev/null | jq -r '"\(.luokka) \(.tiedot.tulos) \(.seq)"')" = "eteneminen criteria_met 2" ] \
+  && pass "l4: criteria met => eteneminen, seq continues" || fail "l4: log: $(cat "$ELOG" 2>/dev/null)"
+seed; printf '%s\n' "$REPLY_MET" > "$WORK/reply"; echo 127 > "$WORK/rc"
+RUN_ISSUES_EPIC_LOG=1 run_cli
+[ "$(tail -n 1 "$ELOG" 2>/dev/null | jq -r '.tiedot.tulos')" = "no_verdict" ] \
+  && pass "l5: launch failure => no_verdict" || fail "l5: log: $(cat "$ELOG" 2>/dev/null)"
+
 echo "----------------------------------------"
 if [ "$FAIL" -eq 0 ]; then echo "epic-review-cli: all passed"; else echo "epic-review-cli: FAILURES"; fi
 exit "$FAIL"
