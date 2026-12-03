@@ -1,6 +1,6 @@
 ---
 name: claude-issue-runner
-description: Use when working in a repository watched by the claude-issue-runner / run-issues automation — you see an auto-run, auto-claimed, needs-human, waiting, wip, epic, auto-clean, auto-reset, auto-merge, light-run, heavy-run, priority-high, security or quality label; a branch whose name starts with auto-run/ (e.g. auto-run/<repo>-issue-<N>-<slug>); a run.json artifact or a .claude/run-issues-archive/ directory; an issue comment carrying a <!-- run-issues:… --> marker; a bot-opened PR closing an issue; or the /issue-runner:run-issue, /issue-runner:run-epic, /issue-runner:epic-review, /issue-runner:pr-watch, /issue-runner:cleanup-run, /issue-runner:security-audit, /issue-runner:coherence-audit or /issue-runner:quality-audit commands. Covers what the system is, when it picks an issue up, what every label means and who writes it (including the auto-claimed reservation label), how to read and unstick a blocked or stalled run, and which command or script to reach for.
+description: Use when working in a repository watched by the claude-issue-runner / run-issues automation — you see an auto-run, auto-claimed, needs-human, waiting, wip, epic, auto-clean, auto-reset, auto-merge, light-run, heavy-run, priority-high, security or quality label; a branch whose name starts with auto-run/ (e.g. auto-run/<repo>-issue-<N>-<slug>); a run.json artifact or a .claude/run-issues-archive/ directory; an issue comment carrying a <!-- run-issues:… --> marker; a bot-opened PR closing an issue; or the /issue-runner:run-issue, /issue-runner:run-epic, /issue-runner:epic-review, /issue-runner:watch-epic, /issue-runner:pr-watch, /issue-runner:cleanup-run, /issue-runner:security-audit, /issue-runner:coherence-audit or /issue-runner:quality-audit commands. Covers what the system is, when it picks an issue up, what every label means and who writes it (including the auto-claimed reservation label), how to read and unstick a blocked or stalled run, and which command or script to reach for.
 when_to_use: You are in a repository the run-issues automation watches — writing or labelling an issue you want it to run, or looking at something it left behind (a label, a branch, a bot PR, a question comment, a run that stopped) and deciding what to do next.
 version: 2.5.0
 ---
@@ -291,6 +291,9 @@ skriptejä):
 - `/issue-runner:epic-review` — katselmoi epicin hyväksyntäkriteereitään vasten ja kirjaa
   tuloksen epicille kierroksittain; löydöksistä `epic-attention`. Sulkee epicin vain lipulla
   `--close-on-met`. `--dry-run` ei kirjoita.
+- `/issue-runner:watch-epic` — ikkuna valvottuun epiciin: kytkee valvonnan (`supervised`) päälle
+  ihmisen nimissä, näyttää tilannekuvan ja tapahtumat session lukukohdasta ja herää uuteen
+  tapahtumaan. Ei tee valvontatoimia itse.
 - `/issue-runner:pr-watch` — aja PR-vahti yhdelle PR:lle tai skannaa tämän koneen valmiit ajot.
 - `/issue-runner:cleanup-run` — siivoa keskenjääneen ajon jäänteet.
 - `/issue-runner:security-audit` — koko repon tietoturva-auditointi: löydöksistä

@@ -211,6 +211,20 @@ GitHubista; ihmisen lisäys ei kuulu kattoon.
 Lokin kirjoittaa poller (`RUN_ISSUES_EPIC_LOG=1`); ensimmäinen tilakuva on lähtötaso eikä
 tuota rivejä, joten loki syntyy vasta ensimmäisestä muutoksesta.
 
+### Epicin valvontaikkuna (`watch-epic.sh`)
+
+| Koodi | Merkitys |
+|---|---|
+| 0 | Luettu (myös silloin, kun lokia ei vielä ole — siitä tulostetaan ilmoitus), tai `--mark` tallensi lukukohdan |
+| 1 | Käyttövirhe (tuntematon lippu / puuttuva tai epäkelpo `--epic`, `--owner-repo` tai `--mark`) |
+| 2 | `--enable`: issue ei ole avoin epic (puuttuu, suljettu tai ei `epic`-labelia). Mitään ei kirjoitettu |
+| 3 | `--enable`: epicin labelien luku tai `supervised`-labelin lisäys GitHubiin epäonnistui |
+| 4 | Lukukohtatiedoston kirjoitus epäonnistui (`$XDG_STATE_HOME/run-issues/watch-epic/`) |
+
+`watch-epic.sh` on komennon `/issue-runner:watch-epic` lukupuoli. Se ei kirjoita lokihakemistoon
+eikä tee valvontatoimia; ainoat kirjoitukset ovat `supervised`-label (`--enable`, käyttäjän oma
+`gh`-tunnus) ja session lukukohta.
+
 ### Julkaisu julkiseen peiliin (`publish-release.sh`)
 
 | Koodi | Merkitys |

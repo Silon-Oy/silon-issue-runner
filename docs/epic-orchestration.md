@@ -560,6 +560,12 @@ toimi, vaikka label olisi paikallaan.
 - **Valvomaton epic on ennallaan.** Ilman labelia valvonta ei lue mitään, ei kirjoita tiedostoa
   eikä tee kutsuja, ja lokin tila on tavu tavulta sama kuin ilman valvontaa
   (`tests/test-epic-supervise.sh`).
+- **Ikkuna sessioon (`/issue-runner:watch-epic`, `watch-epic.sh`, #511).** Valvonta ei tarvitse
+  sessiota; ikkuna antaa ihmiselle näkymän ja kiinnioton. `--enable` lisää labelin käyttäjän
+  omalla `gh`-tunnuksella (ei App-reititystä), jotta luottamustarkistus hyväksyy sen. Ikkuna lukee
+  tilatiedoston nimetyt kentät ja lokin `epic-log.sh --since`-luvulla session lukukohdasta, joka
+  tallennetaan epiciä kohden tiedostoon `$XDG_STATE_HOME/run-issues/watch-epic/` (vain kasvaa,
+  `mktemp` + `mv -f`). Lokihakemistoon ikkuna ei kirjoita, joten useampi ikkuna on sallittu.
 
 ### 4.6 Ilmoitukset huomiota vaativista tapahtumista (`lib/epic-notify.sh`, #509)
 
