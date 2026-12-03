@@ -16,6 +16,9 @@
 #   G  seq continues after the state file is removed
 #   H  record keys are the named set; fixture extras never reach the log
 #   I  epic-log.sh: --since, --json / --text, exit codes
+#   M  a PR merged outside this machine's watcher (status stays completed,
+#      pr_state NOT_OPEN) still yields pr_mergetty / mergetty_issue_auki; the
+#      merge lookup is counted with a gh shim and runs once per PR closure
 #
 # Plain bash, no network. Run: bash tests/test-epic-log.sh
 
@@ -59,6 +62,23 @@ exit "${STUB_RC:-0}"
 EOF
 chmod +x "$STUB"
 export RUN_ISSUES_EPIC_LOG_STATUS_CMD="$STUB"
+
+# --- the gh shim: `gh pr view <n> --json mergedAt` answers from GH_MERGED_<n>
+# (an ISO time = merged, empty = closed unmerged, unset = failure); every call is
+# counted so the merge lookup's cost is asserted, not inferred (§5.4).
+mkdir -p "$WORK/bin"
+export GH_CALLS="$WORK/gh-calls"
+cat > "$WORK/bin/gh" <<'EOF'
+#!/usr/bin/env bash
+echo "$*" >> "$GH_CALLS"
+[ "$1 $2" = "pr view" ] || exit 1
+var="GH_MERGED_$3"
+[ -n "${!var+x}" ] || exit 1
+printf '%s\n' "${!var}"
+EOF
+chmod +x "$WORK/bin/gh"
+export PATH="$WORK/bin:$PATH"
+gh_calls() { if [ -f "$GH_CALLS" ]; then grep -c . "$GH_CALLS"; else echo 0; fi; }
 export RUN_ISSUES_EPIC_LOG_MERGE_WAIT=0
 
 LOG="$(epic_log_path o/r 100)"
@@ -172,6 +192,50 @@ tick
 doc "$(child 2 closed; child 3 open; child 4 open)" "$(run 3 attention blocked blocked '' '' '')"
 tick; tick
 check "D8 re-entry logs a second ajo_jumissa" "$(count_kind ajo_jumissa)" "2"
+
+# ---------------------------------------------------------------------------
+echo "== M: a merge by anything but this machine's watcher (state, not deed)"
+reset; rm -f "$GH_CALLS"
+export GH_MERGED_8="2026-12-01T10:00:00Z"
+doc "$(child 5 open)" "$(run 5 pr_in_flight pr_open_waiting completed https://github.com/o/r/pull/8 OPEN WAIT)"
+tick
+# Merged in the web UI: the run stays status=completed, its PR goes NOT_OPEN.
+doc "$(child 5 open)" "$(run 5 cleanup pr_not_open completed https://github.com/o/r/pull/8 NOT_OPEN '')"
+tick
+check "M1 pr_mergetty from the PR state" "$(count_kind pr_mergetty)" "1"
+check "M1 one merge lookup" "$(gh_calls)" "1"
+tick
+check "M2 mergetty_issue_auki on the second tick" "$(count_kind mergetty_issue_auki)" "1"
+check "M2 luokka runnerin_poikkeama" \
+  "$(jq -r 'select(.laji == "mergetty_issue_auki") | .luokka' "$LOG")" "runnerin_poikkeama"
+tick
+check "M3 the answer is carried in the state: no further lookups" "$(gh_calls)" "1"
+check "M3 pr_mergetty once" "$(count_kind pr_mergetty)" "1"
+
+# Closed without merging: no merge event, asked once.
+reset; rm -f "$GH_CALLS"
+export GH_MERGED_9=""
+doc "$(child 6 open)" "$(run 6 pr_in_flight pr_open_waiting completed https://github.com/o/r/pull/9 OPEN WAIT)"
+tick
+doc "$(child 6 open)" "$(run 6 cleanup pr_not_open completed https://github.com/o/r/pull/9 NOT_OPEN '')"
+tick; tick; tick
+check "M4 closed unmerged => no pr_mergetty" "$(count_kind pr_mergetty)" "0"
+check "M4 closed unmerged => no mergetty_issue_auki" "$(count_kind mergetty_issue_auki)" "0"
+check "M4 closed unmerged asked once" "$(gh_calls)" "1"
+
+# A failed lookup logs nothing and is retried until it answers.
+reset; rm -f "$GH_CALLS"
+unset GH_MERGED_10
+doc "$(child 7 open)" "$(run 7 pr_in_flight pr_open_waiting completed https://github.com/o/r/pull/10 OPEN WAIT)"
+tick
+doc "$(child 7 open)" "$(run 7 cleanup pr_not_open completed https://github.com/o/r/pull/10 NOT_OPEN '')"
+tick
+check "M5 failed lookup => no event" "$(count_kind pr_mergetty)" "0"
+export GH_MERGED_10="2026-12-01T10:00:00Z"
+tick
+check "M5 retried lookup => pr_mergetty" "$(count_kind pr_mergetty)" "1"
+check "M5 two lookups in all" "$(gh_calls)" "2"
+unset GH_MERGED_8 GH_MERGED_9 GH_MERGED_10
 
 # ---------------------------------------------------------------------------
 echo "== E: read failure and recovery"

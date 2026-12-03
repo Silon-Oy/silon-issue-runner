@@ -145,7 +145,11 @@ epic_log_append() {
 
 # _EPIC_LOG_SNAPSHOT_JQ — status.sh --github document → one snapshot per epic:
 #   {owner_repo, epic, source, failed, children:[{number, repo, state, labels,
-#    run:{class, class_reason, status, pr_url, pr_state, verdict, ci}|null}]}
+#    run:{class, class_reason, status, pr_url, pr_state, merged, verdict, ci}|null}]}
+# `merged` is true when the run's own record or status.sh already knows the PR
+# was merged, null otherwise; _epic_log_resolve_merged settles the null ones
+# whose PR is NOT_OPEN, because a merge by anything but this machine's watcher
+# (web UI, another machine, a hand-run `gh pr merge`) leaves status != merged.
 # A child joins its NEWEST run by (owner/repo, issue number); a run without a
 # resolved owner falls back to (repo_slug, number). `failed` is true when the
 # epic's repo is in enrichment.repos_failed. Every field is picked by name.
@@ -171,6 +175,9 @@ _EPIC_LOG_SNAPSHOT_JQ='
                {class: ($r.class // null), class_reason: ($r.class_reason // null),
                 status: ($r.status // null), pr_url: ($r.pr_url // null),
                 pr_state: ($r.github.pr_state // null),
+                merged: (if ($r.status // "") == "merged"
+                            or ($r.github.closed_as // "") == "MERGED" then true
+                         else null end),
                 verdict: ($r.github.pr_decide_verdict // null),
                 ci: ($r.github.ci // null)} end)}
    ] | sort_by(.repo, .number))}'
@@ -216,7 +223,8 @@ def stuck: .state == "open" and .run != null
                ev("pr_avattu"; "eteneminen"; $c.number;
                   "Lapsen #\($c.number) PR avattu: \($cpr)"; $base + {pr_url: $cpr})
              else empty end),
-            (if ($c.run.status // "") == "merged" and ($pc.run.status // "") != "merged" then
+            (if $c.run.merged == true
+                and ($pc.run.merged != true and ($pc.run.status // "") != "merged") then
                ev("pr_mergetty"; "eteneminen"; $c.number;
                   "Lapsen #\($c.number) PR mergetty"; $base + {pr_url: $c.run.pr_url})
              else empty end),
@@ -251,7 +259,7 @@ def stuck: .state == "open" and .run != null
                      "Lapsen #\($c.number) mergevalmis PR on odottanut \((($now - $mrs[$k]) / 60) | floor) min";
                      $base + {pr_url: $c.run.pr_url, odottanut_s: ($now - $mrs[$k])})}
            else empty end),
-          (if $c.state == "open" and ($c.run.status // "") == "merged" then
+          (if $c.state == "open" and $c.run.merged == true then
              {k: "mergetty_issue_auki|\($k)",
               ev: ev("mergetty_issue_auki"; "runnerin_poikkeama"; $c.number;
                      "Lapsen #\($c.number) PR on mergetty, mutta issue on yhä auki";
@@ -273,6 +281,67 @@ def stuck: .state == "open" and .run != null
                done: $complete, children: $snap.children, pending: $pending,
                emitted: $emitted, merge_ready_since: $mrs}}
   end'
+
+# _epic_log_resolve_merged <snapshot-json> <prev-state-file> <timeout-bin>
+# A merge is a PR state, not this machine's deed: pr-watch.sh records
+# status=merged only after its OWN merge, so a child merged any other way stays
+# status=completed with pr_state NOT_OPEN. For every child whose PR is NOT_OPEN
+# and `merged` is still null, carry the answer from the previous state when it
+# covered the same PR while NOT_OPEN (a merged PR never un-merges; a reopened one
+# goes back through OPEN and is asked again), otherwise ask GitHub once
+# (status_github_closed_state, bounded by the timeout). A failed lookup stays
+# null and is retried next tick; the answer is stored with the state, so the
+# cost is one read per PR closure, not per tick. At most
+# _EPIC_LOG_MERGE_LOOKUPS lookups per tick (shared across epics) keep the tick
+# bounded. Prints the snapshot with `merged` settled where it could be.
+_EPIC_LOG_MERGE_LOOKUPS=10
+_EPIC_LOG_MERGE_LOOKUPS_LEFT=0
+_epic_log_resolve_merged() {
+  local snap="$1" sf="$2" tb="$3" prev="null" todo url or num ans merged
+  if [ -s "$sf" ] && jq -e 'type == "object"' "$sf" >/dev/null 2>&1; then
+    prev="$(jq -c . "$sf")"
+  fi
+  snap="$(jq -c --argjson prev "$prev" '
+    (reduce (($prev.children // [])[] | select(.run != null)) as $c
+       ({}; .["\($c.repo)#\($c.number)"] = $c.run)) as $pm
+    | .children |= map(
+        if .run != null and .run.merged == null and .run.pr_state == "NOT_OPEN"
+           and (.run.pr_url // "") != "" then
+          ($pm["\(.repo)#\(.number)"]) as $pr
+          | if $pr != null and $pr.pr_url == .run.pr_url and $pr.pr_state == "NOT_OPEN"
+               and ($pr.merged | type) == "boolean"
+            then .run.merged = $pr.merged else . end
+        else . end)' <<<"$snap" 2>/dev/null)" || { printf '%s' "$1"; return 0; }
+  todo="$(jq -r '.children[] | select(.run != null and .run.merged == null
+                   and .run.pr_state == "NOT_OPEN" and (.run.pr_url // "") != "")
+                 | .run.pr_url' <<<"$snap")"
+  while IFS= read -r url; do
+    [ -n "$url" ] || continue
+    [ "$_EPIC_LOG_MERGE_LOOKUPS_LEFT" -gt 0 ] || break
+    _EPIC_LOG_MERGE_LOOKUPS_LEFT=$((_EPIC_LOG_MERGE_LOOKUPS_LEFT - 1))
+    or="$(sed -nE 's#^https://github\.com/([^/]+/[^/]+)/pull/[0-9]+.*#\1#p' <<<"$url")"
+    num="$(sed -nE 's#^https://github\.com/[^/]+/[^/]+/pull/([0-9]+).*#\1#p' <<<"$url")"
+    [ -n "$or" ] && [ -n "$num" ] || continue
+    # external-timeout: the lookup runs in a child bash so the GNU timeout can
+    # bound it; status_github_closed_state is the one MERGED/CLOSED rule.
+    ans="$("$tb" --kill-after=5 15 bash -c '
+        declare -F gha_with_token >/dev/null 2>&1 || . "$1/github-app-auth.sh"
+        . "$1/status-github.sh"
+        status_github_closed_state "$2" "$3"' _ "$_EPIC_LOG_LIB_DIR" "$or" "$num" \
+        2>/dev/null </dev/null)"
+    case "$ans" in
+      MERGED) merged=true ;;
+      CLOSED) merged=false ;;
+      *) continue ;;
+    esac
+    snap="$(jq -c --arg u "$url" --argjson m "$merged" '
+      .children |= map(if .run != null and .run.pr_url == $u then .run.merged = $m else . end)
+      ' <<<"$snap")"
+  done <<EOF
+$todo
+EOF
+  printf '%s' "$snap"
+}
 
 # _epic_log_write_state <file> <json> — mktemp in the same directory + mv -f, so
 # an interruption leaves the old state or the new one, never half of either.
@@ -390,9 +459,12 @@ epic_log_tick() {
   snaps="$(jq -c "$_EPIC_LOG_SNAPSHOT_JQ" "$out" 2>/dev/null)"
   rm -f "$out"
   local seen=" "
+  _EPIC_LOG_MERGE_LOOKUPS_LEFT="$_EPIC_LOG_MERGE_LOOKUPS"
   while IFS= read -r line; do
     [ -n "$line" ] || continue
     or="$(jq -r '.owner_repo' <<<"$line")"; n="$(jq -r '.epic' <<<"$line")"
+    sf="$(epic_log_state_path "$or" "$n")" \
+      && line="$(_epic_log_resolve_merged "$line" "$sf" "$tb")"
     cnt="$(epic_log_process "$or" "$n" "$line")" || cnt=0
     total=$((total + ${cnt:-0})); epics=$((epics + 1))
     seen="$seen$or#$n "
