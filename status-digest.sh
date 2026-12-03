@@ -206,16 +206,14 @@ N_SELECTED="$(printf '%s' "$INPUT" | jq --argjson classes "$CLASSES" \
 # term it fingerprints identically to a quiet, healthy one and stays silent until
 # the heartbeat fires days later — the exact failure this digest exists to
 # prevent.
-sha256() {
-  if command -v shasum >/dev/null 2>&1; then shasum -a 256 | awk '{print $1}'
-  else sha256sum | awk '{print $1}'; fi
-}
+# shellcheck source=lib/sha256.sh
+. "$_DIGEST_DIR/lib/sha256.sh"
 FINGERPRINT="$(printf '%s' "$INPUT" | jq -r --argjson classes "$CLASSES" '
   (((.runner // {}) | .rate_limited_until) | if . == null then "no" else "yes" end) as $rl
   | ([.runs[] | select(.class as $c | $classes | index($c))
       | "\(.run_id)\t\(.class)\t\(.class_reason)"] | sort)
     + ["rate_limited=\($rl)"]
-  | .[]' | sha256)"
+  | .[]' | sha256_hex)"
 
 # ---- read prior state (fingerprint + last-send epoch) ----
 PRIOR_FP=""

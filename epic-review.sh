@@ -6,7 +6,8 @@
 #
 # The operator surface of the epic review: it joins the material collection
 # (epic_review_collect, issue #272) and the review agent (epic_review_run,
-# issue #273) and records the verdict on the epic ONCE. `epic-complete` only
+# issue #273) and records the verdict on the epic, one comment per review
+# round (issue #507). `epic-complete` only
 # says every child is closed; this answers whether the children's changes
 # TOGETHER meet what the epic asked for.
 #
@@ -20,11 +21,16 @@
 #   findings     → one comment (marker + findings per criterion) + epic-attention
 #   criteria_met → one comment (marker + "criteria met"), NO label — a clean
 #                  result is reported, not held
-# Once-only is read from GitHub, not from a state file (CLAUDE.md §5.7): when the
-# epic already carries the review marker (EPIC_REVIEW_MARKER, lib/epic.sh) in a comment,
-# the agent is NOT called and nothing is written (one line, exit 0). One marker
-# per epic, whatever the earlier verdict — a fresh review needs that comment
-# deleted first.
+# Rounds (issue #507) are read from GitHub, not from a state file (CLAUDE.md
+# §5.7): each review comment carries a numbered marker (round, result, child-set
+# fingerprint — epic_review_marker in lib/epic.sh), and epic_review_round_state
+# decides what is due — the SAME function the poller asks. After criteria met,
+# or after findings with no trigger since, the agent is NOT called and nothing
+# is written (one line, exit 0). After findings, a new round runs when every
+# child is closed again and either the child set changed or a human removed
+# epic-attention, up to RUN_ISSUES_EPIC_REVIEW_ROUNDS rounds (default 3). At the
+# cap, one note (comment + epic-attention, no agent) is written instead, once.
+# The legacy un-numbered marker counts as round 1 with an unknown child set.
 #
 # A launch failure is never a verdict (CLAUDE.md §9): no comment, no label, so
 # the next run tries again. --dry-run runs the agent (the report needs the
@@ -44,8 +50,10 @@
 # --close-on-met).
 #
 # Exit codes (own space — not run-epic's, not the orchestrator's):
-#   0  criteria met (recorded, or --dry-run), or the review is already recorded
-#      on the epic (marker present — silent no-op, no agent call)
+#   0  criteria met (recorded, or --dry-run), or no review round is due (the
+#      last round met the criteria, or found gaps and no trigger fired since, or
+#      the round cap is already noted, or a child is open again) — silent no-op,
+#      no agent call
 #   1  usage error (bad flag / missing or non-numeric epic number / not a git repo
 #      / un-parseable --remote)
 #   2  epic not found, not open, or missing the `epic` label — nothing written
@@ -55,10 +63,13 @@
 #   5  no verdict — the review agent failed to launch, timed out or produced no
 #      parseable result. Nothing written, so the next run retries
 #   6  findings — recorded (comment + epic-attention), or would be (--dry-run)
-#   7  findings or criteria met, but a GitHub write failed (label and/or comment).
-#      The report names which; if the comment landed, the marker silences reruns
+#   7  findings, criteria met or the round-cap note, but a GitHub write failed
+#      (label and/or comment). The report names which; if the comment landed,
+#      its marker spends the round (or notes the cap)
 #   8  criteria met and recorded, but closing the epic failed (--close-on-met).
 #      The epic stays open; the marker silences reruns, so close it by hand
+#   9  round cap reached — the cap note (comment + epic-attention) recorded,
+#      or would be (--dry-run); no agent call. Findings stay with a human
 #
 # Run: epic-review.sh 101 --repo /path/to/repo
 #      epic-review.sh 101 --dry-run
@@ -141,9 +152,9 @@ source_machine_env 2>/dev/null
 # The libraries source with `set -e`; this script handles every failure as an
 # explicit exit code instead.
 set +e
-# The once-only marker has ONE definition, in lib/epic.sh (issue #446): the
-# poller's _epic_review_due reads the same one.
-REVIEW_MARKER="$EPIC_REVIEW_MARKER"
+# The review markers and the round decision have ONE definition, in
+# lib/epic.sh (issues #446, #507): the poller's _epic_review_due asks the same
+# epic_review_round_state.
 
 WORK_DIR="$(mktemp -d -t epic-review.XXXXXX)"
 trap 'rm -rf "$WORK_DIR"' EXIT
@@ -170,15 +181,7 @@ if ! _epic_labels_have "$EPIC_JSON" "epic"; then
 fi
 EPIC_TITLE="$(jq -r '.title // ""' "$EPIC_JSON" 2>/dev/null || echo "")"
 
-# --- 2. already reviewed? (once-only, read from GitHub) ---
-# Checked before the child set and the agent: a recorded review costs nothing.
-if _epic_issue_has_comment_marker "$EPIC_JSON" "$REVIEW_MARKER"; then
-  echo "epic-review: epic #$EPIC — review already recorded on the epic (marker present); nothing to do."
-  echo "epic-review: delete that comment to review the epic again."
-  exit 0
-fi
-
-# --- 3. the epic has sub-issues ---
+# --- 2. the epic has sub-issues ---
 CHILDREN_FILE="$WORK_DIR/children.tsv"
 if ! list_epic_children "$REPO_ROOT" "$EPIC" "$OWNER_REPO" > "$CHILDREN_FILE" 2>/dev/null; then
   echo "epic-review: could not read the sub-issues of epic #$EPIC (unreadable graph) — refusing (fail-closed)" >&2
@@ -189,6 +192,59 @@ if [ ! -s "$CHILDREN_FILE" ]; then
   exit 3
 fi
 CHILD_COUNT="$(grep -c . "$CHILDREN_FILE" | tr -d ' ')"
+
+# --- 3. which review round is due? (read from GitHub, issue #507) ---
+# After the child set: the round decision compares the set the last round
+# recorded. A recorded round costs nothing — no agent, no writes.
+CHILDREN_FP="$(epic_review_children_fp "$(cat "$CHILDREN_FILE")")"
+MAX_ROUNDS="$(epic_review_max_rounds)"
+ROUND_STATE="$(epic_review_round_state "$EPIC_JSON" "$CHILDREN_FP")"
+ROUND_KIND="${ROUND_STATE%% *}"
+ROUND="${ROUND_STATE#* }"
+case "$ROUND_KIND" in
+  done|cap_noted)
+    if [ "$ROUND_KIND" = "cap_noted" ]; then
+      echo "epic-review: epic #$EPIC — review already recorded on the epic and the round cap ($MAX_ROUNDS) is noted; nothing to do."
+    else
+      echo "epic-review: epic #$EPIC — review already recorded on the epic (round $ROUND); nothing to do."
+      echo "epic-review: a new round runs once every child is closed and the child set changed, or epic-attention is removed."
+    fi
+    exit 0 ;;
+esac
+# A re-review (or its cap note) follows a findings round: it needs every child
+# closed again. Round 1 keeps its pre-#507 terms (a hand-run review of an epic
+# with open children is allowed).
+if [ "$ROUND_KIND" != "none" ] && cut -f2 "$CHILDREN_FILE" | grep -qvx 'closed'; then
+  echo "epic-review: epic #$EPIC — a re-review is triggered but a sub-issue is open; nothing to do until every sub-issue is closed."
+  exit 0
+fi
+
+# --- 3b. the round cap: one note instead of a review (no agent) ---
+if [ "$ROUND_KIND" = "cap" ]; then
+  echo "epic-review — epic #$EPIC: ${EPIC_TITLE:-(ei otsikkoa)}"
+  echo "  result:        round cap reached ($ROUND/$MAX_ROUNDS rounds) — findings stay with a human"
+  if [ "$DRY_RUN" -eq 1 ]; then
+    echo
+    echo "epic-review: dry-run — would note the round cap on epic #$EPIC (comment + epic-attention); nothing was written."
+    exit 9
+  fi
+  CAP_FILE="$WORK_DIR/cap.md"
+  {
+    epic_review_cap_marker "$ROUND"; echo
+    echo "## /run-issues — Epicin katselmus: kierrosten enimmäismäärä täyttyi"
+    echo
+    echo "Katselmuskierrosten enimmäismäärä ($MAX_ROUNDS) täyttyi, ja viimeisimmän kierroksen löydökset jäävät ihmiselle. Runner **ei katselmoi epiciä uudelleen** eikä sulje sitä."
+    echo
+    echo "_Rajaa voi nostaa koneen asetuksella \`RUN_ISSUES_EPIC_REVIEW_ROUNDS\`._"
+  } > "$CAP_FILE"
+  echo
+  if _epic_post_attention "$REPO_ROOT" "$EPIC" "$OWNER_REPO" "$REMOTE_EFF" "$CAP_FILE" 1; then
+    echo "epic-review: noted the round cap on epic #$EPIC — comment + epic-attention."
+    exit 9
+  fi
+  echo "epic-review: a GitHub write failed on epic #$EPIC while noting the round cap — the comment and/or the epic-attention label may be missing." >&2
+  exit 7
+fi
 
 # --- 4. the epic's owner/repo (the agent's epic reference and PR file reads) ---
 EPIC_REPO="$OWNER_REPO"
@@ -219,6 +275,7 @@ fi
 echo "epic-review — epic #$EPIC: ${EPIC_TITLE:-(ei otsikkoa)}"
 echo "  repo:          $REPO_ROOT ($EPIC_REPO)"
 echo "  sub-issues:    $CHILD_COUNT"
+echo "  round:         $ROUND/$MAX_ROUNDS"
 case "$RESULT" in
   criteria_met) echo "  result:        criteria met" ;;
   findings)
@@ -258,9 +315,9 @@ fi
 # ======================================================================
 BODY_FILE="$WORK_DIR/comment.md"
 {
-  echo "$REVIEW_MARKER"
+  epic_review_marker "$ROUND" "$RESULT" "$CHILDREN_FP"; echo
   if [ "$RESULT" = "findings" ]; then
-    echo "## /run-issues — Epicin katselmus: löydöksiä"
+    echo "## /run-issues — $EPIC_REVIEW_FINDINGS_HEADING (kierros $ROUND/$MAX_ROUNDS)"
     echo
     echo "Katselmus vertasi alaissueiden yhteisiä muutoksia epicin hyväksyntäkriteereihin ja löysi kohtia, jotka eivät täyty. Runner **ei sulje epiciä** eikä korjaa löydöksiä — päätös jää ihmiselle."
     echo
@@ -275,7 +332,7 @@ EOF
     echo
     echo "Kun löydökset on käsitelty, poista \`epic-attention\`-label."
   else
-    echo "## /run-issues — Epicin katselmus: kriteerit täyttyvät"
+    echo "## /run-issues — Epicin katselmus: kriteerit täyttyvät (kierros $ROUND/$MAX_ROUNDS)"
     echo
     if [ "$CLOSE_ON_MET" -eq 1 ]; then
       echo "Katselmus ei löytänyt hyväksyntäkriteeriä, jota alaissueiden muutokset eivät yhdessä täyttäisi. Runner sulkee epicin tämän katselmuksen perusteella."
@@ -284,7 +341,11 @@ EOF
     fi
   fi
   echo
-  echo "_Katselmus kirjataan epicille kerran. Uusi katselmus vaatii tämän kommentin poistamisen._"
+  if [ "$RESULT" = "findings" ]; then
+    echo "_Uusi katselmuskierros alkaa, kun kaikki alaissueet ovat taas suljettuja ja alaissueiden joukko on muuttunut, tai kun \`epic-attention\`-label poistetaan. Kierroksia on enintään $MAX_ROUNDS._"
+  else
+    echo "_Katselmus päättyi täyttyneisiin kriteereihin, joten uutta kierrosta ei tehdä._"
+  fi
 } > "$BODY_FILE"
 
 WITH_LABEL=0; [ "$RESULT" = "findings" ] && WITH_LABEL=1

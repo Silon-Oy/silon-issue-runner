@@ -528,6 +528,63 @@ hits=$(grep -rlF 'run-issues:epic-review' "$HERE/../lib" "$HERE/../epic-review.s
 [ "$hits" = "lib/epic.sh" ] && pass "auto-review #446 (f): review marker defined once (lib/epic.sh)" \
   || fail "auto-review #446 (f): marker literal in: $hits"
 
+# ===========================================================================
+# 8. Review rounds (issue #507): epic_review_round_state is THE decision, read
+# from the epic JSON. Pinned directly here; the CLI end-to-end in
+# test-epic-review-cli.sh (r).
+# ===========================================================================
+RS="$WORK/rs.json"
+rs_epic() { # <labels-csv> <comment-body>... — write an epic JSON to $RS
+  local csv="$1"; shift
+  local c='[]' b
+  for b in "$@"; do c=$(jq -c --arg b "$b" '. + [{body:$b}]' <<<"$c"); done
+  jq -n --arg csv "$csv" --argjson c "$c" \
+    '{labels: ($csv | split(",") | map(select(length>0) | {name:.})), comments:$c}' > "$RS"
+}
+rs() { epic_review_round_state "$RS" "${1:-aaaaaaaaaaaa}"; }
+rs_is() { # <label> <expected> [fp]
+  local got; got="$(rs "${3:-}")"
+  [ "$got" = "$2" ] && pass "rounds #507 $1: '$got'" || fail "rounds #507 $1: got '$got', want '$2'"
+}
+LEG_FIND=$'<!-- run-issues:epic-review -->\n## /run-issues — Epicin katselmus: löydöksiä'
+LEG_MET=$'<!-- run-issues:epic-review -->\n## /run-issues — Epicin katselmus: kriteerit täyttyvät'
+m() { echo "<!-- run-issues:epic-review round=$1 result=$2 children=$3 -->"; }
+
+rs_epic "epic" ;                                        rs_is "no marker => none" "none 1"
+rs_epic "epic,epic-attention" "$LEG_FIND";              rs_is "(a) legacy findings + label => done" "done 1"
+rs_epic "epic" "$LEG_FIND";                             rs_is "(b) legacy findings, label removed => due" "due 2"
+rs_epic "epic" "$LEG_MET";                              rs_is "(c) legacy criteria met => done" "done 1"
+rs_epic "epic,epic-attention" "$LEG_FIND";              rs_is "(a2) legacy: unknown child set never triggers" "done 1" "bbbbbbbbbbbb"
+rs_epic "epic,epic-attention" "$(m 1 findings aaaaaaaaaaaa)"; rs_is "(d) changed child set => due" "due 2" "bbbbbbbbbbbb"
+rs_epic "epic,epic-attention" "$(m 1 findings aaaaaaaaaaaa)"; rs_is "(e) same set + label => done" "done 1" "aaaaaaaaaaaa"
+rs_epic "epic,epic-attention" "$(m 1 findings aaaaaaaaaaaa)"; rs_is "(e2) caller fp unknown => no set trigger" "done 1" ""
+rs_epic "epic" "$(m 2 criteria_met aaaaaaaaaaaa)";      rs_is "criteria met never re-reviews" "done 2"
+rs_epic "epic" "$(m 1 findings a)" "$(m 2 findings a)" "$(m 3 findings a)"; rs_is "(f) cap reached => cap" "cap 3"
+rs_epic "epic" "$(m 3 findings a)" "<!-- run-issues:epic-review-cap round=3 -->"; rs_is "(g) cap noted => cap_noted" "cap_noted 3"
+rs_epic "epic" "$(m 3 findings a)" "<!-- run-issues:epic-review-cap round=2 -->"; rs_is "(g2) older cap note does not count" "cap 3"
+rs_epic "epic" "$(m 3 findings a)"
+got="$(RUN_ISSUES_EPIC_REVIEW_ROUNDS=5 epic_review_round_state "$RS" a)"
+[ "$got" = "due 4" ] && pass "rounds #507 (h) ROUNDS=5 => due 4" || fail "rounds #507 (h): '$got'"
+got="$(RUN_ISSUES_EPIC_REVIEW_ROUNDS=bogus epic_review_max_rounds) $(RUN_ISSUES_EPIC_REVIEW_ROUNDS=0 epic_review_max_rounds)"
+[ "$got" = "3 3" ] && pass "rounds #507: bad/zero cap falls back to 3" || fail "rounds #507: cap fallback '$got'"
+rs_epic "epic,epic-attention" "$(m 2 criteria_met a)" "$(m 1 findings a)" "$LEG_FIND"; rs_is "(i) highest round wins" "done 2"
+echo 'not json' > "$RS";                                rs_is "unreadable JSON => fail-closed done" "done 0"
+
+# children fingerprint: the SET only — order and state do not move it.
+fp1=$(epic_review_children_fp $'1\tclosed\t\tSilon-Oy/demo\tA\n2\tclosed\t\tsilon-oy/demo\tB')
+fp2=$(epic_review_children_fp $'2\topen\tx\tsilon-oy/demo\tB2\n1\tclosed\t\tsilon-oy/demo\tA')
+fp3=$(epic_review_children_fp $'1\tclosed\t\tsilon-oy/demo\tA\n2\tclosed\t\tsilon-oy/demo\tB\n3\tclosed\t\tsilon-oy/demo\tC')
+{ [ "${#fp1}" = 12 ] && [ "$fp1" = "$fp2" ] && [ "$fp1" != "$fp3" ]; } \
+  && pass "rounds #507: child-set fingerprint tracks the set only" || fail "rounds #507: fp '$fp1' '$fp2' '$fp3'"
+
+# _epic_review_due follows the round state (the poller's predicate).
+rs_epic "epic,epic-complete" "$(m 1 findings "$fp1")"
+RUN_ISSUES_EPIC_AUTO_REVIEW=1 _epic_review_due "$RS" 0 "$fp3" \
+  && pass "rounds #507: _epic_review_due names a re-review after a child-set change" || fail "rounds #507: re-review not due"
+rs_epic "epic,epic-complete,epic-attention" "$(m 1 findings "$fp1")"
+RUN_ISSUES_EPIC_AUTO_REVIEW=1 _epic_review_due "$RS" 0 "$fp1" \
+  && fail "rounds #507: _epic_review_due named an untriggered epic" || pass "rounds #507: untriggered findings round is not due"
+
 echo "----------------------------------------"
 [ "$FAIL" -eq 0 ] && echo "epic: all passed" || echo "epic: FAILURES"
 [ "$FAIL" -eq 0 ]

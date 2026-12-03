@@ -60,11 +60,26 @@ _EPIC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=runner-pr.sh
 . "$_EPIC_DIR/runner-pr.sh"
 
-# EPIC_REVIEW_MARKER — the once-only marker of the epic review (epic-review.sh).
-# ONE definition: the review writes it and the poller's eligibility predicate
-# (_epic_review_due) reads it, so the two cannot disagree about whether an epic
-# has already been reviewed (issue #446).
+# shellcheck source=sha256.sh
+. "$_EPIC_DIR/sha256.sh"
+
+# The epic review markers (epic-review.sh). ONE definition: the review writes
+# them and the round decision (epic_review_round_state) reads them for both the
+# poller's eligibility predicate (_epic_review_due) and the script's own gate,
+# so the two cannot disagree about whether a review round is due (#446, #507).
+#
+# EPIC_REVIEW_MARKER is the legacy un-numbered marker (before #507). It is still
+# READ: a comment carrying it counts as round 1, its result taken from the
+# comment heading and its child set unknown. New rounds are written with
+# epic_review_marker:
+#   <!-- run-issues:epic-review round=<N> result=<findings|criteria_met> children=<fp> -->
+# EPIC_REVIEW_CAP_PREFIX opens the once-per-round "round cap reached" note:
+#   <!-- run-issues:epic-review-cap round=<N> -->
 EPIC_REVIEW_MARKER="<!-- run-issues:epic-review -->"
+EPIC_REVIEW_CAP_PREFIX="<!-- run-issues:epic-review-cap"
+# The heading a findings review comment carries; the legacy marker's result is
+# read from it.
+EPIC_REVIEW_FINDINGS_HEADING="Epicin katselmus: löydöksiä"
 
 # _epic_log <message> — best-effort logger, same spirit as run-terminate.sh's
 # _run_terminate_log. orchestrate.sh/poller callers with a log() function get it;
@@ -471,28 +486,130 @@ EOF
     # the review detached (epic-review.sh in tmux), at most one per tick. Running
     # it here would block the tick for the agent call and run it without the
     # machine env file the poller never reads (CLAUDE.md §8).
-    if _epic_review_due "$epic_json" "$announced_now"; then
+    if _epic_review_due "$epic_json" "$announced_now" "$(epic_review_children_fp "$children")"; then
       EPIC_REVIEW_DUE="${EPIC_REVIEW_DUE:+$EPIC_REVIEW_DUE }$epic"
-      _epic_log "epic #$epic: complete and not yet reviewed — review due"
+      _epic_log "epic #$epic: complete and a review round (or its cap note) is due — review due"
     fi
   fi
 
   return 0
 }
 
-# _epic_review_due <epic-json-file> <announced-now> — 0 when the automatic epic
-# review should be started for this (complete) epic: RUN_ISSUES_EPIC_AUTO_REVIEW=1
-# (read at call time, CLAUDE.md §5.5), the epic carries epic-complete or was
-# announced complete in this very call, and no comment carries
-# EPIC_REVIEW_MARKER. The marker is what makes the review once-only: a launch
-# failure writes nothing, so the epic stays due and the next tick retries.
+# _epic_review_due <epic-json-file> <announced-now> <children-fp> — 0 when the
+# automatic epic review should be started for this (complete) epic:
+# RUN_ISSUES_EPIC_AUTO_REVIEW=1 (read at call time, CLAUDE.md §5.5), the epic
+# carries epic-complete or was announced complete in this very call, and
+# epic_review_round_state names a round to run (`none`, `due`) or a round cap to
+# note (`cap` — epic-review.sh writes that note without the agent). A round is
+# spent only by its marker: a launch failure writes nothing, so the epic stays
+# due and the next tick retries.
 _epic_review_due() {
-  local epic_json="$1" announced_now="${2:-0}"
+  local epic_json="$1" announced_now="${2:-0}" children_fp="${3:-}"
   [ "${RUN_ISSUES_EPIC_AUTO_REVIEW:-0}" = "1" ] || return 1
   if [ "$announced_now" != "1" ] && ! _epic_labels_have "$epic_json" "epic-complete"; then
     return 1
   fi
-  ! _epic_issue_has_comment_marker "$epic_json" "$EPIC_REVIEW_MARKER"
+  local st
+  st="$(epic_review_round_state "$epic_json" "$children_fp")"
+  case "${st%% *}" in
+    none|due|cap) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+# epic_review_children_fp <children-tsv> — the child-set fingerprint carried in
+# the review marker: sha256 over the sorted child references (`owner/repo#N`, or
+# `#N` when list_epic_children named no repo), first 12 hex chars. Only the SET
+# counts — states, labels and titles do not — so a child added to or removed
+# from the epic changes it, and a child merely closing does not. An empty set
+# prints nothing.
+epic_review_children_fp() {
+  local children="$1" line refs=""
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    _epic_parse_child_line "$line"
+    [ -n "$REPLY_NUM" ] || continue
+    refs="${refs}$(printf '%s' "$REPLY_REPO" | tr '[:upper:]' '[:lower:]')#${REPLY_NUM}"$'\n'
+  done <<EOF
+$children
+EOF
+  [ -n "$refs" ] || return 0
+  printf '%s' "$refs" | LC_ALL=C sort -u | sha256_hex | cut -c1-12
+}
+
+# epic_review_max_rounds — the round cap, RUN_ISSUES_EPIC_REVIEW_ROUNDS read at
+# call time (CLAUDE.md §5.5); default 3, and a non-numeric or zero value falls
+# back to the default rather than disabling reviews.
+epic_review_max_rounds() {
+  local v="${RUN_ISSUES_EPIC_REVIEW_ROUNDS:-}"
+  case "$v" in
+    ''|*[!0-9]*) echo 3; return 0 ;;
+  esac
+  v=$((10#$v))
+  [ "$v" -gt 0 ] || v=3
+  echo "$v"
+}
+
+# epic_review_marker <round> <result> <children-fp> — the marker line a review
+# round writes on the first line of its comment.
+epic_review_marker() {
+  printf '<!-- run-issues:epic-review round=%s result=%s children=%s -->' "$1" "$2" "$3"
+}
+
+# epic_review_cap_marker <round> — the once-per-round "cap reached" marker.
+epic_review_cap_marker() {
+  printf '%s round=%s -->' "$EPIC_REVIEW_CAP_PREFIX" "$1"
+}
+
+# epic_review_round_state <epic-json-file> <children-fp> — THE round decision
+# (single-rule: the poller's _epic_review_due and epic-review.sh's gate both
+# call it). Read from the epic's comments and labels in GitHub, never from a
+# local file. Prints `<state> <round>`:
+#
+#   none <1>       no review marker — round 1 is due (on the callers' terms)
+#   done <N>       the last round N met the criteria, or found gaps but no
+#                  trigger fired since — nothing to do
+#   due <N+1>      the last round N had findings, a trigger fired, and N is
+#                  below the cap — round N+1 is due
+#   cap <N>        as `due`, but N rounds already ran — the cap note for round
+#                  N is due (once)
+#   cap_noted <N>  the cap note for round N is already on the epic
+#
+# Triggers after a findings round: the child set differs from the one the
+# round recorded (a legacy marker records none, so only the label can trigger
+# it), or epic-attention is no longer on the epic (a human cleared the
+# findings). "Every child closed" is the callers' condition. The highest round
+# wins. An unreadable epic JSON prints `done 0`: fail-closed, no re-review.
+epic_review_round_state() {
+  local epic_json="$1" children_fp="${2:-}" max out
+  max="$(epic_review_max_rounds)"
+  out="$(jq -r --arg legacy "$EPIC_REVIEW_MARKER" --arg cap "$EPIC_REVIEW_CAP_PREFIX" \
+      --arg heading "$EPIC_REVIEW_FINDINGS_HEADING" --arg fp "$children_fp" \
+      --argjson max "$max" '
+    [ .comments[]? | (.body // "") as $b
+      | if ($b | test("<!-- run-issues:epic-review round=[0-9]+ ")) then
+          ($b | capture("<!-- run-issues:epic-review round=(?<r>[0-9]+) result=(?<res>[a-z_]+) children=(?<fp>[0-9a-f]*) -->"))
+          | {round: (.r | tonumber), result: .res, fp: .fp}
+        elif ($b | contains($legacy)) then
+          {round: 1, result: (if ($b | contains($heading)) then "findings" else "criteria_met" end), fp: ""}
+        else empty end ] as $rounds
+    | [ .comments[]? | (.body // "")
+        | select(contains($cap))
+        | capture("round=(?<r>[0-9]+)") | .r | tonumber ] as $caps
+    | any(.labels[]?; .name == "epic-attention") as $held
+    | if ($rounds | length) == 0 then "none 1"
+      else ($rounds | max_by(.round)) as $last
+      | if $last.result != "findings" then "done \($last.round)"
+        elif ((($last.fp != "") and ($fp != "") and ($last.fp != $fp)) or ($held | not)) | not
+          then "done \($last.round)"
+        elif $last.round < $max then "due \($last.round + 1)"
+        elif any($caps[]; . == $last.round) then "cap_noted \($last.round)"
+        else "cap \($last.round)" end
+      end' "$epic_json" 2>/dev/null)" || out=""
+  case "$out" in
+    "none "*|"done "*|"due "*|"cap "*|"cap_noted "*) printf '%s\n' "$out" ;;
+    *) echo "done 0" ;;
+  esac
 }
 
 # _epic_escalate_child <repo> <epic> <child> <child-ref> <child-title> <owner/repo> <remote> <marker>

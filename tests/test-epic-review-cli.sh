@@ -19,6 +19,12 @@
 #       `issue close --reason completed` after the comment, naming the automatic
 #       review and the reopen; findings / launch failure / dry-run / marker
 #       present => no close; a failed close => exit 8, epic left open.
+#   (r) re-review rounds (issue #507): after a findings round, removing
+#       epic-attention or a changed child set runs round N+1 (its own comment,
+#       numbered marker); --close-on-met closes on a re-review too; a launch
+#       failure spends no round; an open child holds the re-review; the round
+#       cap writes one note (exit 9, no agent) and a rerun after it is silent;
+#       the legacy un-numbered marker counts as round 1.
 #
 # gh is a PATH shim that logs every call; the agent is stubbed through
 # RUN_ISSUES_CLAUDE_CMD and the machine env file is /dev/null, so no real agent
@@ -169,7 +175,9 @@ run_cli
 [ "$(label_adds)" = "1" ] && pass "b: epic-attention added once" || fail "b: label adds=$(label_adds)"
 [ "$(comments)" = "1" ] && pass "b: one comment" || fail "b: comments=$(comments)"
 c="$STATE/comment-100.md"
-[ "$(head -n 1 "$c" 2>/dev/null)" = "<!-- run-issues:epic-review -->" ] && pass "b: marker on the first line" || fail "b: marker missing"
+head -n 1 "$c" 2>/dev/null | grep -qE '^<!-- run-issues:epic-review round=1 result=findings children=[0-9a-f]{12} -->$' \
+  && pass "b: numbered marker (round 1, findings, child fp) on the first line" || fail "b: marker missing: $(head -n 1 "$c" 2>/dev/null)"
+grep -qF '(kierros 1/3)' "$c" 2>/dev/null && pass "b: heading names the round" || fail "b: no round in heading"
 grep -qF -- '- **criterion one** — #101 ja #102' "$c" 2>/dev/null && pass "b: comment names the criterion" || fail "b: comment body: $(cat "$c" 2>/dev/null)"
 grep -n 'epic-attention' "$STATE/gh.log" | grep -n 'POST' | head -1 | grep -q . \
   && [ "$(grep -nE '/labels|issue comment' "$STATE/gh.log" | tail -1 | grep -c 'issue comment')" = "1" ] \
@@ -286,6 +294,102 @@ printf '%s\n' "$REPLY_MET" > "$WORK/reply"
 run_cli --close-on-met
 [ "$RC" -eq 0 ] && [ "$(agent_calls)" = "0" ] && [ "$(any_close)" = "0" ] \
   && pass "k7: reviewed epic => no agent, no close" || fail "k7: rc=$RC agent=$(agent_calls) closes=$(any_close)"
+
+# --- (r) re-review rounds (issue #507) -----------------------------------------
+# The child-set fingerprint the CLI records for the two seeded children.
+seed; printf '%s\n' "$REPLY_FINDINGS" > "$WORK/reply"; run_cli
+FP="$(head -n 1 "$STATE/comment-100.md" | sed -E 's/.*children=([0-9a-f]*).*/\1/')"
+round_comment() { # <round> <result> <fp> — a JSON comment carrying a numbered marker
+  jq -cn --arg b "<!-- run-issues:epic-review round=$1 result=$2 children=$3 -->
+## /run-issues — Epicin katselmus" '{body:$b, author:{login:"bot"}}'
+}
+LEGACY_FINDINGS='{"body":"<!-- run-issues:epic-review -->\n## /run-issues — Epicin katselmus: löydöksiä\n","author":{"login":"bot"}}'
+
+# r1: round 1 findings, epic-attention removed by a human => round 2 runs.
+seed OPEN '[{"name":"epic"},{"name":"epic-complete"}]' "[$(round_comment 1 findings "$FP")]"
+printf '%s\n' "$REPLY_FINDINGS" > "$WORK/reply"
+run_cli
+[ "$RC" -eq 6 ] && [ "$(agent_calls)" = "1" ] && [ "$(comments)" = "1" ] \
+  && head -n 1 "$STATE/comment-100.md" | grep -qF "round=2 result=findings children=$FP" \
+  && pass "r1: label removed => round 2 reviewed, own comment, round=2 marker" \
+  || fail "r1: rc=$RC agent=$(agent_calls) comments=$(comments) head=$(head -n 1 "$STATE/comment-100.md" 2>/dev/null)"
+
+# r2: round 1 findings, label still on, same child set => silent, no agent.
+seed OPEN '[{"name":"epic"},{"name":"epic-attention"}]' "[$(round_comment 1 findings "$FP")]"
+printf '%s\n' "$REPLY_FINDINGS" > "$WORK/reply"
+run_cli
+[ "$RC" -eq 0 ] && [ "$(agent_calls)" = "0" ] && [ "$(writes)" = "0" ] \
+  && pass "r2: no trigger => exit 0, no agent, no writes" || fail "r2: rc=$RC agent=$(agent_calls) writes=$(writes)"
+
+# r3: label on, but the child set changed (a third, closed child) => round 2.
+seed OPEN '[{"name":"epic"},{"name":"epic-attention"}]' "[$(round_comment 1 findings "$FP")]"
+jq '. + [{"number":103,"state":"closed","title":"Fix","labels":[],"repository_url":"https://api.github.com/repos/silon-oy/demo"}]' \
+  "$STATE/subissues.json" > "$STATE/s.tmp" && mv "$STATE/s.tmp" "$STATE/subissues.json"
+printf '%s\n' "$REPLY_MET" > "$WORK/reply"
+run_cli --close-on-met
+[ "$RC" -eq 0 ] && [ "$(agent_calls)" = "1" ] && [ "$(closes)" = "1" ] \
+  && head -n 1 "$STATE/comment-100.md" | grep -qF 'round=2 result=criteria_met' \
+  && pass "r3: changed child set => round 2; --close-on-met closes on criteria met" \
+  || fail "r3: rc=$RC agent=$(agent_calls) closes=$(closes) head=$(head -n 1 "$STATE/comment-100.md" 2>/dev/null)"
+
+# r4: changed child set but a child is open again => no agent, no writes.
+seed OPEN '[{"name":"epic"},{"name":"epic-attention"}]' "[$(round_comment 1 findings "$FP")]"
+jq '. + [{"number":103,"state":"open","title":"Fix","labels":[],"repository_url":"https://api.github.com/repos/silon-oy/demo"}]' \
+  "$STATE/subissues.json" > "$STATE/s.tmp" && mv "$STATE/s.tmp" "$STATE/subissues.json"
+printf '%s\n' "$REPLY_FINDINGS" > "$WORK/reply"
+run_cli
+[ "$RC" -eq 0 ] && [ "$(agent_calls)" = "0" ] && [ "$(writes)" = "0" ] \
+  && pass "r4: open child => re-review held, no agent, no writes" || fail "r4: rc=$RC agent=$(agent_calls) writes=$(writes)"
+
+# r5: re-review launch failure => exit 5, nothing written, round 2 still due.
+seed OPEN '[{"name":"epic"}]' "[$(round_comment 1 findings "$FP")]"
+printf '%s\n' "$REPLY_MET" > "$WORK/reply"; echo 127 > "$WORK/rc"
+run_cli --close-on-met
+[ "$RC" -eq 5 ] && [ "$(writes)" = "0" ] && [ "$(any_close)" = "0" ] \
+  && pass "r5: re-review launch failure => exit 5, no writes" || fail "r5: rc=$RC writes=$(writes)"
+st="$(env RUN_ISSUES_ENV_FILE=/dev/null bash -c '. "$1/lib/epic.sh"; epic_review_round_state "$2" "$3"' _ "$ROOT" "$STATE/epic.json" "$FP")"
+[ "$st" = "due 2" ] && pass "r5: launch failure spent no round (still 'due 2')" || fail "r5: state='$st'"
+
+# r6: round 3 (default cap) findings + trigger => one cap note, exit 9, no agent.
+seed OPEN '[{"name":"epic"}]' "[$(round_comment 1 findings "$FP"),$(round_comment 2 findings "$FP"),$(round_comment 3 findings "$FP")]"
+printf '%s\n' "$REPLY_FINDINGS" > "$WORK/reply"
+run_cli --dry-run
+[ "$RC" -eq 9 ] && [ "$(writes)" = "0" ] && [ "$(agent_calls)" = "0" ] \
+  && pass "r6: dry-run at the cap => exit 9, no writes, no agent" || fail "r6 dry: rc=$RC writes=$(writes)"
+run_cli --close-on-met
+[ "$RC" -eq 9 ] && [ "$(agent_calls)" = "0" ] && [ "$(comments)" = "1" ] && [ "$(label_adds)" = "1" ] && [ "$(any_close)" = "0" ] \
+  && pass "r6: cap => one note + epic-attention, no agent, no close" \
+  || fail "r6: rc=$RC agent=$(agent_calls) comments=$(comments) labels=$(label_adds) closes=$(any_close)"
+head -n 1 "$STATE/comment-100.md" | grep -qF '<!-- run-issues:epic-review-cap round=3 -->' \
+  && grep -qF 'enimmäismäärä (3)' "$STATE/comment-100.md" \
+  && pass "r6: cap note carries its marker and names the cap" || fail "r6: body: $(cat "$STATE/comment-100.md")"
+
+# r7: rerun after the cap note => silent (idempotent).
+cap_json="$(jq -cn --rawfile b "$STATE/comment-100.md" '{body:$b, author:{login:"bot"}}')"
+seed OPEN '[{"name":"epic"}]' "[$(round_comment 1 findings "$FP"),$(round_comment 2 findings "$FP"),$(round_comment 3 findings "$FP"),$cap_json]"
+run_cli
+[ "$RC" -eq 0 ] && [ "$(writes)" = "0" ] && [ "$(agent_calls)" = "0" ] \
+  && pass "r7: cap already noted => exit 0, no writes, no agent" || fail "r7: rc=$RC writes=$(writes) agent=$(agent_calls)"
+
+# r8: a raised cap (RUN_ISSUES_EPIC_REVIEW_ROUNDS=5) => round 4 runs instead.
+seed OPEN '[{"name":"epic"}]' "[$(round_comment 1 findings "$FP"),$(round_comment 2 findings "$FP"),$(round_comment 3 findings "$FP")]"
+printf '%s\n' "$REPLY_FINDINGS" > "$WORK/reply"
+OUT=$(env RUN_ISSUES_CLAUDE_CMD="$STUB" RUN_ISSUES_CLAUDE_PROFILES= RUN_ISSUES_ENV_FILE=/dev/null RUN_ISSUES_EPIC_REVIEW_ROUNDS=5 \
+  bash "$CLI" 100 --repo "$REPO" 2>"$WORK/stderr"); RC=$?
+[ "$RC" -eq 6 ] && head -n 1 "$STATE/comment-100.md" | grep -qF 'round=4 ' && grep -qF '(kierros 4/5)' "$STATE/comment-100.md" \
+  && pass "r8: raised cap => round 4/5 reviewed" || fail "r8: rc=$RC head=$(head -n 1 "$STATE/comment-100.md" 2>/dev/null)"
+
+# r9: legacy un-numbered findings marker = round 1: label on => silent;
+# label removed => round 2.
+seed OPEN '[{"name":"epic"},{"name":"epic-attention"}]' "[$LEGACY_FINDINGS]"
+printf '%s\n' "$REPLY_FINDINGS" > "$WORK/reply"
+run_cli
+[ "$RC" -eq 0 ] && [ "$(agent_calls)" = "0" ] && pass "r9: legacy findings marker + label => silent" || fail "r9: rc=$RC agent=$(agent_calls)"
+seed OPEN '[{"name":"epic"}]' "[$LEGACY_FINDINGS]"
+printf '%s\n' "$REPLY_FINDINGS" > "$WORK/reply"
+run_cli
+[ "$RC" -eq 6 ] && head -n 1 "$STATE/comment-100.md" | grep -qF 'round=2 result=findings' \
+  && pass "r9: legacy marker counts as round 1 => label removal runs round 2" || fail "r9: rc=$RC head=$(head -n 1 "$STATE/comment-100.md" 2>/dev/null)"
 
 # --- usage ----------------------------------------------------------------------
 bash "$CLI" >/dev/null 2>&1; [ "$?" -eq 1 ] && pass "usage: no epic => exit 1" || fail "usage: no epic"

@@ -56,11 +56,9 @@ if ! declare -F merge_gate_severity_rank >/dev/null 2>&1; then
   . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/merge-gate.sh"
 fi
 
-# _finding_sha256 — sha256 hex of stdin (shasum on macOS, sha256sum elsewhere).
-_finding_sha256() {
-  if command -v shasum >/dev/null 2>&1; then shasum -a 256 | awk '{print $1}'
-  else sha256sum | awk '{print $1}'; fi
-}
+# sha256_hex — the shared stdin → sha256 hex helper.
+# shellcheck source=sha256.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/sha256.sh"
 
 # finding_location_file <location> — the location without a trailing line or
 # line range (`a/b.php:12`, `a/b.php:12-14`, `a/b.php:L12`) and without `./`.
@@ -75,7 +73,7 @@ finding_fingerprint() {
   src=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')
   loc=$(finding_location_file "$2")
   key=$(printf '%s' "$3" | tr '[:upper:]' '[:lower:]' | sed -E 's/^[[:space:]]+|[[:space:]]+$//g')
-  printf '%s|%s|%s' "$src" "$loc" "$key" | _finding_sha256 | cut -c1-16
+  printf '%s|%s|%s' "$src" "$loc" "$key" | sha256_hex | cut -c1-16
 }
 
 # finding_marker <kind> <fingerprint> — the hidden marker an issue body carries.
