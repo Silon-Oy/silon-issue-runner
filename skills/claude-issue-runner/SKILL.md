@@ -62,7 +62,8 @@ odottamaan, eikä automaation lisäämää labelia kannata poistaa ennen kuin sy
 | `auto-claimed` | automaatio, kun ajo varaa issuen (S3) | automaatio, kun ajo perääntyy tai siivotaan | **Varaus**: estää poiminnan käynnissä olevan tai siivoamattoman ajon ajaksi. Kiinteä nimi. **Älä lisää tai poista käsin** |
 | `needs-human` | automaatio, kun ajo luovuttaa | siivous, tai sinä PR:llä | Signaali sinulle. Issuella ei estä poimintaa; PR:llä pidättää vahdin CI-korjauksen luovutuksen jälkeen |
 | `epic-attention` | automaatio, kun epicin lapsi tarvitsee ihmistä tai epicin katselmus löytää puutteen | sinä | Suodatettava merkintä epic-issuella |
-| `epic-complete` | automaatio, kun kaikki alaissueet ovat kiinni | sinä | Merkintä epicillä; **runner ei sulje epiciä** |
+| `epic-complete` | automaatio, kun kaikki alaissueet ovat kiinni | sinä | Merkintä epicillä; **runner ei sulje epiciä**, ellei epic ole valvottu |
+| `supervised` | **vain sinä** epicille | sinä | Kytkee epicin valvonnan päälle (vaatii `RUN_ISSUES_EPIC_LOG=1`): poller sulkee lapsen, jonka runner-PR on mergetty mutta issue jäi auki, käynnistää pysähtyneen ajon uudelleen ja sulkee epicin, kun kaikki lapset ovat olleet kiinni kahdella peräkkäisellä kierroksella. Lisääjän on oltava ihminen, jolla on kirjoitusoikeus; runner ei kirjoita labelia koskaan |
 | `security` | automaatio, kun tietoturva-auditointi (`security-audit.sh`) tai riippuvuusskannaus (`dependency-scan.sh`) luo löydösissuen | sinä tai ajo, joka korjaa löydöksen | Merkitsee auditoinnin löydöksen. Ei poimintaehto: vakavimmat löydökset saavat lisäksi poimintalabelit. Sulje väärä löydös tilaan *not planned*, niin auditointi ei avaa sitä uudelleen |
 | `observed` | automaatio, kun ajon cycle review havaitsee rajauksen ulkopuolisen perityn vian (`CYCLE_REVIEW_OBSERVED_DEFECT`) | sinä tai ajo, joka korjaa vian | Merkitsee olemassa olevan vian, jonka jokin ajo näki mutta jota se ei saanut korjata. Rungossa linkki ajon issueen. **Ei koskaan poimintalabeleita:** lisää poimintalabel itse, jos haluat runnerin korjaavan sen. Sulje väärä havainto tilaan *not planned*, niin seuraava ajo ei avaa sitä uudelleen |
 | `coherence` | automaatio, kun koherenssiauditointi (`coherence-audit.sh`) luo löydösissuen | sinä tai ajo, joka refaktoroi | Merkitsee rinnakkaisten ajojen tuottaman epäkoherenssin (kaksoistoteutus, varjostava abstraktio, ristiriitainen konventio). **Ei koskaan poimintalabeleita:** refaktorointi on sinun valintasi, joten lisää poimintalabel itse, jos haluat runnerin tekevän sen. Sulje väärä löydös tilaan *not planned* |
@@ -222,7 +223,9 @@ poista kaari issuen näkymästä — issue lähtee ajoon seuraavalla tikillä.
   `RUN_ISSUES_EPIC_REVIEW_ROUNDS` kierrosta, oletus 3); samoin, kun epiciin lisätty
   korjauslapsi sulkeutuu.
 - `epic-complete` tarkoittaa, että kaikki alaissueet ovat kiinni. **Runner ei sulje epiciä** —
-  sulkupäätös on sinun, koska epicin rungossa voi olla hyväksyntäkriteereitä.
+  sulkupäätös on sinun, koska epicin rungossa voi olla hyväksyntäkriteereitä. Poikkeus on
+  `supervised`-label: silloin valvonta sulkee epicin, kun kaikki lapset ovat olleet kiinni kahdella
+  peräkkäisellä kierroksella. Avaa epic uudelleen, jos sulku oli ennenaikainen.
 
 ## Kun jokin on pysähtynyt — mitä teet
 

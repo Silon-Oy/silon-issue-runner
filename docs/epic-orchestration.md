@@ -526,6 +526,41 @@ lähde (epicin runko tai alaissueet) on kuvattu §1.1:ssä.
 - Ei koske lapsiin, ei mergeä eikä tee git-kirjoituksia. Exit-koodit:
   [`docs/troubleshooting.md`](troubleshooting.md).
 
+### 4.5 Valvonta (`supervised`, #505)
+
+Valvonta on epicin ominaisuus: ihminen lisää epicille `supervised`-labelin, ja poller tekee
+valvojan rutiinitoimet ilman avointa sessiota. Valvonta on epicin tapahtumalokin
+(`RUN_ISSUES_EPIC_LOG=1`, `lib/epic-log.sh`) jälkivaihe samassa tikissä. Ilman lokia valvonta ei
+toimi, vaikka label olisi paikallaan.
+
+- **Kytkin on label ja sen lisääjä.** Valvonta lukee epicin tapahtumista uusimman
+  `labeled`-tapahtuman. Lisääjän on oltava ihminen, jolla on `admin`-, `maintain`- tai
+  `write`-oikeus (sama sääntö kuin kommenttien luottamuksessa). Botti, runnerin App tai
+  lukukelvoton tapahtumalista tarkoittaa, ettei valvonta toimi, ja tästä kirjataan lokiin kerran
+  `valvonta_ei_kaytossa`. Runner ei kirjoita labelia koskaan. Labelin poisto kytkee valvonnan
+  pois.
+- **Lukko.** Epiciä kohden on yksi `mkdir`-lukko koneen lukkojuuressa. Se vapautuu passin
+  lopussa, tai kun omistajaprosessi on kuollut samalla koneella (muuten `RUN_ISSUES_LOCK_STALE_SECS`).
+  **Rajoitus:** lukkojuuri on koneen paikallinen, joten kahden koneen pollerit samassa epicissä
+  eivät sulje toisiaan pois. Tehtyjen toimien merkinnät pitävät toimet silti kertaluontoisina
+  kummankin koneen omassa tilassa.
+- **Toimitaulukko** (`_EPIC_SUPERVISE_ACTIONS`). Jokaisella rivillä on peruttavuusluokka, ja
+  jokainen tehty toimi kirjataan lokiin lajina `valvonta_<toimi>` kentällä `tiedot.peruttavuus`:
+
+  | Toimi | Luokka | Ehto |
+  |---|---|---|
+  | `sulje_lapsi` | peruttava | Lapsen runner-PR on mergetty ja issue auki kahdella peräkkäisellä tikillä (`mergetty_issue_auki`) |
+  | `kaynnista_uudelleen` | peruttava | Lapsen ajo on `blocked`/`stalled_in_*` kahdella peräkkäisellä tikillä, ajo on tämän koneen. Polku on `cleanup-run.sh --issue`, minkä jälkeen normaali poiminta ajaa issuen uudelleen. Kerran ajoa kohden, enintään kaksi kertaa lasta kohden |
+  | `sulje_epic` | peruuttamaton | Kaksi peräkkäistä onnistunutta lukua, joissa kaikki lapset ovat kiinni (`done_streak`). Lukuvirhe nollaa laskurin |
+
+  Epicin sulku ei käytä `epic_valmis`-tapahtumaa, koska loki kirjaa sen jo ensimmäisellä
+  havainnolla. Muihin `blocked`-syihin ei kosketa, koska ne ovat ihmisen vastattavia.
+  `timed_out`- ja `usage_limited`-ajot poller käynnistää jo itse. Epäonnistunut toimi kirjataan
+  kerran (`valvonta_toimi_epaonnistui`) ja yritetään uudelleen seuraavalla tikillä.
+- **Valvomaton epic on ennallaan.** Ilman labelia valvonta ei lue mitään, ei kirjoita tiedostoa
+  eikä tee kutsuja, ja lokin tila on tavu tavulta sama kuin ilman valvontaa
+  (`tests/test-epic-supervise.sh`).
+
 ## 5. `/issue-runner:run-epic`-komennon UX
 
 ### 5.1 Syöte
@@ -737,7 +772,7 @@ perustelut ovat laatikoissa yllä. Ristiriitatilanteessa **koodi (ja CLAUDE.md �
 | C | Propagoinnin ajankohta? | Poller ylläpitää joka tikki, `/issue-runner:run-epic` tekee ensilisäyksen | **Ratkaistu (#81/#82):** pollerin `scan_epics`-vaihe joka tikki ennen poimintaa (`lib/epic.sh:epic_process_one`); `/issue-runner:run-epic` tekee ensilisäyksen (`run-epic.sh`). Molemmat kutsuvat samaa `propagate_run_labels`ia |
 | D | Voiko lapsen jättää ajon ulkopuolelle? | Kyllä, olemassa olevalla `wip`illä (ei uutta labelia) | **Ratkaistu (#81):** olemassa oleva `wip` → `scan_epics` ohittaa `wip`-lapset propagoinnissa, poiminta ei poimi `wip`-issueita. Ei uutta opt-out-labelia |
 | E | Mitkä labelit propagoituvat? | Watchlistin repolle vaatima joukko | **Ratkaistu (#81):** watchlistin ajolabelit (`auto-run` + repon vaatimat) → `lib/epic.sh:propagate_run_labels` |
-| F | Kuka sulkee valmiin epicin? | Ihminen oletuksena; GitHubin auto-close jos konfiguroitu | **Ratkaistu (#81):** runner ei sulje — merkitsee valmiuden (yhteenvetokommentti + `epic-complete`-label, `lib/epic.sh:_epic_announce_complete`); ihminen sulkee, GitHubin natiivi auto-close voittaa jos konfiguroitu |
+| F | Kuka sulkee valmiin epicin? | Ihminen oletuksena; GitHubin auto-close jos konfiguroitu | **Ratkaistu (#81):** runner ei sulje — merkitsee valmiuden (yhteenvetokommentti + `epic-complete`-label, `lib/epic.sh:_epic_announce_complete`); ihminen sulkee, GitHubin natiivi auto-close voittaa jos konfiguroitu. Poikkeus: valvottu epic (§4.5, #505) |
 | G | Epic-merkinnän muoto jumittuneesta lapsesta? | Kommentti + suodatettava `epic-attention`-label | **Ratkaistu (#81):** kommentti (per-child piilomarker, kertaluonteinen) + `epic-attention`-label → `lib/epic.sh:_epic_escalate_child` |
 | H | Keskeytyskomennon muoto? | `/issue-runner:run-epic <N> --stop`, delegoi `stop-run.sh`:lle | **Ratkaistu (#90):** `/issue-runner:run-epic <N> --stop` osana samaa komentoa, plan-then-apply-jaolla → `run-epic.sh`; elävien ajojen pysäytys delegoidaan `stop-run.sh`:lle, osittainen onnistuminen (vieras kone / terminaalitila) erottuu **exit-koodilla 6** |
 | I | Lisääkö `/issue-runner:run-epic` puuttuvan `epic`-labelin? | Kyllä, idempotentisti | **Ratkaistu (#82):** `run-epic.sh` lisää `epic`-labelin idempotentisti jos puuttuu (`--dry-run` ei lisää) |

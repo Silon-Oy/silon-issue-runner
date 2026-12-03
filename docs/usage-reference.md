@@ -181,6 +181,7 @@ ketjun käynnistää poller tai `/issue-runner:run-epic`.
   epic saa **kerran** yhteenvetokommentin (listaa alaissueet ja niiden PR:t) ja
   `epic-complete`-labelin. **Runner ei sulje epiciä** — tarkista epicin hyväksyntäkriteerit ja
   sulje itse (tai anna GitHubin natiivin auto-closen hoitaa se, jos repo on niin konfiguroitu).
+  Poikkeus on valvottu epic (`supervised`-label, [`epic-orchestration.md` §4.5](epic-orchestration.md)).
 
 Labelit `epic`, `epic-attention` ja `epic-complete` ovat kiinteitä nimiä.
 

@@ -687,6 +687,37 @@ check "task-list epic, map injected: source task_list" \
 check "task-list epic, map injected: [x] #1 closed, #2 open" \
   "$(jq -r '[.[0].sub_issues[] | "\(.number)=\(.state)"] | join(",")' <<<"$TL_READ")" "1=closed,2=open"
 
+# ---- supervised (issue #505): emitted ONLY when true, so an unsupervised
+# epic's object is byte-for-byte what it was before the switch existed.
+_sup_build() {
+  # shellcheck source=../lib/issue.sh
+  . "$HERE/../lib/issue.sh" 2>/dev/null
+  # shellcheck source=../lib/status-github.sh
+  . "$HERE/../lib/status-github.sh" 2>/dev/null
+  set +e
+  # The fetch: apply its --jq to a REST payload, as gh would.
+  gha_with_token() {
+    local expr="" prev="" a
+    for a in "$@"; do [ "$prev" = "--jq" ] && expr="$a"; prev="$a"; done
+    jq -c "$expr" <<<'[{"number":40,"title":"S","body":"","labels":[{"name":"epic"},{"name":"supervised"}]},
+                       {"number":41,"title":"U","body":"","labels":[{"name":"epic"}]},
+                       {"number":42,"title":"P","body":"","labels":[],"pull_request":{}}]'
+  }
+  local raw; raw="$(status_github_fetch_epics o/repo-a)"
+  printf '%s\n' "$raw"
+  _tl_gh_runner() { case "$1 $2" in "api --paginate") echo "[]"; return 0 ;; esac; return 1; }
+  gha_with_token() { _tl_gh_runner "$@"; }
+  printf '%s\n' "$(status_github_build_epics o/repo-a "$raw" '{}')"
+}
+SUP_OUT="$( _sup_build )"
+SUP_RAW="$(printf '%s\n' "$SUP_OUT" | sed -n 1p)"
+SUP_BUILT="$(printf '%s\n' "$SUP_OUT" | sed -n 2p)"
+check "fetch: supervised label => supervised true" "$(jq -c '[.[] | .supervised]' <<<"$SUP_RAW")" "[true,null]"
+check "fetch: unsupervised epic has no supervised key" "$(jq -c '.[1] | keys' <<<"$SUP_RAW")" '["body","number","title"]'
+check "build: supervised epic carries supervised:true" "$(jq -r '.[0].supervised' <<<"$SUP_BUILT")" "true"
+check "build: unsupervised epic's keys unchanged" "$(jq -c '.[1] | keys_unsorted' <<<"$SUP_BUILT")" \
+  '["epic_number","epic_title","epic_url","sub_issues","source"]'
+
 echo "----------------------------------------"
 echo "status-github: PASS=$PASS FAIL=$FAIL"
 [ "$FAIL" -eq 0 ]
