@@ -729,10 +729,14 @@ if [ "$GITHUB_MODE" -eq 1 ]; then
         fetched_at="$GENERATED_AT"
         fetched_epoch="$NOW_EPOCH"
         # Best-effort issue titles: empty array on any failure (=> no titles).
+        # issues_ok remembers whether the list was actually READ: an empty array
+        # from a failed fetch must never pass as "no open issues" (see below).
+        issues_ok=1
         if ! issues="$(status_github_fetch_open_issues "$owner")" \
            || [ -z "$issues" ] \
            || ! printf '%s' "$issues" | jq -e 'type == "array"' >/dev/null 2>&1; then
           issues="[]"
+          issues_ok=0
         fi
         # Best-effort epics (issue #79): fetch the open epic-labelled issues and
         # resolve each one's sub-issues (native API, task-list fallback). The
@@ -743,8 +747,17 @@ if [ "$GITHUB_MODE" -eq 1 ]; then
         if [ -z "$epics_raw" ] || ! printf '%s' "$epics_raw" | jq -e 'type == "array"' >/dev/null 2>&1; then
           epics_raw="[]"
         fi
+        # The open map is the AUTHORITATIVE open/closed source for task-list
+        # children, so a failed issue fetch must not inject an empty one: every
+        # [x] child would read closed and every [ ] child would vanish. Without
+        # an injected map the resolver fetches the open set itself and reports
+        # the epic unreadable when that fails too (fail-closed).
         openmap="$(status_github_build_issue_map "$issues")"
-        epics="$(status_github_build_epics "$owner" "$epics_raw" "$openmap")"
+        if [ "$issues_ok" -eq 1 ]; then
+          epics="$(status_github_build_epics "$owner" "$epics_raw" "$openmap")"
+        else
+          epics="$(status_github_build_epics "$owner" "$epics_raw" "")"
+        fi
         [ -n "$epics" ] || epics="[]"
         # Resolve issue detail (state + stateReason + title) for every issue a run
         # references that is ABSENT from the open-issue map (issue #96 read #103,

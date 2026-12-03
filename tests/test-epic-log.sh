@@ -11,7 +11,10 @@
 #      mergetty_issue_auki, epic_valmis, haku_epaonnistui, haku_palautui)
 #   C  runnerin_poikkeama: closed without a PR reference, merged PR + open issue
 #   D  derived state only on the second consecutive tick, once
-#   E  read failure: one start + one recovery; unreadable never yields valmis
+#   E  read failure: one start + one recovery; unreadable never yields valmis;
+#      an epic missing from a successful read is absent only when GitHub
+#      confirms it closed or unlabelled (repos_failed / open / lookup failure
+#      are read failures)
 #   F  timeout: a slow status command ends inside the bound, logged as failure
 #   G  seq continues after the state file is removed
 #   H  record keys are the named set; fixture extras never reach the log
@@ -71,6 +74,14 @@ export GH_CALLS="$WORK/gh-calls"
 cat > "$WORK/bin/gh" <<'EOF'
 #!/usr/bin/env bash
 echo "$*" >> "$GH_CALLS"
+if [ "$1 $2" = "issue view" ]; then
+  # `gh issue view <n> --json state,labels --jq …` answers the post-jq
+  # "<STATE>\t<has epic label>" from GH_ISSUE_<n>; unset = failure.
+  var="GH_ISSUE_$3"
+  [ -n "${!var+x}" ] || exit 1
+  printf '%b\n' "${!var}"
+  exit 0
+fi
 [ "$1 $2" = "pr view" ] || exit 1
 var="GH_MERGED_$3"
 [ -n "${!var+x}" ] || exit 1
@@ -269,6 +280,59 @@ reset
 doc "" "" task_list
 tick; tick
 check "E6 zero children => no epic_valmis" "$(count_kind epic_valmis)" "0"
+
+# An epic missing from a SUCCESSFUL read is unknown until proven (PR #515 review):
+# status.sh drops the epics of a repo whose fetch failed or that a rate limit
+# skipped, so "missing" alone must never mark it absent.
+# noepic <repos_failed-json> — a successful document without the epic.
+noepic() {
+  jq -nc --argjson rf "${1:-[]}" \
+    '{schema_version: 1, enrichment: {repos_failed: $rf}, runs: [], epics: []}' > "$STUB_FILE"
+}
+absent_flag() { jq -r '.absent' "$STATE"; }
+reset
+doc "$(child 5 open)" ""
+tick
+noepic '["o/r"]'
+tick; tick
+check "E7 missing + repo in repos_failed => one haku_epaonnistui, not absent" \
+  "$(count_kind haku_epaonnistui)/$(absent_flag)" "1/false"
+doc "$(child 5 open)" ""
+tick
+check "E7 back in the read => haku_palautui" "$(count_kind haku_palautui)" "1"
+
+reset
+doc "$(child 5 open)" ""
+tick
+: > "$GH_CALLS"
+export GH_ISSUE_100='OPEN\ttrue'
+noepic
+tick
+check "E8 missing but GitHub says open epic => haku_epaonnistui, not absent" \
+  "$(count_kind haku_epaonnistui)/$(absent_flag)" "1/false"
+check "E8 one confirmation lookup" "$(grep -c '^issue view 100' "$GH_CALLS")" "1"
+unset GH_ISSUE_100
+tick
+check "E9 lookup failure => still not absent, no repeat event" \
+  "$(count_kind haku_epaonnistui)/$(absent_flag)" "1/false"
+
+reset
+doc "$(child 5 open)" ""
+tick
+export GH_ISSUE_100='CLOSED\ttrue'
+noepic
+tick
+check "E10 confirmed closed => absent, nothing logged" "$(absent_flag)/$(lines)" "true/0"
+unset GH_ISSUE_100
+
+reset
+doc "$(child 5 open)" ""
+tick
+export GH_ISSUE_100='OPEN\tfalse'
+noepic
+tick
+check "E11 open but no longer labelled epic => absent" "$(absent_flag)/$(lines)" "true/0"
+unset GH_ISSUE_100
 
 # ---------------------------------------------------------------------------
 echo "== F: timeout"

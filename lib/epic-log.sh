@@ -40,10 +40,17 @@
 # interruption between the two can repeat a line on the next tick, never lose
 # one; a consumer can deduplicate on (laji, lapsi, tiedot).
 #
-# Known limit: an epic missing from a successful snapshot is marked absent (it
-# was closed, or status.sh's best-effort epic fetch quietly failed for its repo
-# — status.sh cannot tell the two apart). Nothing is logged for it; it is no
-# longer named in a global read failure.
+# An epic missing from a successful snapshot is NOT taken as gone on sight:
+# status.sh drops a repo's epics when that repo's fetch failed (repos_failed),
+# when a rate limit ended the sweep before reaching it, or when its best-effort
+# epic fetch quietly failed. Missing therefore means "unknown" until proven:
+#   - its repo is in repos_failed            → read failure (haku_epaonnistui);
+#   - GitHub confirms it closed or no longer
+#     carrying the `epic` label              → marked absent, nothing logged;
+#   - anything else (still an open epic, the
+#     lookup failed, or the per-tick lookup
+#     budget is spent)                       → read failure.
+# An absent epic is no longer named in a global read failure.
 #
 # Requires lib/paths.sh (default_log_dir) and lib/tick-log.sh
 # (json_line_append); lib/rate-limit.sh for epic_log_tick. Sources them itself
@@ -292,7 +299,8 @@ def stuck: .state == "open" and .run != null
 # (status_github_closed_state, bounded by the timeout). A failed lookup stays
 # null and is retried next tick; the answer is stored with the state, so the
 # cost is one read per PR closure, not per tick. At most
-# _EPIC_LOG_MERGE_LOOKUPS lookups per tick (shared across epics) keep the tick
+# _EPIC_LOG_MERGE_LOOKUPS lookups per tick (shared across epics, and with the
+# absent-epic confirmations in epic_log_tick) keep the tick
 # bounded. Prints the snapshot with `merged` settled where it could be.
 _EPIC_LOG_MERGE_LOOKUPS=10
 _EPIC_LOG_MERGE_LOOKUPS_LEFT=0
@@ -341,6 +349,24 @@ _epic_log_resolve_merged() {
 $todo
 EOF
   printf '%s' "$snap"
+}
+
+# _epic_log_confirm_gone <owner/repo> <epic> <timeout-bin> — rc 0 when GitHub
+# confirms the epic closed or no longer labelled `epic`; rc 1 when it is still
+# an open epic, or the lookup failed or timed out (unknown is never "gone").
+_epic_log_confirm_gone() {
+  local or="$1" n="$2" tb="$3" ans
+  # external-timeout: bounded like the merge lookup; the App identity when set.
+  ans="$("$tb" --kill-after=5 15 bash -c '
+      declare -F gha_with_token >/dev/null 2>&1 || . "$1/github-app-auth.sh"
+      gha_with_token gh issue view "$3" --repo "$2" --json state,labels \
+        --jq "[.state, ([.labels[].name] | index(\"epic\") != null)] | @tsv"' \
+      _ "$_EPIC_LOG_LIB_DIR" "$or" "$n" 2>/dev/null </dev/null)" || return 1
+  case "$ans" in
+    CLOSED*) return 0 ;;
+    $'OPEN\tfalse') return 0 ;;
+    *) return 1 ;;
+  esac
 }
 
 # _epic_log_write_state <file> <json> — mktemp in the same directory + mv -f, so
@@ -457,6 +483,8 @@ epic_log_tick() {
   fi
 
   snaps="$(jq -c "$_EPIC_LOG_SNAPSHOT_JQ" "$out" 2>/dev/null)"
+  local failed_repos
+  failed_repos=" $(jq -r '(.enrichment.repos_failed // [])[]' "$out" 2>/dev/null | tr '\n' ' ')"
   rm -f "$out"
   local seen=" "
   _EPIC_LOG_MERGE_LOOKUPS_LEFT="$_EPIC_LOG_MERGE_LOOKUPS"
@@ -471,13 +499,29 @@ epic_log_tick() {
   done <<EOF
 $snaps
 EOF
-  # Epics no longer in a successful read: mark absent (no event, see header).
+  # Epics missing from a successful read: absent only when proven (see header).
+  # Confirmations share the per-tick lookup budget with the merge lookups.
   for sf in "$(epic_log_dir)"/*.state.json; do
     [ -f "$sf" ] || continue
     line="$(jq -r 'select(.absent != true) | "\(.owner_repo // "")#\(.epic // "")"' "$sf" 2>/dev/null)"
     [ -n "$line" ] || continue
     case "$seen" in *" $line "*) continue ;; esac
-    _epic_log_write_state "$sf" "$(jq -c '. + {absent: true}' "$sf")" || true
+    or="${line%#*}"; n="${line##*#}"
+    case "$failed_repos" in
+      *" $or "*)
+        cnt="$(epic_log_process "$or" "$n" null "repon GitHub-haku epäonnistui")" || cnt=0
+        total=$((total + ${cnt:-0})); epics=$((epics + 1))
+        continue ;;
+    esac
+    if [ "$_EPIC_LOG_MERGE_LOOKUPS_LEFT" -gt 0 ]; then
+      _EPIC_LOG_MERGE_LOOKUPS_LEFT=$((_EPIC_LOG_MERGE_LOOKUPS_LEFT - 1))
+      if _epic_log_confirm_gone "$or" "$n" "$tb"; then
+        _epic_log_write_state "$sf" "$(jq -c '. + {absent: true}' "$sf")" || true
+        continue
+      fi
+    fi
+    cnt="$(epic_log_process "$or" "$n" null "epic puuttui tilakuvasta, eikä sen sulkeutumista voitu todentaa")" || cnt=0
+    total=$((total + ${cnt:-0})); epics=$((epics + 1))
   done
   echo "$stamp epic-log: $epics epic(s), $total event(s)"
   return 0

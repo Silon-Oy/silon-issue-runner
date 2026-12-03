@@ -354,6 +354,9 @@ status_github_fetch_epics() {
 # authoritative fallback state source). --gh-runner gha_with_token keeps the App
 # identity (edge case: the view's auth path must not break). The repo-root arg is
 # "." — every gh call targets an explicit --repo/owner path, so cwd is irrelevant.
+# An EMPTY <open-issue-map> means the caller could not read the open issues: no
+# map is injected, so the resolver fetches the open set itself and a failure
+# there surfaces as `unreadable` instead of an empty set read as "all closed".
 status_github_build_epics() {
   local owner_repo="$1" epics="$2" openmap="$3"
   local n i epic num title body sub source out='[]' obj lines rc sf
@@ -367,8 +370,12 @@ status_github_build_epics() {
     title="$(jq -r '.title // ""' <<<"$epic")"
     body="$(jq -r '.body // ""' <<<"$epic")"
     sf="$(mktemp "${TMPDIR:-/tmp}/status-epic-src.XXXXXX" 2>/dev/null)" || sf=""
+    # An empty <open-issue-map> means "not read": inject nothing, so the
+    # resolver fetches the open set itself instead of trusting an empty one.
+    local mapargs=()
+    [ -n "$openmap" ] && mapargs=(--open-map "$openmap")
     lines="$(list_epic_children "." "$num" "$owner_repo" \
-      --gh-runner gha_with_token --body "$body" --open-map "$openmap" \
+      --gh-runner gha_with_token --body "$body" ${mapargs[@]+"${mapargs[@]}"} \
       --source-file "$sf" 2>/dev/null)"
     rc=$?
     source=""

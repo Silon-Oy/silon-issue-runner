@@ -646,6 +646,43 @@ check "legacy guard: issue_details-less fresh entry forces refetch (pr list 2)" 
 check "legacy guard: #8 still issue_closed after forced re-resolve" \
   "$(jq -r '.runs[] | select(.issue_number==8) | .class_reason' "$FX/out_legacy.json")" "issue_closed"
 
+# ---------------------------------------------------------------------------
+# Task-list epic when the open-issue fetch FAILED (PR #515 review): an empty map
+# must not be trusted. status.sh passes "" instead of {} and build_epics then
+# injects no map, so list_epic_children fetches the open set itself; when that
+# fails as well the epic is `unreadable` — never "[x] closed, [ ] dropped".
+# Run in a subshell with its own gh runner so the shim above stays untouched.
+# ---------------------------------------------------------------------------
+TL_OUT="$(
+  # shellcheck source=../lib/issue.sh
+  . "$HERE/../lib/issue.sh" 2>/dev/null
+  # shellcheck source=../lib/status-github.sh
+  . "$HERE/../lib/status-github.sh" 2>/dev/null
+  set +e
+  # sub_issues API: empty (=> task-list fallback); issue list: fails.
+  gha_with_token() {
+    shift   # drop the literal "gh"
+    case "$1 $2" in
+      "api --paginate") echo "[]"; return 0 ;;
+      "issue list") return 1 ;;
+    esac
+    return 1
+  }
+  EPICS_RAW='[{"number":40,"title":"T","body":"- [x] Done #1\n- [ ] Open #2\n"}]'
+  printf '%s\n' "$(status_github_build_epics o/repo-a "$EPICS_RAW" "")"
+  printf '%s\n' "$(status_github_build_epics o/repo-a "$EPICS_RAW" '{"2":"Open"}')"
+)"
+TL_UNREAD="$(printf '%s\n' "$TL_OUT" | sed -n 1p)"
+TL_READ="$(printf '%s\n' "$TL_OUT" | sed -n 2p)"
+check "task-list epic, open fetch failed: source unreadable" \
+  "$(jq -r '.[0].source' <<<"$TL_UNREAD")" "unreadable"
+check "task-list epic, open fetch failed: no child read as closed" \
+  "$(jq '[.[0].sub_issues[] | select(.state == "closed")] | length' <<<"$TL_UNREAD")" "0"
+check "task-list epic, map injected: source task_list" \
+  "$(jq -r '.[0].source' <<<"$TL_READ")" "task_list"
+check "task-list epic, map injected: [x] #1 closed, #2 open" \
+  "$(jq -r '[.[0].sub_issues[] | "\(.number)=\(.state)"] | join(",")' <<<"$TL_READ")" "1=closed,2=open"
+
 echo "----------------------------------------"
 echo "status-github: PASS=$PASS FAIL=$FAIL"
 [ "$FAIL" -eq 0 ]
