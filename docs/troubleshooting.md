@@ -168,19 +168,20 @@ lapsiajot delegoimalla `stop-run.sh`:lle ja vapauttaa jonossa olevat poistamalla
 
 | Koodi | Merkitys |
 |---|---|
-| 0 | Kriteerit täyttyvät (kirjattu, tai `--dry-run`), tai katselmus on jo kirjattu epicille (marker olemassa — agenttia ei kutsuttu, mitään ei kirjoitettu) |
+| 0 | Kriteerit täyttyvät (kirjattu, tai `--dry-run`), tai uutta katselmuskierrosta ei ole aiheellista ajaa: viimeisin kierros täytti kriteerit, tai löysi puutteita eikä yksikään laukaisin ole täyttynyt sen jälkeen, tai kierroskatto on jo kirjattu, tai jokin alaissue on taas auki (agenttia ei kutsuttu, mitään ei kirjoitettu) |
 | 1 | Käyttövirhe (tuntematon lippu / puuttuva tai epäkelpo epic-numero / `--repo` ei ole git-repo / `--remote` ei resolvoidu) |
 | 2 | Epic-issueta ei löytynyt, se ei ole avoin tai siltä puuttuu `epic`-label — mitään ei kirjoitettu |
 | 3 | Epic ilman alaissueita — ei katselmoitavaa, mitään ei kirjoitettu |
 | 4 | Lukuvirhe — lapsijoukkoa tai katselmusaineistoa ei saatu luettua (fail-closed: osittaista aineistoa ei katselmoida) |
 | 5 | Ei tuomiota — katselmusagentti ei käynnistynyt, aikakatkesi tai ei tuottanut jäsennettävää tulosta. Mitään ei kirjoitettu, joten uusi ajo yrittää uudelleen |
 | 6 | Löydöksiä — kommentti ja `epic-attention` kirjattu, tai kirjattaisiin (`--dry-run`) |
-| 7 | Tuomio saatiin, mutta GitHub-kirjoitus epäonnistui (label ja/tai kommentti). Jos kommentti ehti perille, marker vaientaa uudelleenajot — lisää puuttuva label käsin |
+| 7 | Tuomio saatiin tai kierroskatto täyttyi, mutta GitHub-kirjoitus epäonnistui (label ja/tai kommentti). Jos kommentti ehti perille, sen marker kuluttaa kierroksen — lisää puuttuva label käsin. Puuttuva `epic-attention` laukaisee löydöksiin päättyneen kierroksen jälkeen uusintakierroksen, jota kierroskatto rajaa |
 | 8 | Kriteerit täyttyvät ja tulos kirjattiin, mutta epicin sulkeminen epäonnistui (`--close-on-met`). Epic jää auki, eikä marker päästä arviota toistumaan — sulje epic käsin |
+| 9 | Kierroskatto (`RUN_ISSUES_EPIC_REVIEW_ROUNDS`, oletus 3) täyttyi — kertaluonteinen huomio (kommentti ja `epic-attention`) kirjattu, tai kirjattaisiin (`--dry-run`). Agenttia ei kutsuttu, ja löydökset jäävät ihmiselle |
 
 `epic-review.sh` on oletuksena ihmisen käynnistämä. Poller käynnistää sen vain, kun
 `poller.env` asettaa `RUN_ISSUES_EPIC_AUTO_REVIEW=1` (#446). Epiciä se sulkee vain lipulla
-`--close-on-met` ja vain, kun kriteerit täyttyvät; lapsiin se ei koske eikä mergeä. Rakenne ja kertaluontoisuus: [`epic-orchestration.md`](epic-orchestration.md) §4.4.
+`--close-on-met` ja vain, kun kriteerit täyttyvät; lapsiin se ei koske eikä mergeä. Rakenne ja katselmuskierrokset: [`epic-orchestration.md`](epic-orchestration.md) §4.4.
 
 ### Julkaisu julkiseen peiliin (`publish-release.sh`)
 

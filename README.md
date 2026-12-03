@@ -585,7 +585,8 @@ lähde on koodin `${VAR:-oletus}`.
 | `RUN_ISSUES_RATE_LIMIT_BACKOFF` | `1` | `0` poistaa GitHubin kutsurajan perääntymisen käytöstä (#126). Oletuksena pollerit odottavat kasvavan ajan (5→60 min) rajaan törmättyään, koska torjuttu pyyntö pidentää estoa |
 | `RUN_ISSUES_CLEAN_SCAN_LIMIT` | `200` | Purkulabelin (`auto-clean` ja `auto-reset`) repo-laajuisen listauksen rivikatto (#124) |
 | `RUN_ISSUES_STALE_AFTER` | `3600` | Kuinka vanha ajo tulkitaan jumiutuneeksi ja tapetaan (6.6 f) |
-| `RUN_ISSUES_EPIC_AUTO_REVIEW` | `0` | `1` = valmis epic arvioidaan automaattisesti kerran |
+| `RUN_ISSUES_EPIC_AUTO_REVIEW` | `0` | `1` = valmis epic arvioidaan automaattisesti; löydösten korjauksen jälkeen uudelleen |
+| `RUN_ISSUES_EPIC_REVIEW_ROUNDS` | `3` | Epicin katselmuskierrosten enimmäismäärä |
 | `RUN_ISSUES_EPIC_AUTO_CLOSE_ON_MET` | `0` | `1` = täyttyneet kriteerit sulkevat epicin |
 | `RUN_ISSUES_SECURITY_AUDIT_INTERVAL_DAYS` | *(ei ajastusta)* | `security-audit.sh`-ajojen väli päivinä per repo. Repon `.security.audit_interval_days` voittaa (`0` = pois). Lasketaan `global_max_concurrent`-kattoon |
 

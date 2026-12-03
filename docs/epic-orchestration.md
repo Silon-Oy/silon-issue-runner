@@ -486,8 +486,8 @@ ajaa katselmusagentin (`epic_review_run`, #273) ja kirjaa tuloksen epicille. Kri
 lähde (epicin runko tai alaissueet) on kuvattu §1.1:ssä.
 
 - **Opt-in-pinta.** Oletuksena ihminen käynnistää sen. Kun `poller.env` asettaa
-  `RUN_ISSUES_EPIC_AUTO_REVIEW=1` (#446), `epic_process_one` nimeää valmiin, vielä
-  arvioimattoman epicin, ja poller käynnistää `epic-review.sh`:n tmuxiin enintään kerran tikissä
+  `RUN_ISSUES_EPIC_AUTO_REVIEW=1` (#446), `epic_process_one` nimeää valmiin epicin, jolta
+  puuttuu katselmus tai jolle uusintakierros tai kierroskaton huomio on aiheellinen, ja poller käynnistää `epic-review.sh`:n tmuxiin enintään kerran tikissä
   (`global_max_concurrent`- ja käyttörajaportin takana). Tikki ei odota agenttia, ja skripti
   lukee koneen env-tiedoston itse, koska poller ei lue sitä.
 - **Suunnittele–sovella.** Epic olemassa, avoin, `epic`-label, lapsia ≥ 1, aineisto luettavissa
@@ -496,16 +496,33 @@ lähde (epicin runko tai alaissueet) on kuvattu §1.1:ssä.
 - **Kirjaus olemassa olevalla sanastolla**, samalla primitiivillä kuin §4.2:n eskalaatio
   (`_epic_post_attention`): löydökset ⇒ kommentti kriteereittäin + `epic-attention`; kriteerit
   täyttyvät ⇒ kommentti **ilman** labelia. Label kirjoitetaan ennen kommenttia, koska kommentin
-  marker tekee kirjauksesta kertaluontoisen.
-- **Kertaluontoisuus luetaan GitHubista.** Marker `<!-- run-issues:epic-review -->` on yksi per
-  epic tuloksesta riippumatta; kun se on jo epicin kommenteissa, agenttia ei kutsuta eikä mitään
-  kirjoiteta. Uusi katselmus vaatii kommentin poistamisen.
-- **Käynnistysvirhe ei ole tuomio** (CLAUDE.md §9): ei kommenttia, ei labelia — seuraava ajo
-  yrittää uudelleen.
+  marker kuluttaa kierroksen.
+- **Katselmuskierrokset luetaan GitHubista (#507).** Jokainen kierros kirjataan omana
+  kommenttinaan, jonka ensimmäinen rivi on numeroitu marker
+  `<!-- run-issues:epic-review round=<N> result=<findings|criteria_met> children=<fp> -->`
+  (`fp` = lapsijoukon `owner/repo#N`-viitteiden sha256, 12 merkkiä). Päätös tehdään **yhdessä**
+  funktiossa (`epic_review_round_state`, `lib/epic.sh`), jota sekä pollerin `_epic_review_due`
+  että `epic-review.sh` kutsuvat. Kriteerit täyttäneen kierroksen jälkeen uutta kierrosta ei
+  tehdä. Löydöksiin päättyneen kierroksen jälkeen kierros N+1 alkaa, kun kaikki lapset ovat
+  taas kiinni **ja** joko lapsijoukko on muuttunut (uusi korjauslapsi) tai ihminen on poistanut
+  `epic-attention`-labelin (väärä hälytys kuitattu). Muussa tapauksessa agenttia ei kutsuta eikä
+  mitään kirjoiteta.
+- **Kierroskatto.** Enintään `RUN_ISSUES_EPIC_REVIEW_ROUNDS` kierrosta (oletus 3). Kun laukaisin
+  täyttyy katon jälkeen, kirjataan ilman agenttia kerran huomio (kommentti markerilla
+  `<!-- run-issues:epic-review-cap round=<N> -->` ja `epic-attention`, exit 9). Löydökset jäävät
+  ihmiselle.
+- **Vanha numeroimaton marker** `<!-- run-issues:epic-review -->` on kierros 1. Sen tulos
+  luetaan kommentin otsikosta, mutta lapsijoukkoa ei tunneta, joten vain `epic-attention`-labelin
+  poisto laukaisee sen jälkeen uusinnan. Suunta on fail-closed: kierrosta ei kuluteta turhaan.
+- **Labelin puuttuminen on laukaisin, ei sen poistotapahtuma.** Jos löydöskierroksen label jäi
+  kirjoittamatta (exit 7), uusinta laukeaa heti seuraavalla tikillä; kierroskatto rajaa tämän.
+- **Käynnistysvirhe ei ole tuomio** (CLAUDE.md §9): ei kommenttia, ei labelia, eikä kierros
+  kulu — seuraava ajo yrittää samaa kierrosta uudelleen.
 - **Sulku vain lipulla `--close-on-met`** (poller välittää sen, kun
   `RUN_ISSUES_EPIC_AUTO_CLOSE_ON_MET=1`): kriteerit täyttyvät ⇒ ensin katselmuskommentti, sitten
   sulku tilaan `completed` kommentilla, joka kertoo automaattisesta arviosta ja uudelleenavauksesta.
   Löydökset tai käynnistysvirhe eivät sulje koskaan; epäonnistunut sulku jättää epicin auki (exit 8).
+  Sulku toimii samoin millä tahansa kierroksella.
 - Ei koske lapsiin, ei mergeä eikä tee git-kirjoituksia. Exit-koodit:
   [`docs/troubleshooting.md`](troubleshooting.md).
 

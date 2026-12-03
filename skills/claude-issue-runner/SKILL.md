@@ -217,7 +217,10 @@ poista kaari issuen näkymästä — issue lähtee ajoon seuraavalla tikillä.
   propagointi palauttaisi sen.
 - `epic-attention` epicillä tarkoittaa, että jokin lapsi tarvitsee ihmistä (riippumattomat
   haarat jatkavat silti itsestään) **tai** että epicin katselmus (`/issue-runner:epic-review`)
-  löysi kriteerin, jota lapset eivät yhdessä täytä. Kommentti kertoo kumpi.
+  löysi kriteerin, jota lapset eivät yhdessä täytä. Kommentti kertoo kumpi. Kun poistat
+  labelin katselmuksen löydösten jälkeen, epic katselmoidaan uudelleen (enintään
+  `RUN_ISSUES_EPIC_REVIEW_ROUNDS` kierrosta, oletus 3); samoin, kun epiciin lisätty
+  korjauslapsi sulkeutuu.
 - `epic-complete` tarkoittaa, että kaikki alaissueet ovat kiinni. **Runner ei sulje epiciä** —
   sulkupäätös on sinun, koska epicin rungossa voi olla hyväksyntäkriteereitä.
 
@@ -283,7 +286,8 @@ skriptejä):
 - `/issue-runner:run-epic` — validoi epicin rakenne ja propagoi ajolabelit sen alaissueille;
   `--stop` keskeyttää.
 - `/issue-runner:epic-review` — katselmoi epicin hyväksyntäkriteereitään vasten ja kirjaa
-  tuloksen epicille kerran; löydöksistä `epic-attention`. Ei sulje epiciä. `--dry-run` ei kirjoita.
+  tuloksen epicille kierroksittain; löydöksistä `epic-attention`. Sulkee epicin vain lipulla
+  `--close-on-met`. `--dry-run` ei kirjoita.
 - `/issue-runner:pr-watch` — aja PR-vahti yhdelle PR:lle tai skannaa tämän koneen valmiit ajot.
 - `/issue-runner:cleanup-run` — siivoa keskenjääneen ajon jäänteet.
 - `/issue-runner:security-audit` — koko repon tietoturva-auditointi: löydöksistä
