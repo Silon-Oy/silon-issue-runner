@@ -195,6 +195,8 @@ setup; issue_fixture 5 critical machine-user User; run_deploy
 expect "iv   added by the runner's own login" vienti_ohitettu huomio lisaaja 0
 setup; rm "$FIX/events-5.json"; run_deploy
 expect "iv   events unreadable -> fail-closed" vienti_ohitettu huomio lisaaja 0
+setup; issue_fixture 5 critical alice User; rm "$FIX/user.json"; run_deploy
+expect "iv   own login unreadable -> fail-closed" vienti_ohitettu huomio lisaaja 0
 
 # --- v-vii: the window ------------------------------------------------------
 window2() {

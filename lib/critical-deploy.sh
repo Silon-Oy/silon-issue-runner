@@ -137,8 +137,14 @@ critical_deploy_runner_logins() {
   if [ -n "$slug" ]; then
     printf '%s\n%s[bot]\n' "$slug" "$slug"
   fi
-  me=$(gh api user --jq '.login' 2>/dev/null || true)
-  [ -n "$me" ] && printf '%s\n' "$me"
+  # An unread own login would let a runner-added label pass as human, so it is
+  # a failure (rc 1), never an empty exclusion list.
+  local tbin
+  tbin=$(preflight_timeout_bin 2>/dev/null || true)
+  [ -n "$tbin" ] || return 1
+  me=$("$tbin" 30 gh api user --jq '.login' 2>/dev/null || true)
+  [ -n "$me" ] || return 1
+  printf '%s\n' "$me"
   return 0
 }
 
@@ -252,7 +258,9 @@ critical_deploy_evaluate() {
   esac
 
   # 2. a human added it
-  runners=$(critical_deploy_runner_logins "$repo" "$or")
+  if ! runners=$(critical_deploy_runner_logins "$repo" "$or"); then
+    echo "SKIP lisaaja runnerin omaa tunnusta ei voitu lukea"; return 0
+  fi
   if ! reason=$(critical_label_added_by_human "$or" "$issue" "$CD_LABEL" "$runners"); then
     echo "SKIP lisaaja $reason"; return 0
   fi
