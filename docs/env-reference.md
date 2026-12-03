@@ -207,6 +207,14 @@ asettaa `RUN_ISSUES_CLAUDE_CMD`ia lainkaan.
 | `RUN_EPIC_ORCHESTRATE` | *(pakettijuuren `orchestrate.sh`)* | **Testien injektiopiste**, ei käyttäjäkonfiguraatio |
 | `RUN_EPIC_STOP_RUN` | *(pakettijuuren `stop-run.sh`)* | **Testien injektiopiste** `--stop`-polulle, ei käyttäjäkonfiguraatio |
 
+### Lapsen lisäys epiciin (`epic-add-child.sh`, #508)
+
+| Muuttuja | Oletus | Vaikutus |
+|---|---|---|
+| `RUN_ISSUES_EPIC_ADD_CHILD_MAX` | `2` | Automaation tekemien lisäysten katto epiciä kohden. Laskenta luetaan GitHubista lasten rungon markerista; ihmisen lisäys ei kuulu kattoon |
+| `RUN_ISSUES_AUTO` | *(tyhjä)* | `1` tekee lisääjästä automaation (sama kuin `--auto`): runkoon tulee marker ja katto tarkistetaan |
+| `RUN_ISSUES_EPIC_LOG` | *(tyhjä)* | `1` kirjaa lisäyksen myös epicin tapahtumalokiin (`lib/epic-log.sh`), kun loki on asennettu; muuten pelkkä epicin kommentti |
+
 ### Self-update (`self-update.sh`, #112)
 
 LaunchAgent (StartInterval 3600), joka pitää asennetun paketin ajan tasalla: kehittäjäkoneella

@@ -304,6 +304,8 @@ Skriptit ovat hakemistossa `$HOME/.claude/scripts/run-issues` ja ajettavissa suo
 
 - `orchestrate.sh` — orkestraattori: yksi issue → yksi ajo → yksi PR.
 - `run-epic.sh` — epicin käynnistys ja keskeytys.
+- `epic-add-child.sh` — yhden alaissuen lisäys käynnissä olevaan epiciin (automaation
+  lisäyksillä katto epiciä kohden).
 - `epic-review.sh` — epicin katselmus hyväksyntäkriteereitä vasten.
 - `pr-watch.sh` — PR-vahti: CI-odotus, konfliktin ratkaisu, auto-merge.
 - `status.sh` — puhtaasti lukeva kokonaistila kaikista ajoista.

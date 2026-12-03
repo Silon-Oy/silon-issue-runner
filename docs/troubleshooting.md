@@ -164,6 +164,23 @@ ensimmäisen ajokelpoisen alaissueen heti. `--stop` **keskeyttää** epicin: se 
 lapsiajot delegoimalla `stop-run.sh`:lle ja vapauttaa jonossa olevat poistamalla ajolabelit
 **ensin epiciltä, sitten avoimilta lapsilta** (järjestys estää pollerin re-propagoinnin).
 
+### Lapsen lisäys käynnissä olevaan epiciin (`epic-add-child.sh`)
+
+| Koodi | Merkitys |
+|---|---|
+| 0 | Lapsi lisätty (kaikki kirjoitukset onnistuivat), tai `--dry-run` tulosti suunnitelman |
+| 1 | Käyttövirhe (tuntematon lippu / puuttuva tai epäkelpo epic-numero / puuttuva otsikko tai lukukelvoton runkotiedosto / väärä `--run-path` / `--repo` tai `--remote` ei resolvoidu) |
+| 2 | Epiciä ei löytynyt, se ei ole avoin tai siltä puuttuu `epic`-label — mitään ei kirjoitettu |
+| 3 | Kieltäytyminen: automaation katto (`RUN_ISSUES_EPIC_ADD_CHILD_MAX`) on täynnä tai samanniminen avoin lapsi on jo olemassa — mitään ei kirjoitettu |
+| 4 | Lukuvirhe (epic, alaissuet tai estäjä) — fail-closed, mitään ei kirjoitettu |
+| 5 | Lapsi-issuen luonti epäonnistui — mitään ei kirjoitettu |
+| 6 | Osittainen: lapsi luotiin, mutta sub-issue-linkki, riippuvuus tai `wip`-poisto epäonnistui. Lapsi jää `wip`iin (ei poimita), ja epicin kommentti nimeää epäonnistuneen kirjoituksen |
+
+Lapsi luodaan `wip`-labelin kanssa ja `wip` poistetaan viimeisenä, koska pollerin epic-skannaus
+propagoi ajolabelit jokaiselle avoimelle alaissuelle: linkitetty lapsi ilman riippuvuuttaan
+poimittaisiin muuten ennen estäjäänsä. Automaation lisäykset lasketaan lasten rungon markerista
+GitHubista; ihmisen lisäys ei kuulu kattoon.
+
 ### Epicin katselmus (`epic-review.sh`)
 
 | Koodi | Merkitys |

@@ -100,3 +100,40 @@ RC=$?
 set -e
 echo "RUN_EPIC_EXIT=$RC"
 ```
+
+## 4. Lapsen lisäys käynnissä olevaan epiciin
+
+Kun katselmus tai ihminen on todennut, että epiciin tarvitaan uusi alaissue, se lisätään yhdellä
+komennolla. Komento **ei päätä, mitä lisätään** — se tekee vain kirjoitukset. Neljä käsin tehtyä
+tointa (issue, sub-issue-linkki, riippuvuus, seurannan päivitys) korvautuvat tällä:
+
+```bash
+set +e
+"$HOME/.claude/scripts/run-issues/epic-add-child.sh" "$EPIC" --repo "$REPO_ROOT" \
+  --title "<otsikko>" --body-file <runko.md> [--blocked-by <n,n>] [--run-path light-run|heavy-run]
+RC=$?
+set -e
+echo "EPIC_ADD_CHILD_EXIT=$RC"
+```
+
+- Kirjoitusjärjestys on issue → sub-issue-linkki → `blocked_by`. Lapsi luodaan **`wip`-labelin
+  kanssa**, ja `wip` poistetaan vasta, kun jokainen riippuvuus on kirjoitettu. Poimintalabelia
+  komento ei lisää: käynnissä olevan epicin poller propagoi `auto-run`in seuraavalla
+  kierroksella, ja lapsijoukko päivittyy natiivista linkistä ilman muuta toimenpidettä.
+- **Automaation lisäyksillä on katto**: `--auto` tai `RUN_ISSUES_AUTO=1` tekee lisääjästä
+  automaation, ja silloin epiciin voi lisätä enintään `RUN_ISSUES_EPIC_ADD_CHILD_MAX` (oletus 2)
+  lasta. Laskenta luetaan GitHubista lasten rungon markerista, ei paikallisesta tilasta.
+  **Ihmisen lisäys ei kuulu kattoon** eikä kanna markeria.
+- Lisäys kirjataan epicin kommenttiin, ja `RUN_ISSUES_EPIC_LOG=1`:llä myös epicin
+  tapahtumalokiin, kun loki on asennettu.
+- `--dry-run` tulostaa suunnitelman ja kattolukeman kirjoittamatta mitään.
+
+| RC | Mitä tarkoittaa | Mitä tee |
+|---|---|---|
+| 0 | Lapsi lisätty (tai `--dry-run` tulosti suunnitelman) | Kerro lapsen numero. |
+| 1 | Käyttövirhe (lippu, puuttuva otsikko tai runkotiedosto, väärä `--run-path`) | Tulosta virheviesti. |
+| 2 | Epiciä ei löytynyt, se ei ole avoin tai siltä puuttuu `epic`-label | Tarkista numero. |
+| 3 | Automaation katto täynnä, tai samanniminen avoin lapsi on jo olemassa | Mitään ei kirjoitettu. Katon ylittävä lisäys on ihmisen päätös. |
+| 4 | Lukuvirhe (epic, alaissuet tai estäjä) — fail-closed | Mitään ei kirjoitettu; yritä uudelleen. |
+| 5 | Issuen luonti epäonnistui | Mitään ei kirjoitettu. |
+| 6 | Osittainen: lapsi luotiin, mutta linkki, riippuvuus tai `wip`-poisto epäonnistui | Lapsi jää `wip`iin eikä sitä poimita. Epicin kommentti nimeää epäonnistuneen kirjoituksen: tee se käsin ja poista `wip`. |
