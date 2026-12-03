@@ -52,6 +52,18 @@ check_fence "a nested fence"          $'text\n```js\nx()\n```'             '````
 check_fence "longest run wins"        $'```\n`````\n````'                  '``````'
 check_fence "run mid-line"            'see ````` here'                     '``````'
 
+# markdown_open_fence: the closer for a block the content leaves open.
+check_open() {
+  local label="$1" content="$2" want="$3" got
+  got=$(markdown_open_fence "$content")
+  [ "$got" = "$want" ] && pass "(a) open: $label" || fail "(a) open: $label: want '$want', got '$got'"
+}
+check_open "balanced"                 $'a\n```js\nx\n```\nb'               ''
+check_open "unclosed backtick block"  $'a\n````js\nx\n```'                 '````'
+check_open "orphan closer opens"      $'x()\n```\nClosing words'           '```'
+check_open "tilde block"              $'~~~\nx'                              '~~~'
+check_open "inline run is no fence"   'see ``` inline'                      ''
+
 # === (b) review_guide_section uses the same function =======================
 # shellcheck source=../lib/review-guide.sh
 . "$ROOT/lib/review-guide.sh"

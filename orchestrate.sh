@@ -3091,8 +3091,12 @@ phase_b_deliver() {
         # Agent-written and published: the prompt forbids secrets in it. Capped
         # so it fits GitHub's 65536-byte body limit beside the cycle review and
         # the diagnosis (20000).
-        printf '%s\n' "$evo_guide" | truncate_for_github 15000
-        echo
+        local guide_body
+        guide_body=$(printf '%s\n' "$evo_guide" | truncate_for_github 15000)
+        printf '%s\n' "$guide_body"
+        # Unfenced agent markdown before `Closes #N`: close any block it (or the
+        # tail-keeping cut) leaves open, or the keyword is swallowed (#502).
+        markdown_open_fence "$guide_body"
         echo
       else
         echo "> **Review guide missing:** the heavy-run evolution step did not write a \`## Katselmointiohje\` section — review the diff and the cycle review's Ω directly."
