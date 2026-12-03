@@ -55,6 +55,10 @@ _EPIC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # run-epic that already source it.
 # shellcheck source=poller-config.sh
 . "$_EPIC_DIR/poller-config.sh"
+# runner_merged_prs_for_issue — the fallback PR source of _epic_child_pr_refs
+# (issue #503). Function-only, no dependencies.
+# shellcheck source=runner-pr.sh
+. "$_EPIC_DIR/runner-pr.sh"
 
 # EPIC_REVIEW_MARKER — the once-only marker of the epic review (epic-review.sh).
 # ONE definition: the review writes it and the poller's eligibility predicate
@@ -302,13 +306,25 @@ _epic_labels_have() {
 }
 
 # _epic_child_pr_refs <repo-root> <child-N> [<owner/repo>] — print the PR
-# references (`#<n>`) that closed the child, space-separated, or nothing.
-# Uses GraphQL closedByPullRequestsReferences (first 5 PRs per child).
-# Returns 0 on a good read — including "no PRs" (empty output) — and 1 when the
-# read failed (repo resolution, endpoint, auth), so "no PR" and "unreadable"
-# stay distinguishable. Best-effort is the CALLER's choice: the completion
-# summary swallows the failure (`|| prs=""`), the epic review (lib/epic-review.sh,
-# issue #272) is fail-closed on it.
+# references (`#<n>`) that delivered the child, space-separated, or nothing.
+# The ONE choice of source (issue #503), used by the completion summary and the
+# epic review alike:
+#
+#   1. GitHub's link: GraphQL closedByPullRequestsReferences (first 5 PRs).
+#   2. When that is empty and the child is closed: the runner's own record —
+#      merged runner PRs whose head branch belongs to the child
+#      (runner_merged_prs_for_issue), listed back to 24 h before the child's
+#      closed_at. This covers a child the PR watcher's fallback close shut
+#      (maybe_close_linked_issue): the PR never linked, so (1) is empty. The
+#      source is GitHub, not a run dir's state.jsonl, so it holds on another
+#      machine and after archiving. An open child gets no fallback — it is not
+#      expected to have a delivering PR yet.
+#
+# Returns 0 on a good read — including "no PRs" (empty output) — and 1 when any
+# read failed or the fallback listing may be cut short, so "no PR" and
+# "unreadable" stay distinguishable. Best-effort is the CALLER's choice: the
+# completion summary swallows the failure (`|| prs=""`), the epic review
+# (lib/epic-review.sh, issue #272) is fail-closed on it.
 _epic_child_pr_refs() {
   local repo="$1" child="$2" owner_repo="${3:-}"
   local o r
@@ -321,8 +337,25 @@ _epic_child_pr_refs() {
     o="${nwo%%/*}"; r="${nwo##*/}"
   fi
   local q='query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){issue(number:$n){closedByPullRequestsReferences(first:5,includeClosedPrs:true){nodes{number}}}}}'
-  ( cd "$repo" && gh api graphql -f query="$q" -F o="$o" -F r="$r" -F n="$child" \
+  local linked
+  linked=$( cd "$repo" && gh api graphql -f query="$q" -F o="$o" -F r="$r" -F n="$child" \
       --jq '[.data.repository.issue.closedByPullRequestsReferences.nodes[]?.number | "#\(.)"] | join(" ")' 2>/dev/null ) || return 1
+  if [ -n "$linked" ]; then printf '%s\n' "$linked"; return 0; fi
+
+  # Fallback: only a closed child, windowed from its closed_at (a PR's
+  # updated_at is never older than its merge, and the merge precedes the close).
+  local since
+  since=$( cd "$repo" && gh api "repos/$o/$r/issues/$child" \
+      --jq 'if .state == "closed" and (.closed_at // "") != ""
+            then (.closed_at | fromdateiso8601 - 86400 | todateiso8601) else "" end' 2>/dev/null ) || return 1
+  [ -n "$since" ] || return 0
+  local errf rc=0 refs
+  errf=$(mktemp "${TMPDIR:-/tmp}/epic-pr-refs.XXXXXX") || return 1
+  refs=$( cd "$repo" && runner_merged_prs_for_issue gh "$o/$r" "$child" "$since" 5 "$errf" ) || rc=$?
+  rm -f "$errf"
+  [ "$rc" -eq 0 ] || return 1
+  [ -n "$refs" ] && printf '%s\n' "$refs"
+  return 0
 }
 
 # epic_process_one <repo-root> <epic-N> <labels-csv> [<owner/repo>] [<remote>]

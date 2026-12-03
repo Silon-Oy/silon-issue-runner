@@ -10,6 +10,10 @@
 # gate (pr-watch.sh) and the coherence audit both page the same REST listing,
 # and two pagers had two different stop rules.
 #
+# runner_branch_issue is the ONE branch -> issue rule: the escape trace, the
+# review evaluation and the epic review's PR fallback all read a runner head
+# branch's issue number through it.
+#
 # runner_rest_list is the generic REST pager behind the read-only views: the
 # digest's fix-rate meter and status.sh's human queue (#414) page through it.
 #
@@ -19,6 +23,24 @@ RUNNER_BRANCH_PREFIX="auto-run/"
 
 # Rows per listing page. The stop rule below compares a page's length with it.
 RUNNER_PR_PER_PAGE=100
+
+# runner_branch_issue <head-ref> — the issue number of a runner head branch
+# (RUNNER_BRANCH_PREFIX[<ts>-]<org>-<repo>-issue-<N>-<slug>, orchestrate.sh).
+# The first `-issue-<digits>` segment wins, so a repo name holding `-issue-`
+# (`claude-issue-runner`) is passed over. Prints nothing for any other branch.
+runner_branch_issue() {
+  local ref="${1:-}" rest n
+  case "$ref" in "$RUNNER_BRANCH_PREFIX"*) ;; *) return 0 ;; esac
+  rest="${ref#"$RUNNER_BRANCH_PREFIX"}"
+  while :; do
+    case "$rest" in *-issue-*) ;; *) return 0 ;; esac
+    rest="${rest#*-issue-}"
+    n="${rest%%[!0-9]*}"
+    if [ -n "$n" ]; then
+      case "${rest#"$n"}" in ''|-*) printf '%s\n' "$n"; return 0 ;; esac
+    fi
+  done
+}
 
 # runner_pr_page_needs_more <pulls-json> <since-iso> — whether the next page of
 # an updated-desc listing may still hold a PR updated at or after <since-iso>:
@@ -111,4 +133,39 @@ runner_rest_list() {
   jq -s 'add // []' "${files[@]}" > "$out" 2>/dev/null || rc=1
   rm -f "$out".page.*
   return "$rc"
+}
+
+# runner_merged_prs_for_issue <gh-runner> <owner/repo> <issue-N> <since-iso> <max-pages> <err-file>
+# The merged runner PRs whose head branch belongs to issue <issue-N>
+# (runner_branch_issue), as `#<n>` references space-separated on stdout — or
+# nothing. Any base: the PR watcher's fallback close also covers non-default
+# bases. Read updated-desc only as far back as <since-iso> (CLAUDE.md §5.4),
+# REST, never search (§5.2). <gh-runner> and <owner/repo> as in runner_merged_prs.
+#
+# rc 0 complete (possibly empty) · 1 a page could not be read or was not a JSON
+# array (stderr in <err-file>) · 2 <max-pages> pages read and the listing still
+# reaches into the window: the answer may be cut short, never a complete "none".
+runner_merged_prs_for_issue() {
+  local gh_runner="$1" owner_repo="$2" issue="$3" since="$4" max="$5" errf="$6"
+  local out rc=0 rows head num refs=""
+  [ -n "$owner_repo" ] || owner_repo='{owner}/{repo}'
+  # The stop expression is a jq program string; the ISO timestamp is embedded
+  # through @json so no character of it can break out of the literal.
+  local since_lit
+  since_lit=$(jq -rn --arg s "$since" '$s|@json') || return 1
+  out=$(mktemp "${TMPDIR:-/tmp}/runner-prs-issue.XXXXXX") || return 1
+  runner_rest_list "$gh_runner" "repos/$owner_repo/pulls?state=closed&sort=updated&direction=desc" \
+    "(last.updated_at // \"\") < $since_lit" "$max" "$out" "$errf" || rc=$?
+  if [ "$rc" -ne 0 ]; then rm -f "$out"; return "$rc"; fi
+  rows=$(jq -r --arg p "$RUNNER_BRANCH_PREFIX" '
+    .[] | select(.merged_at != null and ((.head.ref // "") | startswith($p)))
+    | "\(.number)\t\(.head.ref)"' "$out" 2>/dev/null) || { rm -f "$out"; return 1; }
+  rm -f "$out"
+  while IFS=$'\t' read -r num head; do
+    [ -n "$num" ] || continue
+    [ "$(runner_branch_issue "$head")" = "$issue" ] || continue
+    refs="${refs:+$refs }#$num"
+  done <<<"$rows"
+  [ -n "$refs" ] && printf '%s\n' "$refs"
+  return 0
 }

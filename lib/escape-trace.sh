@@ -78,21 +78,10 @@ escape_trace_msg_link() {
 }
 
 # escape_trace_issue_from_branch <head-ref> — the issue number of a runner head
-# branch (RUNNER_BRANCH_PREFIX<ts>-<org>-<repo>-issue-<N>-<slug>, orchestrate.sh).
-# The first `-issue-<digits>` segment wins, so a repo name holding `-issue-`
-# (`claude-issue-runner`) is passed over. Prints nothing for any other branch.
+# branch, or nothing. The rule is runner_branch_issue (lib/runner-pr.sh); this
+# name stays for its existing callers.
 escape_trace_issue_from_branch() {
-  local ref="${1:-}" rest n
-  case "$ref" in "$RUNNER_BRANCH_PREFIX"*) ;; *) return 0 ;; esac
-  rest="${ref#"$RUNNER_BRANCH_PREFIX"}"
-  while :; do
-    case "$rest" in *-issue-*) ;; *) return 0 ;; esac
-    rest="${rest#*-issue-}"
-    n="${rest%%[!0-9]*}"
-    if [ -n "$n" ]; then
-      case "${rest#"$n"}" in ''|-*) printf '%s\n' "$n"; return 0 ;; esac
-    fi
-  done
+  runner_branch_issue "${1:-}"
 }
 
 # escape_trace_is_runner_ref <head-ref> — rc 0 when <head-ref> is a runner branch.

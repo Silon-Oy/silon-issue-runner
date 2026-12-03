@@ -1128,8 +1128,14 @@ maybe_close_linked_issue() {
   local base_ref
   base_ref=$(jq -r '.baseRefName // empty' <<<"$pr_json")
   log "closing issue #$issue_num explicitly after PR #$pr_num merge (base '$base_ref')"
-  local body
-  body="Suljettu automaattisesti PR #$pr_num mergen jälkeen, koska GitHubin closing keyword ei laukennut (joko base ei ollut default-haara tai PR-kuvauksesta puuttui sulkeva avainsana)."
+  # The real reason, read from the PR's closingIssuesReferences (issue #503) —
+  # fetched only on this rare path, not on every tick. A failed read names no
+  # cause ("-"); the close itself never depends on it.
+  local closing reason body
+  closing=$(gh_route pr view "$pr_num" --json closingIssuesReferences \
+    --jq '[.closingIssuesReferences[]?.number] | map(tostring) | join(" ")' 2>/dev/null) || closing="-"
+  reason=$(linked_issue_close_reason "$closing" "$issue_num")
+  body="Suljettu automaattisesti PR #$pr_num mergen jälkeen, koska GitHubin sulkeva avainsana ei sulkenut issueta: $reason"
   if gh_route issue close "$issue_num" --comment "$body"; then
     [ -n "$run_dir" ] && [ -d "$run_dir" ] && \
       _pw_state_event "$run_dir" "linked_issue_closed" "issue=$issue_num" "base=$base_ref"

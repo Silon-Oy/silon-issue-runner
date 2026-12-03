@@ -127,6 +127,54 @@ check "listing: empty listing -> [] rc 0" "[] 0" "$OUT $RC"
 # ----- literal -------------------------------------------------------------
 # The prefix is defined once. Every executable shell line outside the module
 # and the tests is searched for the literal; comments are prose and may name it.
+# --- runner_branch_issue / runner_merged_prs_for_issue (issue #503) ---------
+check "branch: runner branch -> issue" 503 "$(runner_branch_issue 'auto-run/silon-oy-claude-issue-runner-issue-503-slug')"
+check "branch: timestamped runner branch" 389 "$(runner_branch_issue 'auto-run/20261028-silon-oy-demo-issue-389-slug-issue-5')"
+check "branch: human branch -> nothing" "" "$(runner_branch_issue 'feature/x-issue-5-y')"
+check "branch: no issue segment -> nothing" "" "$(runner_branch_issue 'auto-run/something')"
+
+FI_STUB="$WORK/fi-stub"
+cat > "$FI_STUB" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$FI_LOG"
+[ -n "${FI_FAIL:-}" ] && { echo "boom" >&2; exit 1; }
+cat "$FI_PAGE"
+SH
+chmod +x "$FI_STUB"
+export FI_LOG="$WORK/fi.log" FI_PAGE="$WORK/fi.page"
+cat > "$FI_PAGE" <<JSON
+[
+ {"number":7,"merged_at":"$IN","updated_at":"$IN","head":{"ref":"auto-run/o-r-issue-55-a"}},
+ {"number":8,"merged_at":"$IN","updated_at":"$IN","head":{"ref":"auto-run/o-r-issue-550-b"}},
+ {"number":9,"merged_at":null,"updated_at":"$IN","head":{"ref":"auto-run/o-r-issue-55-c"}},
+ {"number":10,"merged_at":"$IN","updated_at":"$IN","head":{"ref":"auto-run/o-r-issue-55-d"}},
+ {"number":11,"merged_at":"$IN","updated_at":"$IN","head":{"ref":"human/issue-55"}}
+]
+JSON
+: > "$FI_LOG"
+got=$(runner_merged_prs_for_issue "$FI_STUB" o/r 55 "$S" 5 "$WORK/fi.err"); rc=$?
+check "for-issue: rc 0" 0 "$rc"
+check "for-issue: merged runner PRs of the issue only" "#7 #10" "$got"
+check "for-issue: one page read (short page stops)" 1 "$(grep -c . "$FI_LOG")"
+grep -q 'repos/o/r/pulls?state=closed&sort=updated&direction=desc&per_page=100&page=1' "$FI_LOG" \
+  && echo "PASS: for-issue: REST closed listing, any base" || { echo "FAIL: for-issue path: $(cat "$FI_LOG")"; FAIL=1; }
+got=$(runner_merged_prs_for_issue "$FI_STUB" o/r 99 "$S" 5 "$WORK/fi.err"); rc=$?
+check "for-issue: no match -> rc 0" 0 "$rc"
+check "for-issue: no match -> empty" "" "$got"
+got=$(FI_FAIL=1 runner_merged_prs_for_issue "$FI_STUB" o/r 55 "$S" 5 "$WORK/fi.err"); rc=$?
+check "for-issue: gh failure -> rc 1" 1 "$rc"
+check "for-issue: gh failure -> no output" "" "$got"
+jq -n --arg u "$IN" '[range(0;100) | {number:., merged_at:$u, updated_at:$u, head:{ref:"x"}}]' > "$FI_PAGE"
+: > "$FI_LOG"
+runner_merged_prs_for_issue "$FI_STUB" o/r 55 "$S" 2 "$WORK/fi.err" >/dev/null; rc=$?
+check "for-issue: page cap inside window -> rc 2" 2 "$rc"
+check "for-issue: page cap bounds the reads" 2 "$(grep -c . "$FI_LOG")"
+jq -n --arg u "$OLD" '[range(0;100) | {number:., merged_at:$u, updated_at:$u, head:{ref:"x"}}]' > "$FI_PAGE"
+: > "$FI_LOG"
+runner_merged_prs_for_issue "$FI_STUB" o/r 55 "$S" 5 "$WORK/fi.err" >/dev/null; rc=$?
+check "for-issue: full page ending before the window -> rc 0" 0 "$rc"
+check "for-issue: stops at the window" 1 "$(grep -c . "$FI_LOG")"
+
 DEF=$(grep -c '^RUNNER_BRANCH_PREFIX="auto-run/"$' "$ROOT/lib/runner-pr.sh")
 check "literal: lib/runner-pr.sh defines the prefix (fail-closed anchor)" 1 "$DEF"
 STRAYS=$(cd "$ROOT" && find . -name '*.sh' -not -path './tests/*' -not -path './.git/*' \

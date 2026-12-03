@@ -60,18 +60,43 @@ assert_rc "CLOSED -> no close"            1 "CLOSED"
 assert_rc "empty state -> fail-safe skip" 1 ""
 assert_rc "unknown state -> no close"     1 "SOMETHING_ELSE"
 
+echo "--- linked_issue_close_reason: comment reason matrix (#503) ---"
+
+# assert_reason <name> <closing-numbers> <issue> <expected-substring>
+assert_reason() {
+  local name="$1" nums="$2" issue="$3" want="$4" got
+  got=$(linked_issue_close_reason "$nums" "$issue")
+  if printf '%s' "$got" | grep -qF -- "$want"; then
+    PASS=$((PASS + 1)); printf 'PASS  %-42s\n' "$name"
+  else
+    FAIL=$((FAIL + 1)); printf 'FAIL  %-42s -> %s (want %s)\n' "$name" "$got" "$want"
+  fi
+}
+
+assert_reason "no closing refs -> not linked"      ""        77 "PR ei linkittynyt issueen"
+assert_reason "other issue only -> not linked"     "12 770"  77 "PR ei linkittynyt issueen"
+assert_reason "issue listed -> linked, not closed" "12 77"   77 "PR linkittyi issueen"
+assert_reason "comma-separated list -> linked"     "12,77"   77 "PR linkittyi issueen"
+assert_reason "unreadable -> neutral"              "-"       77 "syytä ei voitu lukea"
+if linked_issue_close_reason "" 77 | grep -qF "default-haara"; then
+  FAIL=$((FAIL + 1)); echo "FAIL  reason still guesses the base branch"
+else
+  PASS=$((PASS + 1)); echo "PASS  reason does not guess the base branch"
+fi
+
 # ---------------------------------------------------------------------------
 # Layer 2: integration through pr-watch.sh with a mocked gh
 # ---------------------------------------------------------------------------
 echo "--- pr-watch.sh integration: explicit close placement ---"
 
-# run_case <name> <base-ref> <issue-num|-> <issue-state|FAIL> <host> <expect-close>
+# run_case <name> <base-ref> <issue-num|-> <issue-state|FAIL> <host> <expect-close> [<closing-json> <comment-substring>]
 # <issue-num> "-" means: run.json has a null issue_number (no linked issue).
 # <issue-state> is what the mocked `gh issue view` serves; "FAIL" makes that
 #   call exit non-zero (simulating a fetch/auth failure).
 # <host> "self" means this host; anything else forces a foreign host.
 run_case() {
   local name="$1" base="$2" issue="$3" state="$4" host="$5" expect_close="$6"
+  local closing="${7:-[]}" want_comment="${8:-}"
 
   local WORK; WORK=$(mktemp -d -t prwatch-close.XXXXXX)
   local REPO="$WORK/repo"
@@ -87,8 +112,13 @@ run_case() {
   cat > "$BIN/gh" <<SH
 #!/usr/bin/env bash
 echo "gh \$*" >> "$CALL_LOG"
+expr=""; prev=""
+for a in "\$@"; do case "\$prev" in --jq) expr="\$a";; esac; prev="\$a"; done
 case "\$1 \$2" in
   "pr view")
+    case "\$*" in *closingIssuesReferences*)
+      echo '{"closingIssuesReferences":$closing}' | jq -r "\$expr"; exit 0 ;;
+    esac
     cat <<'JSON'
 {"state":"OPEN","isDraft":false,"mergeable":"MERGEABLE","mergeStateStatus":"CLEAN",
  "labels":[{"name":"auto-merge"}],"statusCheckRollup":[],
@@ -137,6 +167,9 @@ SH
   [ "$closed" = "$expect_close" ] || ok=0
   # A best-effort close path must never crash the watcher.
   [ "$rc" = "0" ] || ok=0
+  if [ -n "$want_comment" ]; then
+    grep '^gh issue close' "$CALL_LOG" | grep -qF -- "$want_comment" || ok=0
+  fi
 
   if [ "$ok" = "1" ]; then
     PASS=$((PASS + 1)); printf 'PASS  %-44s -> closed=%s rc=%s\n' "$name" "$closed" "$rc"
@@ -153,6 +186,10 @@ run_case "issue-state fetch fails -> no close"   "main"   "77" "FAIL"   self    
 run_case "non-default base + OPEN -> close"      "twenty" "77" "OPEN"   self    1
 run_case "foreign host + OPEN -> close"          "main"   "77" "OPEN"   foreign 1
 run_case "no linked issue -> no close"           "main"   "-"  "OPEN"   self    0
+run_case "unlinked PR -> comment says not linked" "main"  "77" "OPEN"   self    1 \
+  '[]' "PR ei linkittynyt issueen"
+run_case "linked PR -> comment says linked"      "twenty" "77" "OPEN"   self    1 \
+  '[{"number":77}]' "PR linkittyi issueen"
 
 echo "----------------------------------------"
 printf 'pr-watch-close-issue: %d passed, %d failed\n' "$PASS" "$FAIL"

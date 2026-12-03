@@ -38,9 +38,12 @@ pass() { echo "PASS: $*"; }
 # subissues/<n>           JSON array for the sub_issues API
 # prs/<n>                 JSON array of PR numbers closing child <n>
 # files/<pr>              newline-separated filenames for PR <pr>
-# fail/<kind>             presence => that read fails (sub_issues|graphql|files)
+# closed_at/<n>           presence => REST issues/<n> serves it closed at that time
+# pulls                   JSON array served by the closed-PR listing (issue #503)
+# fail/<kind>             presence => that read fails (sub_issues|graphql|files|pulls)
 STATE="$WORK/state"
-mkdir -p "$STATE/body" "$STATE/title" "$STATE/subissues" "$STATE/prs" "$STATE/files" "$STATE/fail"
+mkdir -p "$STATE/body" "$STATE/title" "$STATE/subissues" "$STATE/prs" "$STATE/files" "$STATE/fail" "$STATE/closed_at"
+echo '[]' > "$STATE/pulls"
 
 BIN="$WORK/bin"; mkdir -p "$BIN"
 cat > "$BIN/gh" <<SH
@@ -80,6 +83,16 @@ case "\$1" in
         [ -e "\$STATE/fail/sub_issues" ] && { echo "sub_issues boom" >&2; exit 1; }
         n="\${path##*/issues/}"; n="\${n%%/*}"
         if [ -f "\$STATE/subissues/\$n" ]; then cat "\$STATE/subissues/\$n"; else echo '[]'; fi ;;
+      *"/pulls?state=closed"*)
+        [ -e "\$STATE/fail/pulls" ] && { echo "pulls boom" >&2; exit 1; }
+        cat "\$STATE/pulls" ;;
+      */issues/[0-9]*)
+        n="\${path##*/issues/}"
+        if [ -f "\$STATE/closed_at/\$n" ]; then
+          jq -n --arg c "\$(cat "\$STATE/closed_at/\$n")" '{state:"closed", closed_at:\$c}'
+        else
+          jq -n '{state:"open", closed_at:null}'
+        fi | jq -r "\${expr:-.}" ;;
       *"/pulls/"*"/files")
         [ -e "\$STATE/fail/files" ] && { echo "files boom" >&2; exit 1; }
         pr="\${path##*/pulls/}"; pr="\${pr%%/*}"
@@ -211,5 +224,54 @@ printf '[%s]' "$(child 101 closed 'First child')" > "$STATE/subissues/100"
 bash -c '. "$1" && epic_process_one "$2" 100 auto-run silon-oy/demo' _ "$REVIEW_LIB" "$REPO" >/dev/null 2>&1 \
   && pass "epic_process_one survives a failing PR read" || fail "epic_process_one aborted on a failing PR read"
 rm -f "$STATE/fail/graphql"
+
+# --- (e) fallback-closed child: PR read from the runner's own record (#503) ----
+# Child 101 was closed by the PR watcher's fallback close: GitHub never linked
+# the PR, so closedByPullRequestsReferences is empty. The merged runner PR whose
+# head branch names the child must still reach the material.
+seed_epic "$BODY_WITH"
+echo '[]' > "$STATE/prs/101"
+echo '2026-12-01T12:00:00Z' > "$STATE/closed_at/101"
+cat > "$STATE/pulls" <<'JSON'
+[
+ {"number":41,"merged_at":"2026-12-01T11:59:00Z","updated_at":"2026-12-01T12:00:00Z",
+  "head":{"ref":"auto-run/silon-oy-claude-issue-runner-issue-101-fix_thing"}},
+ {"number":42,"merged_at":"2026-12-01T11:00:00Z","updated_at":"2026-12-01T11:00:00Z",
+  "head":{"ref":"auto-run/silon-oy-demo-issue-1010-other"}},
+ {"number":43,"merged_at":"2026-12-01T10:00:00Z","updated_at":"2026-12-01T10:00:00Z",
+  "head":{"ref":"feature/issue-101-by-hand"}},
+ {"number":44,"merged_at":null,"updated_at":"2026-12-01T09:00:00Z",
+  "head":{"ref":"auto-run/silon-oy-demo-issue-101-abandoned"}}
+]
+JSON
+printf 'lib/fallback.sh\n' > "$STATE/files/41"
+out=$(collect); rc=$?
+[ "$rc" -eq 0 ] && pass "e: rc 0" || fail "e: rc=$rc"
+printf '%s\n' "$out" | grep -qF -- '- #101 (closed) — First child — PR: #41' \
+  && pass "e: fallback-closed child has its PR" || fail "e: fallback PR missing: $(printf '%s\n' "$out" | grep '#101')"
+printf '%s\n' "$out" | grep -F -- '- #101 ' | grep -qF 'ei PR-viitteitä' \
+  && fail "e: child reported without a PR" || pass "e: no 'ei PR-viitteitä' for the child"
+printf '%s\n' "$out" | grep -qF -- '- `lib/fallback.sh` (#101)' \
+  && pass "e: fallback PR is in the reviewed PR set" || fail "e: fallback PR's files missing from the surface"
+for n in 42 43 44; do
+  printf '%s\n' "$out" | grep -F -- '- #101 ' | grep -qF "#$n" \
+    && fail "e: PR #$n wrongly attributed to #101" || pass "e: PR #$n not attributed (other issue / human branch / unmerged)"
+done
+# An open child gets no fallback even if a runner PR names it.
+bash -c '. "$1" && _epic_child_pr_refs "$2" 102 silon-oy/demo' _ "$REVIEW_LIB" "$REPO" >"$WORK/o" 2>/dev/null; rc=$?
+[ "$rc" -eq 0 ] && [ ! -s "$WORK/o" ] && pass "e: open child -> rc 0, no refs" || fail "e: open child rc=$rc out=$(cat "$WORK/o")"
+# A failing listing is a read error (rc 1), never an empty answer — fail-closed.
+: > "$STATE/fail/pulls"
+bash -c '. "$1" && _epic_child_pr_refs "$2" 101 silon-oy/demo' _ "$REVIEW_LIB" "$REPO" >"$WORK/o" 2>/dev/null; rc=$?
+[ "$rc" -eq 1 ] && [ ! -s "$WORK/o" ] && pass "e: failing pulls listing -> rc 1" || fail "e: failing listing rc=$rc out=$(cat "$WORK/o")"
+out=$(collect 2>/dev/null); rc=$?
+[ "$rc" -ne 0 ] && [ -z "$out" ] && pass "e: review fail-closed on a failing listing" || fail "e: review rc=$rc with failing listing"
+rm -f "$STATE/fail/pulls"
+# A listing that may be cut short (max pages, all full and inside the window) is
+# not a complete "none": rc 1.
+jq -n '[range(0;100) | {number:(1000+.), merged_at:"2026-12-02T00:00:00Z", updated_at:"2026-12-02T00:00:00Z", head:{ref:"feature/x"}}]' > "$STATE/pulls"
+bash -c '. "$1" && _epic_child_pr_refs "$2" 101 silon-oy/demo' _ "$REVIEW_LIB" "$REPO" >/dev/null 2>&1; rc=$?
+[ "$rc" -eq 1 ] && pass "e: truncated listing -> rc 1" || fail "e: truncated listing rc=$rc"
+echo '[]' > "$STATE/pulls"; rm -f "$STATE/closed_at/101"
 
 if [ "$FAIL" -eq 0 ]; then echo "ALL PASS"; else exit 1; fi

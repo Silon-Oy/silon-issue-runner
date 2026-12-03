@@ -285,6 +285,33 @@ should_close_linked_issue() {
   [ "$issue_state" = "OPEN" ]
 }
 
+# linked_issue_close_reason <closing-issue-numbers|-> <issue-N>
+#
+# The reason sentence for the PR watcher's fallback close comment (issue #503):
+# WHY GitHub's closing keyword did not close the issue, read from the PR's
+# closingIssuesReferences instead of guessed.
+#   <closing-issue-numbers>  whitespace/comma-separated issue numbers the PR links
+#                            as closing ("" = it links none); "-" = the read failed
+# Prints one Finnish sentence:
+#   - issue not among them  -> the PR did not link to the issue
+#   - issue among them      -> linked, but GitHub did not close it (e.g. non-default base)
+#   - "-" (unreadable)      -> neutral, names no cause
+# Pure + side-effect-free.
+linked_issue_close_reason() {
+  local nums="${1-}" issue="${2:-}" n
+  if [ "$nums" = "-" ]; then
+    printf '%s\n' "GitHubin sulkeva avainsana ei sulkenut issueta (syytä ei voitu lukea PR:n linkityksistä)."
+    return 0
+  fi
+  for n in ${nums//,/ }; do
+    if [ "$n" = "$issue" ]; then
+      printf '%s\n' "PR linkittyi issueen, mutta GitHub ei sulkenut sitä (esim. base ei ollut oletushaara)."
+      return 0
+    fi
+  done
+  printf '%s\n' "PR ei linkittynyt issueen (sulkeva avainsana puuttui PR-kuvauksesta tai ei tunnistunut)."
+}
+
 # pr_ci_state <pr-view-json> — prints GREEN / RED / PENDING.
 #
 # statusCheckRollup entries come in two shapes:
