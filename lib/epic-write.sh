@@ -181,3 +181,143 @@ epic_write_plan() {
 
   return "$failed"
 }
+
+# ---------------------------------------------------------------------------
+# One child into a RUNNING epic (issue #508) — epic-add-child.sh is the CLI.
+#
+# The order is the plan writer's: issue → sub-issue link → blocked_by. A running
+# epic differs from a new plan in one way that matters: the poller's scan_epics
+# propagates the run labels to EVERY open sub-issue every tick
+# (_epic_propagate_child). A child that is linked but whose dependency write
+# failed would therefore be picked up before its blocker. So the child is
+# created WITH `wip` (which both propagation and pickup skip) in the same create
+# call, and `wip` is removed LAST, only after every link and dependency landed.
+# Any failure or interruption in between leaves the child parked, never runnable.
+# The pickup label itself is never written here: a running epic's poller
+# propagation brings it on its next tick.
+#
+# The automation cap (issue #508 AK2) is counted from GitHub, not local state: a
+# child the automation added carries EPIC_ADDED_CHILD_MARKER_FMT in its body, and
+# the count is the number of the epic's sub-issues (open and closed) carrying it.
+# A local counter would not see another machine's additions.
+
+EPIC_ADDED_CHILD_MARKER_FMT='<!-- run-issues:epic-added-child epic=%s -->'
+
+# epic_added_child_marker <epic-N> — the marker an automation-added child carries.
+epic_added_child_marker() {
+  # shellcheck disable=SC2059
+  printf "$EPIC_ADDED_CHILD_MARKER_FMT" "$1"
+}
+
+# epic_write_read_sub_issues <owner/repo> <epic-N> — ONE paginated read of the
+# epic's native sub-issues; prints a compact JSON array of
+# {number, state, title, body}. The cap and the duplicate check both answer from
+# this one read, so the cost is one call regardless of the child count.
+# rc 2 when the read fails or the answer is not JSON (fail-closed).
+epic_write_read_sub_issues() {
+  local raw out
+  if ! raw=$(labels_gh api --paginate "repos/$1/issues/$2/sub_issues" 2>/dev/null); then
+    _labels_diag "epic_write_read_sub_issues($1#$2)" "sub_issues read failed"
+    return 2
+  fi
+  if ! out=$(printf '%s' "$raw" \
+        | jq -s -c 'if length > 0 and all(.[]; type == "array") then . else error("not a sub-issue list") end
+                    | [.[][] | select(type == "object" and .number != null)
+                     | {number, state: (.state // ""), title: (.title // ""), body: (.body // "")}]' 2>/dev/null) \
+     || [ -z "$out" ]; then
+    _labels_diag "epic_write_read_sub_issues($1#$2)" "unreadable sub_issues answer"
+    return 2
+  fi
+  printf '%s' "$out"
+}
+
+# epic_write_added_child_count <sub-issues-json> <epic-N> — pure: how many of
+# the epic's sub-issues (open or closed) carry the automation marker for THIS
+# epic. rc 2 when the input is not a readable array.
+epic_write_added_child_count() {
+  local n
+  n=$(printf '%s' "$1" | jq -r --arg m "$(epic_added_child_marker "$2")" \
+        'if type == "array" then [.[] | select((.body // "") | contains($m))] | length else error("not an array") end' 2>/dev/null)
+  case "$n" in ''|*[!0-9]*) return 2 ;; esac
+  printf '%s' "$n"
+}
+
+# epic_write_open_child_titled <sub-issues-json> <title> — pure: print the number
+# of an OPEN sub-issue with exactly this title, nothing if none. A retried add
+# must not create a second child (idempotent-retry).
+epic_write_open_child_titled() {
+  printf '%s' "$1" | jq -r --arg t "$2" \
+    '[.[]? | select((.state | ascii_downcase) == "open" and .title == $t) | .number] | first // empty' 2>/dev/null
+}
+
+# epic_write_add_child <owner/repo> <epic-N> <title> <body-file> <labels-csv>
+#                      <blocker-numbers-csv>
+# Write one child into the epic: blocker ids read first, then issue (labels +
+# wip) → sub-issue link → blocked_by per blocker → wip removed. Prints one report
+# line per step (FAIL lines included). Runs in the caller's shell (no subshell)
+# so the outcome is left in globals:
+#   EPIC_WRITE_ADDED_NUMBER   the created child's number (empty if not created)
+#   EPIC_WRITE_FAILED_STEP    the write that failed (empty on success)
+# rc: 0 every write landed · 4 a blocker could not be read (nothing written)
+#     5 the issue could not be created (nothing written)
+#     6 partial — the child exists but a link, a dependency or the wip removal
+#       failed; the chain stopped there and the child keeps `wip`.
+epic_write_add_child() {
+  local owner_repo="$1" epic="$2" title="$3" body_file="$4" labels="$5" blockers="$6"
+  local b id line num child_id lbl keep_wip=0
+  local -a blocker_nums=() blocker_ids=()
+  EPIC_WRITE_ADDED_NUMBER=""; EPIC_WRITE_FAILED_STEP=""
+
+  # Blocker ids first: an unreadable blocker must stop the add before ANY write.
+  for b in $(printf '%s' "$blockers" | tr ',' ' '); do
+    b="${b#\#}"
+    case "$b" in ''|*[!0-9]*) EPIC_WRITE_FAILED_STEP="blocker '$b' is not an issue number"
+                              printf 'FAIL blocker: %s is not an issue number\n' "$b"; return 4 ;; esac
+    id=$(labels_gh api "repos/$owner_repo/issues/$b" --jq .id 2>/dev/null)
+    case "$id" in ''|*[!0-9]*) EPIC_WRITE_FAILED_STEP="blocker #$b unreadable"
+                               printf 'FAIL blocker: #%s could not be read — nothing written\n' "$b"; return 4 ;; esac
+    blocker_nums+=("$b"); blocker_ids+=("$id")
+  done
+
+  # A caller that asked for wip itself keeps it: the removal is ours only.
+  case ",$(printf '%s' "$labels" | tr -d ' ')," in *,wip,*) keep_wip=1 ;; esac
+  [ "$keep_wip" -eq 1 ] || labels="${labels:+$labels,}wip"
+  for lbl in $(printf '%s' "$labels" | tr ',' ' '); do
+    labels_ensure "$owner_repo" "$lbl" || true
+  done
+
+  if ! line=$(epic_write_create_issue "$owner_repo" "$title" "$body_file" "$labels"); then
+    EPIC_WRITE_FAILED_STEP="issue create"
+    printf 'FAIL child: %s — nothing written\n' "$title"
+    return 5
+  fi
+  IFS=$'\t' read -r num child_id <<<"$line"
+  EPIC_WRITE_ADDED_NUMBER="$num"
+  printf 'created #%s: %s\n' "$num" "$title"
+
+  if ! epic_write_link_sub_issue "$owner_repo" "$epic" "$child_id"; then
+    EPIC_WRITE_FAILED_STEP="sub-issue link #$num -> epic #$epic"
+    printf 'FAIL sub-issue: #%s -> epic #%s — child keeps wip\n' "$num" "$epic"
+    return 6
+  fi
+  printf 'sub-issue: #%s -> epic #%s\n' "$num" "$epic"
+
+  local i=0
+  while [ "$i" -lt "${#blocker_nums[@]}" ]; do
+    if ! epic_write_block "$owner_repo" "$num" "${blocker_ids[$i]}"; then
+      EPIC_WRITE_FAILED_STEP="blocked_by #$num waits for #${blocker_nums[$i]}"
+      printf 'FAIL blocked_by: #%s waits for #%s — child keeps wip\n' "$num" "${blocker_nums[$i]}"
+      return 6
+    fi
+    printf 'blocked_by: #%s waits for #%s\n' "$num" "${blocker_nums[$i]}"
+    i=$((i + 1))
+  done
+
+  [ "$keep_wip" -eq 1 ] && return 0
+  if ! labels_remove "$owner_repo" "$num" "wip"; then
+    EPIC_WRITE_FAILED_STEP="wip removal from #$num"
+    printf 'FAIL wip: could not remove wip from #%s — child stays parked\n' "$num"
+    return 6
+  fi
+  printf 'released: #%s (wip removed)\n' "$num"
+}
