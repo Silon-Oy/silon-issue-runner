@@ -1,0 +1,237 @@
+#!/usr/bin/env bash
+# test-epic-notify.sh — notifications from the epic event log (issue #509).
+#
+# Pins lib/epic-notify.sh with the log written through epic_log_append and the
+# notification command replaced by a stub that records each stdin it gets:
+#
+#   A  not configured: the stub is never run, the status file and
+#      status.sh --json say configured:false
+#   B  backlog logged before the first configured tick is never sent
+#   C  one huomio event = one notification over two ticks; a restart (the
+#      in-process state gone, only files left) repeats nothing
+#   D  eteneminen / runnerin_poikkeama events are not sent
+#   E  a failing command (rc 1) leaves the event pending and it is sent exactly
+#      once on the next good tick; the cursor never passes an unsent event
+#   F  a command that outlives RUN_ISSUES_EPIC_NOTIFY_TIMEOUT is cut and the
+#      event stays pending
+#   G  payload: epic, tapahtuma, tarvitaan, linkki, ilmoitus_id; a log field
+#      outside the allowlist never reaches stdin
+#   H  epic_valmis + a later absent state = ONE final notification (tyyppi loppu)
+#   I  an epic first seen already absent gets no closure notification;
+#      absent without epic_valmis gets one
+#   J  no timeout binary on PATH: nothing is sent, the event stays pending
+#   K  status.sh --json reports runner.epic_notify from the status file
+#
+# Plain bash, no network. Run: bash tests/test-epic-notify.sh
+
+set -uo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="$(cd "$HERE/.." && pwd)"
+export RUN_ISSUES_ENV_FILE="$HERE/.no-such-machine-env"
+
+if ! command -v jq >/dev/null 2>&1; then
+  echo "SKIP: jq not installed"
+  exit 0
+fi
+
+WORK="$(mktemp -d -t epic-notify-test.XXXXXX)"
+trap 'rm -rf "$WORK"' EXIT
+export HOME="$WORK/home"; mkdir -p "$HOME"
+export RUN_ISSUES_LOG_DIR="$WORK/logs"
+unset RUN_ISSUES_EPIC_NOTIFY_CMD RUN_ISSUES_EPIC_NOTIFY_TIMEOUT
+
+# shellcheck source=../lib/epic-notify.sh
+. "$ROOT/lib/epic-notify.sh"
+set +e
+
+if [ -z "$(_epic_log_timeout_bin)" ]; then
+  echo "SKIP: no GNU timeout binary (timeout/gtimeout)"
+  exit 0
+fi
+
+FAIL=0
+pass() { printf 'PASS  %s\n' "$1"; }
+fail() { printf 'FAIL  %s\n' "$1"; FAIL=1; }
+check() { if [ "$2" = "$3" ]; then pass "$1"; else fail "$1 (got '$2', want '$3')"; fi; }
+
+# The stub: each run appends its stdin (one JSON line) to $SENT; STUB_RC sets
+# the exit code, STUB_SLEEP a delay before reading.
+export SENT="$WORK/sent.jsonl" STUB_RC=0 STUB_SLEEP=0
+STUB="$WORK/notify-stub.sh"
+cat > "$STUB" <<'EOF'
+#!/usr/bin/env bash
+[ "${STUB_SLEEP:-0}" -gt 0 ] && sleep "$STUB_SLEEP"
+cat >> "$SENT"
+exit "${STUB_RC:-0}"
+EOF
+chmod +x "$STUB"
+CMD="$STUB"
+
+sent_count() { if [ -f "$SENT" ]; then grep -c . "$SENT"; else echo 0; fi; }
+status_field() { jq -r ".$1" "$(epic_notify_status_path)"; }
+reset() { rm -rf "$RUN_ISSUES_LOG_DIR" "$SENT"; STUB_RC=0; STUB_SLEEP=0; }
+# tick [cmd] — one notifier tick in a subshell (a fresh process, like the poller).
+tick() { ( RUN_ISSUES_EPIC_NOTIFY_CMD="${1-$CMD}"; export RUN_ISSUES_EPIC_NOTIFY_CMD; epic_notify_tick >/dev/null ); }
+# Make the first tick's baseline strictly earlier than events logged after it.
+baseline() { tick; sleep 1; }
+ev() {
+  epic_log_append o/r 100 "$(jq -nc --arg l "$1" --arg c "$2" --argjson n "${3:-null}" \
+    '{laji: $l, luokka: $c, lapsi: $n, viesti: "v \($l)",
+      tiedot: {lapsi_repo: "o/r2", pr_url: "https://github.com/o/r2/pull/7", syy: "blocked"}}')"
+}
+mark_absent() {
+  local sf; sf="$(epic_log_state_path o/r 100)"
+  _epic_log_write_state "$sf" '{"v":1,"owner_repo":"o/r","epic":100,"absent":true}'
+}
+mark_present() {
+  local sf; sf="$(epic_log_state_path o/r 100)"
+  _epic_log_write_state "$sf" '{"v":1,"owner_repo":"o/r","epic":100,"absent":false}'
+}
+
+# --- A: not configured -------------------------------------------------------
+reset
+ev ajo_kysyy huomio 5
+tick ""
+check "A unconfigured: stub not run" "$(sent_count)" "0"
+check "A status configured:false" "$(status_field configured)" "false"
+check "A no cursor written" "$(find "$(epic_log_dir)" -name '*.notify.json' | grep -c .)" "0"
+
+# --- B: backlog before enabling is not sent ----------------------------------
+reset
+ev ajo_kysyy huomio 5
+sleep 1
+tick
+check "B backlog not sent" "$(sent_count)" "0"
+check "B status configured:true" "$(status_field configured)" "true"
+check "B enabled_since recorded" "$( [ -n "$(status_field enabled_since)" ] && [ "$(status_field enabled_since)" != null ] && echo y)" "y"
+# Re-enabling after a disable starts a new baseline.
+tick ""
+check "B disable clears enabled_since" "$(status_field enabled_since)" "null"
+
+# --- C: one per event, idempotent over ticks and restarts --------------------
+reset
+mark_present
+baseline
+ev ajo_kysyy huomio 5
+tick
+tick
+check "C two ticks -> one send" "$(sent_count)" "1"
+# "Restart": a new process with only the files left (tick already runs in a
+# fresh subshell; run it once more through a separate bash too).
+RUN_ISSUES_EPIC_NOTIFY_CMD="$CMD" bash -c ". '$ROOT/lib/epic-notify.sh'; epic_notify_tick" >/dev/null
+check "C restart -> no repeat" "$(sent_count)" "1"
+
+# --- D: other classes are not sent -------------------------------------------
+ev lapsi_poimittu eteneminen 6
+ev mergetty_issue_auki runnerin_poikkeama 6
+tick
+check "D eteneminen/runnerin_poikkeama not sent" "$(sent_count)" "1"
+check "D cursor moved past them" "$(jq -r .seq "$(_epic_notify_cursor_path "$(epic_log_path o/r 100)")")" "3"
+
+# --- E: failure is retried exactly once --------------------------------------
+reset
+mark_present
+baseline
+ev ajo_jumissa huomio 5
+ev merge_odottaa huomio 6
+STUB_RC=1 tick
+check "E failed send attempted once" "$(sent_count)" "1"
+check "E pending counts both events" "$(status_field pending)" "2"
+check "E last_error set" "$(status_field last_error | grep -c 'rc 1')" "1"
+check "E cursor did not move" "$(jq -r .seq "$(_epic_notify_cursor_path "$(epic_log_path o/r 100)")")" "0"
+rm -f "$SENT"
+tick
+tick
+check "E retried: each event once" "$(jq -r '.tapahtuma.laji' "$SENT" | tr '\n' ' ')" "ajo_jumissa merge_odottaa "
+check "E pending back to 0" "$(status_field pending)" "0"
+
+# --- F: timeout --------------------------------------------------------------
+reset
+mark_present
+baseline
+ev ajo_kysyy huomio 5
+start=$(date +%s)
+( RUN_ISSUES_EPIC_NOTIFY_TIMEOUT=1 STUB_SLEEP=20 tick )
+dur=$(( $(date +%s) - start ))
+check "F slow command cut within the bound" "$( [ "$dur" -lt 15 ] && echo y)" "y"
+check "F event stays pending" "$(status_field pending)" "1"
+check "F last_error names the timeout" "$(status_field last_error | grep -c 'timed out')" "1"
+check "F nothing recorded by the cut command" "$(sent_count)" "0"
+tick
+check "F sent on the next good tick" "$(sent_count)" "1"
+
+# --- G: payload -------------------------------------------------------------
+P="$(head -n 1 "$SENT")"
+check "G payload fields" "$(jq -e '.epic.numero == 100 and .epic.repo == "o/r" and .tapahtuma.laji == "ajo_kysyy"
+  and (.tarvitaan | length > 0) and (.linkki | startswith("https://github.com/"))
+  and .tyyppi == "huomio" and .ilmoitus_id == "o/r#100:1"' <<<"$P" >/dev/null && echo y)" "y"
+check "G child link uses the child's repo" "$(jq -r .linkki <<<"$P")" "https://github.com/o/r2/issues/5"
+check "G top-level keys are the named set" "$(jq -r 'keys | join(",")' <<<"$P")" \
+  "epic,ilmoitus_id,linkki,tapahtuma,tarvitaan,tyyppi,v"
+check "G tapahtuma keys are the named set (no tiedot)" "$(jq -r '.tapahtuma | keys | join(",")' <<<"$P")" \
+  "laji,lapsi,luokka,seq,ts,viesti"
+# A merge_odottaa notification links the PR.
+reset; mark_present; baseline; ev merge_odottaa huomio 6; tick
+check "G merge_odottaa links the PR" "$(jq -r .linkki "$SENT")" "https://github.com/o/r2/pull/7"
+
+# --- H: valmis then closure = one final ---------------------------------------
+reset
+mark_present
+baseline
+ev epic_valmis eteneminen
+tick
+mark_absent
+tick
+tick
+check "H one final notification" "$(sent_count)" "1"
+check "H final is tyyppi loppu" "$(jq -r '.tyyppi + " " + .ilmoitus_id' "$SENT")" "loppu o/r#100:loppu"
+
+# --- I: closure without valmis; first sight absent ----------------------------
+reset
+mark_present
+baseline
+mark_absent
+tick
+check "I absent without valmis: one closure" "$(jq -r '.tyyppi + " " + .tapahtuma.laji' "$SENT")" "loppu epic_suljettu"
+tick
+check "I closure not repeated" "$(sent_count)" "1"
+reset
+mark_absent
+tick
+check "I first seen absent: no closure" "$(sent_count)" "0"
+
+# --- J: no timeout binary -----------------------------------------------------
+reset
+mark_present
+baseline
+ev ajo_kysyy huomio 5
+NOTB="$WORK/notb"; mkdir -p "$NOTB"
+for b in jq bash date mktemp mv rm mkdir cat dirname head grep printf sleep; do
+  p="$(command -v "$b" 2>/dev/null)"; case "$p" in /*) ln -sf "$p" "$NOTB/$b" ;; esac
+done
+( PATH="$NOTB"; RUN_ISSUES_EPIC_NOTIFY_CMD="$CMD" epic_notify_tick >/dev/null )
+check "J no timeout binary: nothing sent" "$(sent_count)" "0"
+check "J last_error names the missing binary" "$(status_field last_error | grep -c 'timeout')" "1"
+tick
+check "J sent once a binary is back" "$(sent_count)" "1"
+
+# --- K: status.sh reports the notifier ---------------------------------------
+reset
+REPO="$WORK/repo"; mkdir -p "$REPO/.claude/run-issues"
+WL="$WORK/watchlist.json"
+jq -n --arg p "$REPO" '{repos: [{path: $p, labels: ["auto-run"], remotes: ["origin"]}]}' > "$WL"
+st() { RUN_ISSUES_WATCHLIST="$WL" bash "$ROOT/status.sh" --json 2>/dev/null; }
+check "K no status file: epic_notify null" "$(st | jq -r '.runner.epic_notify')" "null"
+tick ""
+check "K unconfigured visible in status" "$(st | jq -r '.runner.epic_notify.configured')" "false"
+mark_present; baseline; ev ajo_kysyy huomio 5; STUB_RC=1 tick
+check "K pending visible in status" "$(st | jq -c '.runner.epic_notify | {configured, pending}')" \
+  '{"configured":true,"pending":1}'
+
+if [ "$FAIL" -ne 0 ]; then
+  echo "test-epic-notify: FAILED"
+  exit 1
+fi
+echo "test-epic-notify: all passed"
+exit 0

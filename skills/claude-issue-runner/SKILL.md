@@ -311,7 +311,9 @@ Skriptit ovat hakemistossa `$HOME/.claude/scripts/run-issues` ja ajettavissa suo
   lisäyksillä katto epiciä kohden).
 - `epic-review.sh` — epicin katselmus hyväksyntäkriteereitä vasten.
 - `epic-log.sh` — epicin tapahtumaloki annetusta numerosta eteenpäin (`--since`), JSONina tai
-  tekstinä; pollerin kirjoittama, kun `RUN_ISSUES_EPIC_LOG=1`.
+  tekstinä; pollerin kirjoittama, kun `RUN_ISSUES_EPIC_LOG=1`. Lokin `huomio`-tapahtumista ja
+  epicin päättymisestä ilmoitetaan heti, kun koneen `poller.env` nimeää komennon
+  `RUN_ISSUES_EPIC_NOTIFY_CMD` (#509); vastaus annetaan GitHubissa kuten ennenkin.
 - `pr-watch.sh` — PR-vahti: CI-odotus, konfliktin ratkaisu, auto-merge.
 - `status.sh` — puhtaasti lukeva kokonaistila kaikista ajoista.
 - `stop-run.sh` — pysäytä yksi elävä ajo (ei siivoa jäänteitä).

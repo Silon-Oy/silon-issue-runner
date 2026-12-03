@@ -561,6 +561,32 @@ toimi, vaikka label olisi paikallaan.
   eikä tee kutsuja, ja lokin tila on tavu tavulta sama kuin ilman valvontaa
   (`tests/test-epic-supervise.sh`).
 
+### 4.6 Ilmoitukset huomiota vaativista tapahtumista (`lib/epic-notify.sh`, #509)
+
+Epicin tapahtumaloki (#504, `RUN_ISSUES_EPIC_LOG=1`) kirjaa, mikä vaatii ihmistä, mutta ei vie
+sitä kenellekään. Ilmoituskuluttaja tekee sen: kun koneen `poller.env` nimeää komennon
+`RUN_ISSUES_EPIC_NOTIFY_CMD`, poller ajaa sen tapahtumalokin jälkeen jokaisella tikillä.
+
+- **Mitä lähtee.** Jokainen uusi `huomio`-luokan tapahtuma, kirjoittajasta riippumatta (poller,
+  `epic-review.sh`, tulevat kirjoittajat), sekä **yksi** loppuilmoitus: `epic_valmis`,
+  `valvonta_sulje_epic` tai lokin tilatiedoston `absent: true` (epic todettu suljetuksi tai
+  labelittomaksi). Valinta tehdään luokasta, joten uusi `huomio`-laji kulkee läpi ilman muutosta.
+- **Mitä komento saa.** Yhden JSON-olion stdinissä: epic, tapahtuma, mitä ihmiseltä tarvitaan ja
+  suora linkki (lapsen issue, PR tai epic). Vastaus annetaan GitHubissa, kuten ajon kysymykseen
+  nytkin; uutta vastauskanavaa ei ole. Kanava on konfiguraatiota, ei paketin sisältöä.
+- **Idempotenssi.** Epickohtainen kursori siirtyy vasta, kun komento palautti 0. Epäonnistunut
+  tai aikakatkaistu lähetys yritetään seuraavalla tikillä. Jos prosessi kuolee onnistuneen
+  lähetyksen ja kursorin tallennuksen välissä, yksi ilmoitus voi toistua: `ilmoitus_id` on
+  vakaa, joten komento voi poistaa tuplan.
+- **Lähtötaso.** Ensimmäistä asetettua tikkiä vanhempia tapahtumia ei lähetetä, eikä jo
+  suljetuksi todetusta epicistä lähde loppuilmoitusta.
+- **Rajat.** Jokainen lähetys `RUN_ISSUES_EPIC_NOTIFY_TIMEOUT`-rajalla (oletus 30 s), enintään 20
+  lähetystä tikissä. Ilman GNU `timeout`-binääriä mitään ei lähetetä.
+- **Näkyvyys.** `status.sh`:n `runner.epic_notify` kertoo, onko komento asetettu, montako
+  ilmoitusta odottaa ja viimeisimmän virheen syyn. Arvo `null` = tapahtumaloki pois.
+- **Rajaus.** Ilmoitukset koskevat jokaista epiciä, jonka lokia poller kirjoittaa. Kerran
+  päivässä lähtevään koosteeseen (`status-digest.sh`) ei kosketa.
+
 ## 5. `/issue-runner:run-epic`-komennon UX
 
 ### 5.1 Syöte

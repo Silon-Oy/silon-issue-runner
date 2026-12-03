@@ -297,6 +297,10 @@ LIB_EPIC="${RUN_ISSUES_HOME}/lib/epic.sh"
 # log per open epic, written after the repo loop. Functions only; safe to source.
 # shellcheck source=lib/epic-log.sh
 . "${RUN_ISSUES_HOME}/lib/epic-log.sh"
+# epic_notify_tick (issue #509): the log's notification consumer — one run of
+# RUN_ISSUES_EPIC_NOTIFY_CMD per new `huomio` event and one per finished epic.
+# shellcheck source=lib/epic-notify.sh
+. "${RUN_ISSUES_HOME}/lib/epic-notify.sh"
 
 # _running_session_name <prefix> <remote> <repo-slug> <issue>
 # Prints the name of an existing tmux session for this (repo, remote, issue) and
@@ -1656,6 +1660,12 @@ done < <(jq -c '.repos[]?' "$WATCHLIST")
 # tick. Skipped after a rate-limit rejection in this tick.
 if [ "${RUN_ISSUES_EPIC_LOG:-0}" = "1" ] && [ "$RATE_LIMIT_HIT" -eq 0 ]; then
   epic_log_tick "$WATCHLIST" >> "$LOG" 2>&1 || true
+fi
+# Notifications (issue #509) read only local files and make no gh call, so they
+# run under a rate-limit rejection too: events epic-review.sh logged, or ones a
+# failed send left pending, still go out. Bounded per send and per tick.
+if [ "${RUN_ISSUES_EPIC_LOG:-0}" = "1" ]; then
+  epic_notify_tick >> "$LOG" 2>&1 || true
 fi
 
 # A tick that got through every repo without a rejection means GitHub is serving

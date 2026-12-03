@@ -142,6 +142,9 @@ RUN_ISSUES_HOME="${RUN_ISSUES_HOME:-$HERE}"
 # default_log_dir: the audit state files (#373) live in the pollers' log dir.
 # shellcheck source=lib/paths.sh
 . "$RUN_ISSUES_HOME/lib/paths.sh"
+# epic_notify_status_path (issue #509): the notifier's per-tick summary file.
+# shellcheck source=lib/epic-notify.sh
+. "$RUN_ISSUES_HOME/lib/epic-notify.sh"
 # behavior_notice_recent_json (issue #496): the reader side of the notices
 # self-update.sh records — same paths and window rule as the writer.
 # shellcheck source=lib/behavior-notice.sh
@@ -488,7 +491,16 @@ RUNNER_PIN_EPOCH="$(runner_pin_commit_epoch "$RUN_ISSUES_HOME")"
 # outage must not make a healthy runner look throttled.
 RUNNER_RATE_LIMIT="$(rate_limit_status_json "$(rate_limit_state_file)" "$NOW_EPOCH")"
 RUNNER_USAGE_LIMIT="$(usage_limit_status_json "$(usage_limit_state_file)" "$NOW_EPOCH")"
+# Epic notifications (issue #509): what the poller's notifier did on its last
+# tick, read from its own summary file — not from poller.env, so the page shows
+# what ran, not what was meant to. null = no file: the epic event log (and with
+# it the notifier) is off on this machine.
+RUNNER_EPIC_NOTIFY="$(jq -c '{configured: (.configured == true),
+    checked_at: (.checked_at // null), pending: (.pending // 0),
+    last_error: (.last_error // null)}' "$(epic_notify_status_path)" 2>/dev/null)"
+[ -n "$RUNNER_EPIC_NOTIFY" ] || RUNNER_EPIC_NOTIFY="null"
 RUNNER_JSON="$(jq -nc \
+  --argjson epic_notify "$RUNNER_EPIC_NOTIFY" \
   --arg version "$RUNNER_VERSION" \
   --arg behind "$RUNNER_BEHIND" \
   --arg pinned "$RUNNER_PINNED" \
@@ -504,7 +516,7 @@ RUNNER_JSON="$(jq -nc \
     update_state: $state,
     pin_age_seconds: (if $pinepoch == "" then null
                       else (($now - ($pinepoch | tonumber)) as $a | if $a < 0 then 0 else $a end) end)
-  } + $rl + $ul' 2>/dev/null || printf '{"version":"?","behind_origin":null,"pinned_version":null,"update_state":"unknown","pin_age_seconds":null,"rate_limited_until":null,"rate_limit_backoff_seconds":null,"usage_limited_until":null,"usage_limit_wait_seconds":null}')"
+  } + $rl + $ul + {epic_notify: $epic_notify}' 2>/dev/null || printf '{"version":"?","behind_origin":null,"pinned_version":null,"update_state":"unknown","pin_age_seconds":null,"rate_limited_until":null,"rate_limit_backoff_seconds":null,"usage_limited_until":null,"usage_limit_wait_seconds":null,"epic_notify":null}')"
 
 # ---- behavior-change notices (issue #496) -------------------------------------
 # Commits carrying a Behavior-Change trailer that reached this machine within the
@@ -1307,6 +1319,14 @@ else
   if [ "$degraded" = "true" ]; then
     printf '  %s⚠ vajaa luenta: %s lukuvirhettä%s\n' "$C_RED" "$n_err" "$C_RESET"
   fi
+  printf '\n'
+
+  # Epic notifications (#509): one line, so an unset command is visible.
+  printf '%s' "$DOC" | jq -r '.runner.epic_notify
+    | "Epic-ilmoitukset: " + (if . == null then "pois (epicin tapahtumaloki pois)"
+        elif .configured != true then "ei asetettu (RUN_ISSUES_EPIC_NOTIFY_CMD)"
+        else "päällä (\(.pending // 0) odottaa)"
+             + (if .last_error then " — \(.last_error)" else "" end) end)'
   printf '\n'
 
   # Behavior-change notices (#496): new default-on behaviour that reached this
