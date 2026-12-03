@@ -318,8 +318,9 @@ done
 # (#127) so the poller's own pickup reads can route through the App, so the
 # RUN_ISSUES_GITHUB_APP_* identity vars the example documents are read there.
 # poller.sh likewise sources lib/audit-schedule.sh (#340), which names each audit
-# kind's interval variable.
-EXAMPLE_READERS=("${POLLERS[@]}" "$LIB" "$ROOT/status-render.sh" \
+# kind's interval variable. poller.sh sources lib/epic.sh, whose round decision
+# (epic_review_round_state, #507) reads the epic review round cap.
+EXAMPLE_READERS=("${POLLERS[@]}" "$LIB" "$ROOT/lib/epic.sh" "$ROOT/status-render.sh" \
   "$ROOT/action-server.sh" "$ROOT/lib/action-service.py" "$ROOT/self-update.sh" \
   "$ROOT/lib/github-app-auth.sh" "$ROOT/security-audit.sh" "$ROOT/coherence-audit.sh" "$ROOT/quality-audit.sh" "$ROOT/review-guide-audit.sh" "$ROOT/lib/audit-schedule.sh")
 EXAMPLE="$ROOT/examples/run-issues-poller.env.example"
