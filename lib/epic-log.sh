@@ -291,8 +291,12 @@ _epic_log_write_state() {
 # Diff one epic against its stored state, append the events, then store the new
 # state. Prints the number of events written.
 epic_log_process() {
-  local or="$1" n="$2" snap="${3:-null}" reason="${4:-}" sf prev res count i
+  local or="$1" n="$2" snap="${3:-null}" reason="${4:-}" sf prev res count i wait
   sf="$(epic_log_state_path "$or" "$n")" || return 1
+  # A non-numeric poller.env value would make --argjson fail and stall every
+  # epic's diff on every tick; fall back to the default like the timeout does.
+  wait="${RUN_ISSUES_EPIC_LOG_MERGE_WAIT:-1800}"
+  case "$wait" in ''|*[!0-9]*) wait=1800 ;; esac
   prev="null"
   if [ -s "$sf" ] && jq -e 'type == "object"' "$sf" >/dev/null 2>&1; then
     prev="$(jq -c . "$sf")"
@@ -300,7 +304,7 @@ epic_log_process() {
   [ -n "$snap" ] || snap="null"
   res="$(jq -nc --argjson prev "$prev" --argjson snap "$snap" --arg or "$or" \
       --argjson epic "$n" --argjson now "$(date +%s)" \
-      --argjson wait "${RUN_ISSUES_EPIC_LOG_MERGE_WAIT:-1800}" --arg reason "$reason" \
+      --argjson wait "$wait" --arg reason "$reason" \
       "$_EPIC_LOG_DIFF_JQ" 2>/dev/null)"
   if [ -z "$res" ]; then
     echo "epic_log_process: diff failed for $or #$n" >&2
