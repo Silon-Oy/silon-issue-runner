@@ -143,11 +143,13 @@ epic_supervise_unlock() {
 # Switch: who added the label
 # ---------------------------------------------------------------------------
 
-# _epic_supervise_label_event <owner/repo> <epic> <timeout-bin> — the newest
-# `labeled` event for SUPERVISED_LABEL as "<id>\t<login>\t<actor-type>", or
-# "none". rc 1 when the events could not be read or the list may be cut.
+# _epic_supervise_label_event <owner/repo> <issue> <timeout-bin> [<label>] — the
+# newest `labeled` event for <label> (default SUPERVISED_LABEL) as
+# "<id>\t<login>\t<actor-type>", or "none". rc 1 when the events could not be
+# read or the list may be cut. lib/critical-deploy.sh reads its deploy label's
+# adder through this too, so the label-adder rule exists once.
 _epic_supervise_label_event() {
-  local or="$1" n="$2" tb="$3"
+  local or="$1" n="$2" tb="$3" label="${4:-$SUPERVISED_LABEL}"
   # external-timeout: one paged REST read, bounded as a whole.
   "$tb" --kill-after=5 60 bash -c '
       declare -F gha_with_token >/dev/null 2>&1 || . "$1/github-app-auth.sh"
@@ -162,7 +164,7 @@ _epic_supervise_label_event() {
           else \"\(.id)\t\(.actor.login // \"\")\t\(.actor.type // \"\")\" end" "$t/ev.json"
       rc=$?
       rm -rf "$t"
-      exit "$rc"' _ "$_EPIC_SUPERVISE_LIB_DIR" "$or" "$n" "$SUPERVISED_LABEL" \
+      exit "$rc"' _ "$_EPIC_SUPERVISE_LIB_DIR" "$or" "$n" "$label" \
       "$_EPIC_SUPERVISE_EVENT_PAGES" 2>/dev/null </dev/null
 }
 

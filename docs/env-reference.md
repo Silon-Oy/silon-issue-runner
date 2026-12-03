@@ -425,9 +425,10 @@ Ilman yhtäkään avainta mitään ei tapahdu (ei gh-kutsua, ei levykirjoitusta)
 kirjaa yhden `huomio`-tapahtuman per merge eikä vie mitään.
 
 **Ehdot (fail-closed: jokainen lukuvirhe = ei vientiä, `huomio`-tapahtuma ehdon nimellä):**
-`label` — mergetyn PR:n issuella on label; `lisaaja` — labelin viimeisimmän lisäyksen teki
-ihminen: ei `actor.type == Bot`, ei `[bot]`-loppuista loginia, ei GitHub Appin kautta, ei Appin
-slugia eikä vahdin oma paljas `gh api user` -login; `tuotannon_commit` — tuotannon commit saadaan
+`label` — mergetyn PR:n issuella on label; `lisaaja` — labelin viimeisimmän lisääjän hyväksyy
+sama luottamussääntö kuin epicin valvonnassa (`lib/epic-supervise.sh`: ihminen, jolla on
+`admin`-, `maintain`- tai `write`-oikeus, ei botti eikä runnerin App), eikä lisääjä ole vahdin oma
+paljas `gh api user` -login; `tuotannon_commit` — tuotannon commit saadaan
 selvitettyä; `ikkuna` — välin `<tuotanto>...<oletushaara>` jokainen commit kuuluu mergettyyn PR:ään,
 jonka jokaisella issuella (`closingIssuesReferences` + runner-haaran issuenumero) on sama
 ihmisen lisäämä label, ja mergetyn PR:n commit on välillä. **Personal-account-tilassa** ihmisen

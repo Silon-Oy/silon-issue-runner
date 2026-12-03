@@ -7,8 +7,10 @@
 #   i    no configuration           -> zero gh calls, nothing on disk
 #   ii   partial configuration      -> one huomio (asetukset), no deploy
 #   iii  label missing              -> huomio ehto=label
-#   iv   label added by Bot / [bot] / the App's slug / the runner's own login
-#                                   -> huomio ehto=lisaaja (one case each)
+#   iv   label added by Bot / [bot] / a read-only human / an unreadable
+#        permission / the App's slug / the runner's own login
+#                                   -> huomio ehto=lisaaja (one case each;
+#        the trust rule is lib/epic-supervise.sh's, the own-login rule the deploy's)
 #   v-vii window: unlabelled sibling PR, commit without a PR, diverged,
 #        over the commit cap        -> huomio ehto=ikkuna
 #   viii production commit command fails / times out / prints garbage
@@ -69,9 +71,11 @@ serve() { [ -f "$1" ] || exit 1; if [ -n "$jqx" ]; then jq -r "$jqx" "$1"; else 
 if [ "$1" = pr ] && [ "$2" = view ]; then serve "$FIX/pr-view.json"; fi
 if [ "$1" = pr ] && [ "$2" = merge ]; then echo merged; exit 0; fi
 [ "$1" = api ] || exit 0
-for a in "${@:2}"; do case "$a" in -*|*=*) ;; *) [ -z "$path" ] && path="$a" ;; esac; done
+for a in "${@:2}"; do case "$a" in repos/*|user|graphql) [ -z "$path" ] && path="$a" ;; esac; done
+path="${path%%\?*}"
 case "$path" in
   user) serve "$FIX/user.json" ;;
+  repos/o/r/collaborators/*/permission) l="${path#repos/o/r/collaborators/}"; serve "$FIX/perm-${l%/permission}.json" ;;
   graphql) serve "$FIX/graphql-$num.json" ;;
   repos/o/r) serve "$FIX/repo.json" ;;
   repos/o/r/compare/*) serve "$FIX/compare.json" ;;
@@ -106,6 +110,7 @@ setup() {
   echo '{"default_branch":"main"}' > "$FIX/repo.json"
   echo "{\"merge_commit_sha\":\"$M1\"}" > "$FIX/pull-10.json"
   issue_fixture 5 critical alice User
+  perm alice write; perm bob write; perm machine-user admin; perm my-app write
   echo "{\"status\":\"ahead\",\"total_commits\":1,\"commits\":[{\"sha\":\"$M1\"}]}" > "$FIX/compare.json"
   echo '[{"number":10,"merged_at":"2026-12-01T00:00:00Z"}]' > "$FIX/pulls-$M1.json"
   watchlist full
@@ -121,13 +126,16 @@ issue_fixture() {
   else
     echo "{\"labels\":[{\"name\":\"bug\"},{\"name\":\"$label\"}]}" > "$FIX/issue-$n.json"
   fi
-  # Two pages: an old bot add, then the latest add by the actor under test.
+  # An old bot add, another label, then the latest add by the actor under test.
   cat > "$FIX/events-$n.json" <<JSON
-[{"event":"labeled","label":{"name":"critical"},"actor":{"login":"old[bot]","type":"Bot"},"performed_via_github_app":null}]
-[{"event":"labeled","label":{"name":"other"},"actor":{"login":"x","type":"User"},"performed_via_github_app":null},
- {"event":"labeled","label":{"name":"critical"},"actor":{"login":"$login","type":"$type"},"performed_via_github_app":$via}]
+[{"id":1,"event":"labeled","label":{"name":"critical"},"actor":{"login":"old[bot]","type":"Bot"},"performed_via_github_app":null},
+ {"id":2,"event":"labeled","label":{"name":"other"},"actor":{"login":"x","type":"User"},"performed_via_github_app":null},
+ {"id":3,"event":"labeled","label":{"name":"critical"},"actor":{"login":"$login","type":"$type"},"performed_via_github_app":$via}]
 JSON
 }
+
+# perm <login> <permission> — the collaborator permission the trust rule reads.
+perm() { echo "{\"permission\":\"$2\"}" > "$FIX/perm-$1.json"; }
 
 # watchlist <full|partial|none>
 watchlist() {
@@ -184,8 +192,10 @@ setup; issue_fixture 5 critical someone Bot; run_deploy
 expect "iv   added by actor.type Bot" vienti_ohitettu huomio lisaaja 0
 setup; issue_fixture 5 critical "helper[bot]" User; run_deploy
 expect "iv   added by a [bot] login" vienti_ohitettu huomio lisaaja 0
-setup; issue_fixture 5 critical alice User '{"slug":"x"}'; run_deploy
-expect "iv   performed via a GitHub App" vienti_ohitettu huomio lisaaja 0
+setup; issue_fixture 5 critical mallory User; perm mallory read; run_deploy
+expect "iv   added by a read-only human" vienti_ohitettu huomio lisaaja 0
+setup; issue_fixture 5 critical carol User; run_deploy
+expect "iv   adder's permission unreadable -> fail-closed" vienti_ohitettu huomio lisaaja 0
 setup; issue_fixture 5 critical my-app User
 _issue_app_login() { printf 'my-app'; }
 run_deploy

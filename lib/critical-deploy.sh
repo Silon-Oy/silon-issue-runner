@@ -18,9 +18,11 @@
 # Conditions (critical_deploy_evaluate — the ONE implementation; both trigger
 # paths in pr-watch.sh call it):
 #   label            the merged PR's issue carries the label
-#   lisaaja          the label was added by a human, not the runner or an App
+#   lisaaja          the label's newest adder passes lib/epic-supervise.sh's
+#                    trust rule (human with write access, not a Bot or the
+#                    runner's App) and is not the runner's own login
 #                    (critical_label_added_by_human — also used for every PR in
-#                    the window, so the human rule exists once)
+#                    the window, so the rule exists once)
 #   tuotannon_commit the production commit can be read (bounded command, hex sha)
 #   ikkuna           production...default branch holds only commits of merged
 #                    PRs whose issues carry the same human-added label, and the
@@ -44,8 +46,8 @@
 # --max-time and an overall deadline, gh through the caller's wrapper.
 #
 # Requires lib/poller-config.sh, lib/tick-log.sh, lib/paths.sh, lib/epic-log.sh,
-# lib/runner-pr.sh and preflight_timeout_bin (lib/preflight.sh); sources the
-# first five itself when missing. Defines functions only; no `set`, no
+# lib/runner-pr.sh, lib/epic-supervise.sh and preflight_timeout_bin
+# (lib/preflight.sh); sources the first six itself when missing. Defines functions only; no `set`, no
 # top-level work.
 
 _CRITICAL_DEPLOY_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -54,6 +56,7 @@ declare -F default_log_dir >/dev/null 2>&1 || . "$_CRITICAL_DEPLOY_LIB_DIR/paths
 declare -F json_line_append >/dev/null 2>&1 || . "$_CRITICAL_DEPLOY_LIB_DIR/tick-log.sh"
 declare -F epic_log_append >/dev/null 2>&1 || . "$_CRITICAL_DEPLOY_LIB_DIR/epic-log.sh"
 declare -F runner_branch_issue >/dev/null 2>&1 || . "$_CRITICAL_DEPLOY_LIB_DIR/runner-pr.sh"
+declare -F _epic_supervise_actor_verdict >/dev/null 2>&1 || . "$_CRITICAL_DEPLOY_LIB_DIR/epic-supervise.sh"
 
 # The watchlist keys, in the order a partial configuration names the missing ones.
 CRITICAL_DEPLOY_KEYS="deploy_command deploy_health_url deploy_production_commit_command deploy_immediate_label"
@@ -158,33 +161,39 @@ _cd_issue_has_label() {
 }
 
 # critical_label_added_by_human <owner/repo> <issue> <label> <runner-logins>
-# The latest `labeled` event of <label> on the issue must come from a human:
-# actor.type != Bot, login not ending in [bot], not performed via an App, and
-# not one of <runner-logins> (newline-separated). Prints the reason on refusal.
-#   rc 0  a human added it
-#   rc 1  the runner, a bot or an App added it
-#   rc 2  the events could not be read, or no labeled event exists
+# The label-adder trust rule is lib/epic-supervise.sh's (issue #505): the newest
+# `labeled` event of <label> is read with _epic_supervise_label_event and its
+# actor judged with _epic_supervise_actor_verdict — a human with admin, maintain
+# or write access, not a Bot and not the runner's App. A deploy adds one
+# condition on top, because it ships to production and agents write with the
+# machine's personal token: the adder must not be one of <runner-logins>
+# (newline-separated, critical_deploy_runner_logins). Prints the reason on refusal.
+#   rc 0  a trusted human added it
+#   rc 1  the adder is not trusted, or is the runner's own login
+#   rc 2  the events or the adder's permission could not be read, or no
+#         labeled event exists
 critical_label_added_by_human() {
-  local or="$1" n="$2" label="$3" runners="${4-}" ev login type via
-  ev=$(_cd_gh api --paginate "repos/$or/issues/$n/events" 2>/dev/null) || {
-    printf 'labelin tapahtumia ei voitu lukea (issue #%s)' "$n"; return 2; }
-  ev=$(printf '%s' "$ev" | jq -s -c --arg l "$label" \
-    '[.[] | if type == "array" then .[] else . end
-      | select(.event == "labeled" and (.label.name // "") == $l)] | last // empty' 2>/dev/null) || ev=""
-  if [ -z "$ev" ]; then
+  local or="$1" n="$2" label="$3" runners="${4-}" tb ev id login type verdict
+  tb=$(preflight_timeout_bin 2>/dev/null || true)
+  if [ -z "$tb" ]; then
+    printf 'aikarajaa ei voi asettaa: timeout-ohjelma puuttuu (issue #%s)' "$n"; return 2
+  fi
+  if ! ev=$(_epic_supervise_label_event "$or" "$n" "$tb" "$label"); then
+    printf 'labelin tapahtumia ei voitu lukea (issue #%s)' "$n"; return 2
+  fi
+  if [ -z "$ev" ] || [ "$ev" = none ]; then
     printf 'labelin lisäystä ei löytynyt tapahtumista (issue #%s)' "$n"; return 2
   fi
-  login=$(jq -r '.actor.login // empty' <<<"$ev" 2>/dev/null || true)
-  type=$(jq -r '.actor.type // empty' <<<"$ev" 2>/dev/null || true)
-  via=$(jq -r 'if .performed_via_github_app == null then "" else "app" end' <<<"$ev" 2>/dev/null || echo app)
-  if [ -z "$login" ]; then
-    printf 'labelin lisääjää ei voitu lukea (issue #%s)' "$n"; return 2
-  fi
-  if [ "$type" = "Bot" ] || [ -n "$via" ]; then
-    printf 'labelin lisäsi botti tai GitHub App %s (issue #%s)' "$login" "$n"; return 1
-  fi
-  case "$login" in *'[bot]')
-    printf 'labelin lisäsi botti %s (issue #%s)' "$login" "$n"; return 1 ;;
+  IFS=$'\t' read -r id login type <<<"$ev"
+  verdict=$(_epic_supervise_actor_verdict "$or" "$login" "$type" "$tb")
+  case "$verdict" in
+    allow) ;;
+    deny)
+      printf 'labelin lisääjällä %s ei ole kirjoitusoikeutta tai se on botti tai runnerin App (issue #%s)' "${login:-?}" "$n"
+      return 1 ;;
+    *)
+      printf 'labelin lisääjän %s oikeuksia ei voitu lukea (issue #%s)' "${login:-?}" "$n"
+      return 2 ;;
   esac
   if [ -n "$runners" ] && printf '%s\n' "$runners" | grep -qxF -- "$login"; then
     printf 'labelin lisääjää %s ei voi erottaa runnerin tunnuksesta (issue #%s)' "$login" "$n"; return 1
