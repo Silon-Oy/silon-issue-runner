@@ -164,12 +164,19 @@ epic_log_append() {
 # A child joins its NEWEST run by (owner/repo, issue number); a run without a
 # resolved owner falls back to (repo_slug, number). `failed` is true when the
 # epic's repo is in enrichment.repos_failed. Every field is picked by name.
+# A SUPERVISED epic (epics[].supervised, issue #505) also carries
+#   supervised: true, supervise_runs: {"<repo>#<n>": {run_id, blocked_reason,
+#   repo_path, remote, is_local} | null}
+# — the run fields only lib/epic-supervise.sh needs, joined by the same newest-run
+# rule as `run`. They stay out of `children`, so the stored state (and an
+# unsupervised epic's snapshot) is byte-for-byte what it was before.
 _EPIC_LOG_SNAPSHOT_JQ='
 (.runs // []) as $runs
 | (.enrichment.repos_failed // []) as $failed
 | (.epics // [])[]
 | ((.epic_url // "") | (capture("github\\.com/(?<o>[^/]+/[^/]+)/issues/").o)? // "") as $or
 | select($or != "" and (.epic_number | type) == "number")
+| (.supervised == true) as $sup
 | {owner_repo: $or, epic: .epic_number, source: (.source // ""),
    failed: (($failed | index($or)) != null),
    children: ([ (.sub_issues // [])[] | . as $c
@@ -190,8 +197,18 @@ _EPIC_LOG_SNAPSHOT_JQ='
                             or ($r.github.closed_as // "") == "MERGED" then true
                          else null end),
                 verdict: ($r.github.pr_decide_verdict // null),
-                ci: ($r.github.ci // null)} end)}
-   ] | sort_by(.repo, .number))}'
+                ci: ($r.github.ci // null)} end),
+        _sup: (if $r == null then null else
+               {run_id: ($r.run_id // null), blocked_reason: ($r.blocked_reason // null),
+                repo_path: ($r.repo_path // null), remote: ($r.remote // null),
+                is_local: ($r.is_local == true)} end)}
+   ] | sort_by(.repo, .number))}
+| . as $s
+| (.children |= map(del(._sup)))
+  + (if $sup then
+       {supervised: true,
+        supervise_runs: (reduce $s.children[] as $c ({}; .["\($c.repo)#\($c.number)"] = $c._sup))}
+     else {} end)'
 
 # _EPIC_LOG_DIFF_JQ — pure. Args: $prev (state object or null), $snap (snapshot
 # or null when the read failed), $or, $epic, $now (epoch), $wait (seconds),
@@ -489,6 +506,25 @@ _epic_log_timeout_bin() {
   preflight_timeout_bin
 }
 
+# _epic_log_supervise <owner/repo> <epic> <snapshot-json|null> <timeout-bin>
+# The supervision after-phase (issue #505): runs right after the epic's log
+# state was written, so the supervisor reads the observations the log just made
+# instead of deriving them a second time. An epic that is not supervised now and
+# never was (no supervision state file) returns here without loading the module
+# or touching a file — its behaviour is bit-for-bit the log's alone.
+_epic_log_supervise() {
+  local or="$1" n="$2" snap="${3:-null}" tb="$4" b
+  if [ "$snap" = "null" ] || ! jq -e '.supervised == true' >/dev/null 2>&1 <<<"$snap"; then
+    b="$(_epic_log_base "$or" "$n")" || return 0
+    [ -f "$b.supervise.json" ] || return 0
+  fi
+  if ! declare -F epic_supervise_after >/dev/null 2>&1; then
+    # shellcheck source=lib/epic-supervise.sh
+    . "$_EPIC_LOG_LIB_DIR/epic-supervise.sh"
+  fi
+  epic_supervise_after "$or" "$n" "$snap" "$tb" || true
+}
+
 # epic_log_tick [<watchlist>] — the poller's per-tick entry. Reads ONE
 # `status.sh --github --json` (shared TTL cache with the status page) under an
 # explicit timeout that bounds every gh call inside it, and logs every open epic
@@ -535,6 +571,7 @@ epic_log_tick() {
       or="${line%%	*}"; n="${line#*	}"
       cnt="$(epic_log_process "$or" "$n" null "$reason")" || cnt=0
       total=$((total + ${cnt:-0})); epics=$((epics + 1))
+      _epic_log_supervise "$or" "$n" null "$tb"
     done
     rm -f "$out"
     echo "$stamp epic-log: read failed ($reason) — $epics known epic(s), $total event(s)"
@@ -555,6 +592,7 @@ epic_log_tick() {
       && line="$(_epic_log_resolve_closed_prs "$line" "$sf" "$tb")"
     cnt="$(epic_log_process "$or" "$n" "$line")" || cnt=0
     total=$((total + ${cnt:-0})); epics=$((epics + 1))
+    _epic_log_supervise "$or" "$n" "$line" "$tb"
     seen="$seen$or#$n "
   done <<EOF
 $snaps
@@ -571,6 +609,7 @@ EOF
       *" $or "*)
         cnt="$(epic_log_process "$or" "$n" null "repon GitHub-haku epäonnistui")" || cnt=0
         total=$((total + ${cnt:-0})); epics=$((epics + 1))
+        _epic_log_supervise "$or" "$n" null "$tb"
         continue ;;
     esac
     if [ "$_EPIC_LOG_MERGE_LOOKUPS_LEFT" -gt 0 ]; then
@@ -582,6 +621,7 @@ EOF
     fi
     cnt="$(epic_log_process "$or" "$n" null "epic puuttui tilakuvasta, eikä sen sulkeutumista voitu todentaa")" || cnt=0
     total=$((total + ${cnt:-0})); epics=$((epics + 1))
+    _epic_log_supervise "$or" "$n" null "$tb"
   done
   echo "$stamp epic-log: $epics epic(s), $total event(s)"
   return 0

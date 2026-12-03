@@ -87,6 +87,12 @@ _STATUS_GH_CHILD_LABELS='["auto-run","auto-claimed","needs-human","wip","auto-me
 # task-list fallback when the native sub-issues API returns nothing.
 _STATUS_GH_EPIC_FIELDS='number,title,body'
 
+# SUPERVISED_LABEL — the human-owned switch that turns an epic's supervision on
+# (issue #505, lib/epic-supervise.sh). The ONE literal: the epic fetch below
+# reads it, the supervisor finds its `labeled` events by it. The runner never
+# writes this label.
+SUPERVISED_LABEL="supervised"
+
 # status_github_cache_file — resolve the cache path (env override, else the
 # XDG/macOS caches dir). Pure: reads env, prints a path, creates nothing.
 status_github_cache_file() {
@@ -326,8 +332,10 @@ status_github_fetch_epics() {
   local owner_repo="$1"
   gha_with_token gh api \
     "repos/${owner_repo}/issues?labels=epic&state=open&per_page=100" \
-    --jq '[ .[] | select(.pull_request == null)
-            | {number, title, body: (.body // "")} ]' 2>/dev/null
+    --jq "[ .[] | select(.pull_request == null)
+            | {number, title, body: (.body // \"\")}
+              + (if ([.labels[]?.name] | index(\"$SUPERVISED_LABEL\")) != null
+                 then {supervised: true} else {} end) ]" 2>/dev/null
 }
 
 # status_github_build_epics <owner/repo> <epics-json> <open-issue-map>
@@ -335,7 +343,8 @@ status_github_fetch_epics() {
 # resolver lib/issue.sh:list_epic_children (issue #91: the view no longer owns a
 # second resolution — no direct /sub_issues call, no task-list parsing here) and
 # return the resolved epic array:
-#   [{epic_number, epic_title, epic_url, sub_issues:[{number,state,repo,labels}], source}]
+#   [{epic_number, epic_title, epic_url, sub_issues:[{number,state,repo,labels}], source,
+#     supervised?: true}]
 # where sub_issues[].repo is the child's home owner/repo (issue #92) so a
 # cross-repo child is distinguishable; status.sh maps it to a local repo_slug at
 # emit time (repo_slug stays a LOCAL concept, out of the cached GitHub payload).
@@ -393,11 +402,15 @@ status_github_build_epics() {
       sub="$(printf '%s' "$lines" | jq -R -s -c --argjson wl "$_STATUS_GH_CHILD_LABELS" '[ split("\n")[] | select(length > 0) | split("\t") | select(length >= 5 and (.[0] | test("^[0-9]+$"))) | {number: (.[0] | tonumber), state: .[1], repo: .[3], labels: ([.[2] | split(",")[] | select(. as $n | $wl | index($n))])} ]' 2>/dev/null || printf '[]')"
       [ -n "$sub" ] || sub='[]'
     fi
+    # `supervised` is emitted ONLY when true (issue #505): an unsupervised
+    # epic's object stays byte-for-byte what it was before the switch existed.
     obj="$(jq -nc --argjson num "$num" --arg title "$title" \
       --arg url "https://github.com/$owner_repo/issues/$num" \
-      --argjson sub "$sub" --arg src "$source" '
+      --argjson sub "$sub" --arg src "$source" \
+      --argjson sup "$(jq '.supervised == true' <<<"$epic")" '
       {epic_number: $num, epic_title: $title, epic_url: $url,
-       sub_issues: $sub, source: $src}')"
+       sub_issues: $sub, source: $src}
+      + (if $sup then {supervised: true} else {} end)')"
     out="$(jq -c --argjson o "$obj" '. + [$o]' <<<"$out")"
   done
   printf '%s' "$out"
