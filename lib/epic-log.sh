@@ -23,6 +23,10 @@
 #       status.sh), the run class and PR verdict from runs[] (status_classify /
 #       pr_decide, via status.sh): nothing is resolved a second time here
 #       (single-rule).
+#   _epic_log_resolve_closed_prs — a child closed with no PR in the local run
+#       record gets its PR from lib/epic.sh's _epic_child_pr_refs, the epic
+#       review's ONE PR source (single-rule): the log and the review cannot
+#       disagree about whether a child was delivered by a PR.
 #   _EPIC_LOG_DIFF_JQ — pure: previous state + snapshot → events + next state.
 #   epic_log_tick [<watchlist>] — the poller's per-tick entry point.
 #
@@ -237,8 +241,20 @@ def stuck: .state == "open" and .run != null
              else empty end),
             (if $pc.state == "open" and $c.state == "closed" then
                (if $cpr == "" and $ppr == "" then
-                  ev("lapsi_suljettu"; "runnerin_poikkeama"; $c.number;
-                     "Lapsi #\($c.number) suljettu ilman PR-viitettä"; $base + {pr_url: null})
+                  # No local run record of a PR: the epic PR source
+                  # (_epic_child_pr_refs, settled by _epic_log_resolve_closed_prs)
+                  # decides. A string = a good read ("" = no PR); null = unread.
+                  ($c.delivered_prs) as $dp
+                  | if ($dp | type) == "string" and $dp != "" then
+                      ev("lapsi_suljettu"; "eteneminen"; $c.number;
+                         "Lapsi #\($c.number) suljettu (PR: \($dp))"; $base + {pr_url: null, pr_viitteet: $dp})
+                    elif ($dp | type) == "string" then
+                      ev("lapsi_suljettu"; "runnerin_poikkeama"; $c.number;
+                         "Lapsi #\($c.number) suljettu ilman PR-viitettä"; $base + {pr_url: null})
+                    else
+                      ev("lapsi_suljettu"; "huomio"; $c.number;
+                         "Lapsi #\($c.number) suljettu, PR-viitettä ei voitu tarkistaa"; $base + {pr_url: null})
+                    end
                 else
                   ev("lapsi_suljettu"; "eteneminen"; $c.number;
                      "Lapsi #\($c.number) suljettu"; $base + {pr_url: (if $cpr != "" then $cpr else $ppr end)})
@@ -344,6 +360,49 @@ _epic_log_resolve_merged() {
     esac
     snap="$(jq -c --arg u "$url" --argjson m "$merged" '
       .children |= map(if .run != null and .run.pr_url == $u then .run.merged = $m else . end)
+      ' <<<"$snap")"
+  done <<EOF
+$todo
+EOF
+  printf '%s' "$snap"
+}
+
+# _epic_log_resolve_closed_prs <snapshot-json> <state-file> <timeout-bin>
+# For every child that closed since the stored state (open there, closed now)
+# with no PR in either run record, ask the epic's ONE PR source — lib/epic.sh's
+# _epic_child_pr_refs (GitHub's link, then the merged runner PRs of the child) —
+# and store the answer as `.delivered_prs`: the `#<n>` references, "" for a good
+# read with no PR, absent (null) when the read failed, timed out or the per-tick
+# lookup budget was spent. The run record is local to this machine and its live
+# runs; a child delivered by another machine or an archived run has none, and the
+# log must not call it an anomaly while the epic review finds its PR. Only the
+# open->closed transition is asked, so the cost is one read per closure.
+_epic_log_resolve_closed_prs() {
+  local snap="$1" sf="$2" tb="$3" prev="null" todo key or num ans
+  if [ -s "$sf" ] && jq -e 'type == "object"' "$sf" >/dev/null 2>&1; then
+    prev="$(jq -c . "$sf")"
+  fi
+  todo="$(jq -r --argjson prev "$prev" '
+    (reduce (($prev.children // [])[]) as $c ({}; .["\($c.repo)#\($c.number)"] = $c)) as $pm
+    | .children[] | . as $c | $pm["\($c.repo)#\($c.number)"] as $pc
+    | select($pc != null and $pc.state == "open" and $c.state == "closed"
+             and ($c.run.pr_url // "") == "" and ($pc.run.pr_url // "") == "")
+    | "\($c.repo)\t\($c.number)"' <<<"$snap" 2>/dev/null)" || { printf '%s' "$snap"; return 0; }
+  while IFS=$'\t' read -r or num; do
+    [ -n "$or" ] && [ -n "$num" ] || continue
+    [ "$_EPIC_LOG_MERGE_LOOKUPS_LEFT" -gt 0 ] || break
+    _EPIC_LOG_MERGE_LOOKUPS_LEFT=$((_EPIC_LOG_MERGE_LOOKUPS_LEFT - 1))
+    # external-timeout: lib/epic.sh sets -euo pipefail, so it runs in a child bash.
+    ans="$("$tb" --kill-after=5 30 bash -c '
+        . "$1/epic.sh"
+        refs=$(_epic_child_pr_refs "${TMPDIR:-/tmp}" "$3" "$2") || exit 1
+        printf "ok %s\n" "$refs"' _ "$_EPIC_LOG_LIB_DIR" "$or" "$num" \
+        2>/dev/null </dev/null)" || continue
+    case "$ans" in ok*) ;; *) continue ;; esac
+    ans="${ans#ok}"; ans="${ans# }"
+    key="$or#$num"
+    snap="$(jq -c --arg k "$key" --arg r "$ans" '
+      .children |= map(if "\(.repo)#\(.number)" == $k then .delivered_prs = $r else . end)
       ' <<<"$snap")"
   done <<EOF
 $todo
@@ -492,7 +551,8 @@ epic_log_tick() {
     [ -n "$line" ] || continue
     or="$(jq -r '.owner_repo' <<<"$line")"; n="$(jq -r '.epic' <<<"$line")"
     sf="$(epic_log_state_path "$or" "$n")" \
-      && line="$(_epic_log_resolve_merged "$line" "$sf" "$tb")"
+      && line="$(_epic_log_resolve_merged "$line" "$sf" "$tb")" \
+      && line="$(_epic_log_resolve_closed_prs "$line" "$sf" "$tb")"
     cnt="$(epic_log_process "$or" "$n" "$line")" || cnt=0
     total=$((total + ${cnt:-0})); epics=$((epics + 1))
     seen="$seen$or#$n "

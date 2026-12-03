@@ -19,6 +19,8 @@
 #   G  seq continues after the state file is removed
 #   H  record keys are the named set; fixture extras never reach the log
 #   I  epic-log.sh: --since, --json / --text, exit codes
+#   N  a child closed with no local PR record: its PR comes from the epic's
+#      ONE PR source (_epic_child_pr_refs), unread => huomio, never an anomaly
 #   M  a PR merged outside this machine's watcher (status stays completed,
 #      pr_state NOT_OPEN) still yields pr_mergetty / mergetty_issue_auki; the
 #      merge lookup is counted with a gh shim and runs once per PR closure
@@ -81,6 +83,33 @@ if [ "$1 $2" = "issue view" ]; then
   [ -n "${!var+x}" ] || exit 1
   printf '%b\n' "${!var}"
   exit 0
+fi
+if [ "$1" = "api" ]; then
+  # The child PR source (_epic_child_pr_refs): `api graphql … -F n=<n> --jq …`
+  # answers the post-jq refs from GH_LINKED_<n>; `api repos/o/r/issues/<n>`
+  # serves the child closed at GH_CLOSEDAT_<n> (unset = open); the closed-PR
+  # listing serves GH_PULLS. Unset GH_LINKED_<n> = failure.
+  expr=""; prev=""; n=""
+  for a in "$@"; do
+    case "$prev" in --jq) expr="$a" ;; -F) case "$a" in n=*) n="${a#n=}" ;; esac ;; esac
+    prev="$a"
+  done
+  case "$2" in
+    graphql)
+      var="GH_LINKED_$n"
+      [ -n "${!var+x}" ] || exit 1
+      printf '%s\n' "${!var}"; exit 0 ;;
+    *"/pulls?"*) printf '%s\n' "${GH_PULLS:-[]}"; exit 0 ;;
+    */issues/*)
+      n="${2##*/issues/}"; var="GH_CLOSEDAT_$n"
+      if [ -n "${!var+x}" ]; then
+        jq -n --arg c "${!var}" '{state: "closed", closed_at: $c}'
+      else
+        jq -n '{state: "open", closed_at: null}'
+      fi | jq -r "${expr:-.}"
+      exit 0 ;;
+  esac
+  exit 1
 fi
 [ "$1 $2" = "pr view" ] || exit 1
 var="GH_MERGED_$3"
@@ -183,6 +212,7 @@ check "B5 epic_valmis once" "$(count_kind epic_valmis)" "1"
 # ---------------------------------------------------------------------------
 echo "== C/D: anomaly, stuck run, clarification"
 reset
+export GH_LINKED_2=""
 doc "$(child 2 open; child 3 open; child 4 open)" "$(run 3 running active_session initialized '' '' '')"
 tick
 doc "$(child 2 closed; child 3 open; child 4 open)" \
@@ -203,6 +233,48 @@ tick
 doc "$(child 2 closed; child 3 open; child 4 open)" "$(run 3 attention blocked blocked '' '' '')"
 tick; tick
 check "D8 re-entry logs a second ajo_jumissa" "$(count_kind ajo_jumissa)" "2"
+
+# ---------------------------------------------------------------------------
+echo "== N: a closed child's PR comes from the epic's PR source (#503), not the local run"
+# No local run record: delivered by another machine or an archived run.
+reset; rm -f "$GH_CALLS"
+export GH_LINKED_11="#41"
+doc "$(child 11 open)" ""
+tick
+doc "$(child 11 closed)" ""
+tick
+check "N1 linked PR => eteneminen" \
+  "$(jq -r 'select(.laji == "lapsi_suljettu") | .luokka' "$LOG")" "eteneminen"
+check "N1 refs recorded" \
+  "$(jq -r 'select(.laji == "lapsi_suljettu") | .tiedot.pr_viitteet' "$LOG")" "#41"
+n1_calls="$(gh_calls)"
+tick
+check "N2 asked only on the closing transition" "$(gh_calls)" "$n1_calls"
+check "N2 one lapsi_suljettu" "$(count_kind lapsi_suljettu)" "1"
+
+# Fallback-closed: no GitHub link, the merged runner PR of the child is found.
+reset
+export GH_LINKED_12="" GH_CLOSEDAT_12="2026-12-01T12:00:00Z"
+export GH_PULLS='[{"number":42,"merged_at":"2026-12-01T11:59:00Z","updated_at":"2026-12-01T12:00:00Z","head":{"ref":"auto-run/o-r-issue-12-x"}}]'
+doc "$(child 12 open)" ""
+tick
+doc "$(child 12 closed)" ""
+tick
+check "N3 runner PR fallback => eteneminen" \
+  "$(jq -r 'select(.laji == "lapsi_suljettu") | .luokka' "$LOG")" "eteneminen"
+check "N3 fallback refs" \
+  "$(jq -r 'select(.laji == "lapsi_suljettu") | .tiedot.pr_viitteet' "$LOG")" "#42"
+unset GH_PULLS GH_CLOSEDAT_12
+
+# Unreadable PR source: never an anomaly on a guess.
+reset
+unset GH_LINKED_13
+doc "$(child 13 open)" ""
+tick
+doc "$(child 13 closed)" ""
+tick
+check "N4 unread PR source => huomio, not runnerin_poikkeama" \
+  "$(jq -r 'select(.laji == "lapsi_suljettu") | .luokka' "$LOG")" "huomio"
 
 # ---------------------------------------------------------------------------
 echo "== M: a merge by anything but this machine's watcher (state, not deed)"
