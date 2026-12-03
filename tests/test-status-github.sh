@@ -653,25 +653,29 @@ check "legacy guard: #8 still issue_closed after forced re-resolve" \
 # fails as well the epic is `unreadable` — never "[x] closed, [ ] dropped".
 # Run in a subshell with its own gh runner so the shim above stays untouched.
 # ---------------------------------------------------------------------------
-TL_OUT="$(
+# A named function, not an inline "$( … )" block: bash 3.2 (macOS /bin/bash)
+# mis-parses a `case` inside a command substitution.
+_tl_gh_runner() {
+  shift   # drop the literal "gh"
+  case "$1 $2" in
+    "api --paginate") echo "[]"; return 0 ;;
+    "issue list") return 1 ;;
+  esac
+  return 1
+}
+_tl_build() {
   # shellcheck source=../lib/issue.sh
   . "$HERE/../lib/issue.sh" 2>/dev/null
   # shellcheck source=../lib/status-github.sh
   . "$HERE/../lib/status-github.sh" 2>/dev/null
   set +e
   # sub_issues API: empty (=> task-list fallback); issue list: fails.
-  gha_with_token() {
-    shift   # drop the literal "gh"
-    case "$1 $2" in
-      "api --paginate") echo "[]"; return 0 ;;
-      "issue list") return 1 ;;
-    esac
-    return 1
-  }
-  EPICS_RAW='[{"number":40,"title":"T","body":"- [x] Done #1\n- [ ] Open #2\n"}]'
-  printf '%s\n' "$(status_github_build_epics o/repo-a "$EPICS_RAW" "")"
-  printf '%s\n' "$(status_github_build_epics o/repo-a "$EPICS_RAW" '{"2":"Open"}')"
-)"
+  gha_with_token() { _tl_gh_runner "$@"; }
+  local raw='[{"number":40,"title":"T","body":"- [x] Done #1\n- [ ] Open #2\n"}]'
+  printf '%s\n' "$(status_github_build_epics o/repo-a "$raw" "")"
+  printf '%s\n' "$(status_github_build_epics o/repo-a "$raw" '{"2":"Open"}')"
+}
+TL_OUT="$( _tl_build )"
 TL_UNREAD="$(printf '%s\n' "$TL_OUT" | sed -n 1p)"
 TL_READ="$(printf '%s\n' "$TL_OUT" | sed -n 2p)"
 check "task-list epic, open fetch failed: source unreadable" \
