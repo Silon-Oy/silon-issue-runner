@@ -219,6 +219,27 @@ if [ "$ROUND_KIND" != "none" ] && cut -f2 "$CHILDREN_FILE" | grep -qvx 'closed';
   exit 0
 fi
 
+# _review_log <tulos> <luokka> <viesti> — the review's line in the epic's event
+# log (issue #504, RUN_ISSUES_EPIC_LOG=1). The poller's snapshot cannot see a
+# review, so the review records it itself, through the same writer
+# (epic_log_append) the poller uses. The round travels with it (issue #507), so
+# successive rounds and the cap note stay distinguishable in the log. Never on
+# --dry-run; a log failure never changes the review's outcome.
+_review_log() {
+  [ "${RUN_ISSUES_EPIC_LOG:-0}" = "1" ] && [ "$DRY_RUN" -eq 0 ] || return 0
+  local or="${EPIC_REPO:-$OWNER_REPO}" r="$ROUND" m="$MAX_ROUNDS"
+  [ -n "$or" ] || or="$(cd "$REPO_ROOT" && gh repo view --json nameWithOwner --jq .nameWithOwner 2>/dev/null || true)"
+  [ -n "$or" ] || return 0
+  case "$r" in ''|*[!0-9]*) r=0 ;; esac
+  case "$m" in ''|*[!0-9]*) m=0 ;; esac
+  # shellcheck source=lib/epic-log.sh
+  declare -F epic_log_append >/dev/null 2>&1 || . "$SCRIPT_DIR/lib/epic-log.sh"
+  epic_log_append "$or" "$EPIC" "$(jq -nc --arg l "$2" --arg v "$3" --arg t "$1" \
+      --argjson r "$r" --argjson m "$m" \
+      '{laji: "katselmus_tulos", luokka: $l, viesti: $v,
+        tiedot: {tulos: $t, kierros: $r, kierroksia_enintaan: $m}}')" >/dev/null 2>&1 || true
+}
+
 # --- 3b. the round cap: one note instead of a review (no agent) ---
 if [ "$ROUND_KIND" = "cap" ]; then
   echo "epic-review — epic #$EPIC: ${EPIC_TITLE:-(ei otsikkoa)}"
@@ -240,6 +261,7 @@ if [ "$ROUND_KIND" = "cap" ]; then
   echo
   if _epic_post_attention "$REPO_ROOT" "$EPIC" "$OWNER_REPO" "$REMOTE_EFF" "$CAP_FILE" 1; then
     echo "epic-review: noted the round cap on epic #$EPIC — comment + epic-attention."
+    _review_log round_cap huomio "Katselmus: kierrosten enimmäismäärä ($MAX_ROUNDS) täyttyi, löydökset jäävät ihmiselle"
     exit 9
   fi
   echo "epic-review: a GitHub write failed on epic #$EPIC while noting the round cap — the comment and/or the epic-attention label may be missing." >&2
@@ -271,19 +293,12 @@ if [ "$RESULT" = "findings" ]; then
   FINDINGS="$(epic_review_findings "$AGENT_DIR/$EPIC_REVIEW_STEP.out" 2>/dev/null)"
 fi
 
-# The result into the epic's event log (issue #504, RUN_ISSUES_EPIC_LOG=1): the
-# poller's snapshot cannot see a review, so the review records it itself, through
-# the same writer (epic_log_append) the poller uses. Not on --dry-run.
-if [ "${RUN_ISSUES_EPIC_LOG:-0}" = "1" ] && [ "$DRY_RUN" -eq 0 ]; then
-  # shellcheck source=lib/epic-log.sh
-  . "$SCRIPT_DIR/lib/epic-log.sh"
-  case "$RESULT" in
-    criteria_met) EL_TULOS="criteria_met"; EL_LUOKKA="eteneminen"; EL_VIESTI="Loppukatselmus: kriteerit täyttyvät" ;;
-    findings)     EL_TULOS="findings";     EL_LUOKKA="huomio";     EL_VIESTI="Loppukatselmus: löydöksiä" ;;
-    *)            EL_TULOS="no_verdict";   EL_LUOKKA="huomio";     EL_VIESTI="Loppukatselmus ei tuottanut tulosta" ;;
-  esac
-  epic_log_append "$EPIC_REPO" "$EPIC" "$(jq -nc --arg l "$EL_LUOKKA" --arg v "$EL_VIESTI" --arg t "$EL_TULOS" '{laji: "katselmus_tulos", luokka: $l, viesti: $v, tiedot: {tulos: $t}}')" >/dev/null 2>&1 || true
-fi
+# The result into the epic's event log (see _review_log).
+case "$RESULT" in
+  criteria_met) _review_log criteria_met eteneminen "Katselmus, kierros $ROUND/$MAX_ROUNDS: kriteerit täyttyvät" ;;
+  findings)     _review_log findings huomio "Katselmus, kierros $ROUND/$MAX_ROUNDS: löydöksiä" ;;
+  *)            _review_log no_verdict huomio "Katselmus, kierros $ROUND/$MAX_ROUNDS: ei tulosta" ;;
+esac
 
 # ---------- report (identical for --dry-run and a real run) ----------
 echo "epic-review — epic #$EPIC: ${EPIC_TITLE:-(ei otsikkoa)}"

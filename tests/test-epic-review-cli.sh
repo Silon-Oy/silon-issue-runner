@@ -364,6 +364,15 @@ head -n 1 "$STATE/comment-100.md" | grep -qF '<!-- run-issues:epic-review-cap ro
   && grep -qF 'enimmäismäärä (3)' "$STATE/comment-100.md" \
   && pass "r6: cap note carries its marker and names the cap" || fail "r6: body: $(cat "$STATE/comment-100.md")"
 
+# r6b: with the epic event log on, the cap note leaves its own line (round 3/3).
+export RUN_ISSUES_LOG_DIR="$WORK/logs-cap"
+CAPLOG="$RUN_ISSUES_LOG_DIR/epic-events/silon-oy__demo__100.jsonl"
+seed OPEN '[{"name":"epic"}]' "[$(round_comment 1 findings "$FP"),$(round_comment 2 findings "$FP"),$(round_comment 3 findings "$FP")]"
+RUN_ISSUES_EPIC_LOG=1 run_cli
+[ "$RC" -eq 9 ] && [ "$(jq -r 'select(.laji == "katselmus_tulos") | "\(.luokka) \(.tiedot.tulos) \(.tiedot.kierros)/\(.tiedot.kierroksia_enintaan)"' "$CAPLOG" 2>/dev/null)" = "huomio round_cap 3/3" ] \
+  && pass "r6b: cap note => katselmus_tulos round_cap, round 3/3" || fail "r6b: rc=$RC log: $(cat "$CAPLOG" 2>/dev/null)"
+unset RUN_ISSUES_LOG_DIR
+
 # r7: rerun after the cap note => silent (idempotent).
 cap_json="$(jq -cn --rawfile b "$STATE/comment-100.md" '{body:$b, author:{login:"bot"}}')"
 seed OPEN '[{"name":"epic"}]' "[$(round_comment 1 findings "$FP"),$(round_comment 2 findings "$FP"),$(round_comment 3 findings "$FP"),$cap_json]"
@@ -417,8 +426,8 @@ RUN_ISSUES_EPIC_LOG=1 run_cli --dry-run
 [ ! -e "$ELOG" ] && pass "l2: --dry-run => no epic log" || fail "l2: dry-run wrote the log"
 seed; printf '%s\n' "$REPLY_FINDINGS" > "$WORK/reply"
 RUN_ISSUES_EPIC_LOG=1 run_cli
-[ "$(jq -r 'select(.laji == "katselmus_tulos") | "\(.luokka) \(.tiedot.tulos) \(.seq)"' "$ELOG" 2>/dev/null)" = "huomio findings 1" ] \
-  && pass "l3: findings => katselmus_tulos huomio" || fail "l3: log: $(cat "$ELOG" 2>/dev/null)"
+[ "$(jq -r 'select(.laji == "katselmus_tulos") | "\(.luokka) \(.tiedot.tulos) \(.seq) \(.tiedot.kierros)/\(.tiedot.kierroksia_enintaan)"' "$ELOG" 2>/dev/null)" = "huomio findings 1 1/3" ] \
+  && pass "l3: findings => katselmus_tulos huomio, round 1/3" || fail "l3: log: $(cat "$ELOG" 2>/dev/null)"
 seed; printf '%s\n' "$REPLY_MET" > "$WORK/reply"
 RUN_ISSUES_EPIC_LOG=1 run_cli
 [ "$(tail -n 1 "$ELOG" 2>/dev/null | jq -r '"\(.luokka) \(.tiedot.tulos) \(.seq)"')" = "eteneminen criteria_met 2" ] \
