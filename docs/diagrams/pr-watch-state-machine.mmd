@@ -49,7 +49,9 @@ stateDiagram-v2
     P8_Finalize --> P8b_CloseIssue
 
     P8b_CloseIssue: P8b CloseLinkedIssue\nshould_close_linked_issue(baseRef, defaultBranch)\nexplicit gh issue close iff base != default\n(remote op — BEFORE host gate; best-effort)
-    P8b_CloseIssue --> P9_Cleanup
+    P8b_CloseIssue --> P8c_CriticalDeploy
+    P8c_CriticalDeploy: P8c CriticalDeploy (issue #506)\nopt-in: watchlist deploy_* keys\nhuman-added label + window + prod sha\nidempotent per merge; best-effort
+    P8c_CriticalDeploy --> P9_Cleanup
 
     P9_Cleanup: P9 Cleanup\nhost gate: local cleanup only if\nrun.json.host == hostname -s\nelse print ssh hint
     P9_Cleanup --> DONE

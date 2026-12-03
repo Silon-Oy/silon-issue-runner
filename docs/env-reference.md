@@ -405,6 +405,51 @@ raja riippuisi siitä, kumpi kone sattuu mergeämään. Järjestys on siksi repo
 headista**, joten katselmoitava PR ei voi laskea omaa rajaansa. Rajamuutos tulee voimaan vasta,
 kun se on mergetty. Kelvoton JSON tai tuntematon arvo tulkitaan tiukimmaksi (`low`).
 
+#### Kriittisen korjauksen välitön vienti (`lib/critical-deploy.sh`, #506)
+
+PR-vahti vie mergetyn kriittisen korjauksen tuotantoon heti, kun repon watchlist-merkintä
+sallii sen. Vienti käynnistyy kahdesta kohdasta: vahdin oman mergen jälkeen (P8c) ja kun vahti
+näkee muuta reittiä mergetyn PR:n ensimmäistä kertaa (`SKIP_CLOSED`, tila `MERGED`, ajo tältä
+koneelta). Molemmat kutsuvat samaa moduulia, ja idempotenssimerkki estää saman mergen kaksoisviennin.
+
+**Watchlistin repomerkinnän avaimet** (skalaareja, luetaan `poller_watchlist_repo_value`lla):
+
+| Avain | Merkitys |
+|---|---|
+| `deploy_command` | Vientikomento, ajetaan `bash -c` repo-juuressa. Ympäristössä `RUN_ISSUES_DEPLOY_SHA` (tarkistettu oletushaaran commit — komento voi vaatia juuri sen, koska haara voi liikkua tarkistuksen ja viennin välissä) ja `RUN_ISSUES_DEPLOY_PR` |
+| `deploy_health_url` | Terveysosoite; 2xx-vastaus aikarajan sisällä = onnistunut vienti |
+| `deploy_production_commit_command` | Tulostaa tuotannossa olevan commitin (7–40 heksamerkkiä) |
+| `deploy_immediate_label` | Issuen label, joka sallii välittömän viennin. Oletusta ei ole |
+
+Ilman yhtäkään avainta mitään ei tapahdu (ei gh-kutsua, ei levykirjoitusta). Vajaa asetus
+kirjaa yhden `huomio`-tapahtuman per merge eikä vie mitään.
+
+**Ehdot (fail-closed: jokainen lukuvirhe = ei vientiä, `huomio`-tapahtuma ehdon nimellä):**
+`label` — mergetyn PR:n issuella on label; `lisaaja` — labelin viimeisimmän lisäyksen teki
+ihminen: ei `actor.type == Bot`, ei `[bot]`-loppuista loginia, ei GitHub Appin kautta, ei Appin
+slugia eikä vahdin oma paljas `gh api user` -login; `tuotannon_commit` — tuotannon commit saadaan
+selvitettyä; `ikkuna` — välin `<tuotanto>...<oletushaara>` jokainen commit kuuluu mergettyyn PR:ään,
+jonka jokaisella issuella (`closingIssuesReferences` + runner-haaran issuenumero) on sama
+ihmisen lisäämä label, ja mergetyn PR:n commit on välillä. **Personal-account-tilassa** ihmisen
+ja runnerin login on sama, joten vienti ei lähde koskaan — erillinen runner-identiteetti (App)
+on käyttöönoton edellytys.
+
+**Kirjaus:** `${RUN_ISSUES_LOG_DIR}/deploy/<owner>__<repo>.jsonl` (`laji` = `vienti_onnistui`,
+`vienti_epaonnistui` tai `vienti_ohitettu`; `luokka` = `eteneminen`, `runnerin_poikkeama` tai
+`huomio`), epicin lapsella lisäksi epicin tapahtumaloki, sekä PR-kommentti. Vientikomennon
+tuloste menee vain vahdin omaan lokiin. Merkki
+`${RUN_ISSUES_LOG_DIR}/deploy/<owner>__<repo>/pr-<N>-<merge-sha>` luodaan ennen arviointia;
+epäonnistunutta vientiä ei yritetä uudelleen eikä peruta. Ilman `timeout`/`gtimeout`-ohjelmaa ei viedä.
+
+| Muuttuja | Oletus | Vaikutus |
+|---|---|---|
+| `RUN_ISSUES_DEPLOY_TIMEOUT` | `900` | Vientikomennon aikaraja sekunteina |
+| `RUN_ISSUES_DEPLOY_COMMIT_TIMEOUT` | `60` | Tuotannon commitin selvityskomennon aikaraja |
+| `RUN_ISSUES_DEPLOY_HEALTH_TIMEOUT` | `300` | Terveysodotuksen kokonaisdeadline |
+| `RUN_ISSUES_DEPLOY_HEALTH_INTERVAL` | `10` | Terveyskyselyjen väli (myös yksittäisen `curl --max-time`-kutsun yläraja) |
+| `RUN_ISSUES_DEPLOY_MAX_COMMITS` | `50` | Commit-ikkunan katto; ylitys = ehto `ikkuna` ei todennettu |
+| `RUN_ISSUES_DEPLOY_SHA`, `RUN_ISSUES_DEPLOY_PR` | — | Moduulin vientikomennolle asettamat arvot, eivät asetuksia |
+
 ### Tietoturva-auditointi (`security-audit.sh`, #339)
 
 | Muuttuja | Oletus | Vaikutus |

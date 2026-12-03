@@ -1,0 +1,491 @@
+#!/usr/bin/env bash
+# lib/critical-deploy.sh — immediate production deploy of a critical fix after
+# its merge (issue #506).
+#
+# WHY. pr-watch.sh ends its work at the merge; a critical bug fix then waits for
+# a human like everything else. A deploy always ships the WHOLE default branch,
+# so the critical label alone is not enough: if anything else was merged since
+# the last deploy, the fix would carry it to production. This module deploys only
+# when every commit between production and the default branch comes from a PR
+# whose issue a HUMAN marked with the repo's immediate-deploy label.
+#
+# Configuration is per repo in the watchlist (scalars, read with
+# poller_watchlist_repo_value): deploy_command, deploy_health_url,
+# deploy_production_commit_command, deploy_immediate_label. With none of them
+# set the module is a silent no-op (no gh call, nothing on disk); with only some
+# set it records ONE huomio per merge and deploys nothing.
+#
+# Conditions (critical_deploy_evaluate — the ONE implementation; both trigger
+# paths in pr-watch.sh call it):
+#   label            the merged PR's issue carries the label
+#   lisaaja          the label was added by a human, not the runner or an App
+#                    (critical_label_added_by_human — also used for every PR in
+#                    the window, so the human rule exists once)
+#   tuotannon_commit the production commit can be read (bounded command, hex sha)
+#   ikkuna           production...default branch holds only commits of merged
+#                    PRs whose issues carry the same human-added label, and the
+#                    merged PR's commit is among them
+# Every read failure is a SKIP (fail-closed, server-state-guard).
+#
+# Idempotence (idempotent-retry + atomic-write): the marker directory
+# <log-dir>/deploy/<owner>__<repo>/pr-<N>-<merge-sha> is created with ONE mkdir
+# before anything is evaluated or run, so the same merge never deploys — or
+# records its skip — twice, whichever path saw it first. A failed deploy keeps
+# its marker: no automatic retry, no rollback; a human takes it from the comment.
+#
+# Records (allowlist-output): the repo's JSONL log
+# <log-dir>/deploy/<owner>__<repo>.jsonl, the epic's event log when the issue is
+# an epic child (epic_log_append), and a PR comment. All three are built from
+# named fields; the deploy command's output goes to stderr (the watcher's own
+# log) only, because it can contain secrets.
+#
+# External calls are all bounded (external-timeout): the two operator commands
+# through preflight_timeout_bin (no timeout binary = not deployed), curl with
+# --max-time and an overall deadline, gh through the caller's wrapper.
+#
+# Requires lib/poller-config.sh, lib/tick-log.sh, lib/paths.sh, lib/epic-log.sh,
+# lib/runner-pr.sh and preflight_timeout_bin (lib/preflight.sh); sources the
+# first five itself when missing. Defines functions only; no `set`, no
+# top-level work.
+
+_CRITICAL_DEPLOY_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+declare -F poller_watchlist_repo_value >/dev/null 2>&1 || . "$_CRITICAL_DEPLOY_LIB_DIR/poller-config.sh"
+declare -F default_log_dir >/dev/null 2>&1 || . "$_CRITICAL_DEPLOY_LIB_DIR/paths.sh"
+declare -F json_line_append >/dev/null 2>&1 || . "$_CRITICAL_DEPLOY_LIB_DIR/tick-log.sh"
+declare -F epic_log_append >/dev/null 2>&1 || . "$_CRITICAL_DEPLOY_LIB_DIR/epic-log.sh"
+declare -F runner_branch_issue >/dev/null 2>&1 || . "$_CRITICAL_DEPLOY_LIB_DIR/runner-pr.sh"
+
+# The watchlist keys, in the order a partial configuration names the missing ones.
+CRITICAL_DEPLOY_KEYS="deploy_command deploy_health_url deploy_production_commit_command deploy_immediate_label"
+
+_critical_deploy_log() {
+  if declare -F log >/dev/null 2>&1; then
+    log "critical-deploy: $*"
+  else
+    printf '%s critical-deploy: %s\n' "$(date -u +%FT%TZ)" "$*" >&2
+  fi
+}
+
+# _critical_deploy_num <value> <default> — a positive integer or the default.
+_critical_deploy_num() {
+  case "${1-}" in ''|*[!0-9]*|0) printf '%s' "$2" ;; *) printf '%s' "$1" ;; esac
+}
+
+# _cd_gh <args…> — gh through the watcher's router when present (App token,
+# rate-limit detection), else through the App wrapper, else bare. The module
+# only issues `gh api` calls, which carry the repository in the path, so the
+# router's --repo routing never applies to them.
+_cd_gh() {
+  if declare -F gh_route >/dev/null 2>&1; then
+    gh_route "$@"
+  elif declare -F gha_with_token >/dev/null 2>&1; then
+    gha_with_token gh "$@"
+  else
+    gh "$@"
+  fi
+}
+
+# critical_deploy_watchlist — the watchlist path pr-watch reads, resolved with
+# the same candidates as the pollers, or nothing.
+critical_deploy_watchlist() {
+  poller_resolve_watchlist "${RUN_ISSUES_WATCHLIST:-}" \
+    "$HOME/.config/run-issues/watchlist.json" \
+    "$HOME/dotfiles/machine-studio/run-issues-watchlist.json" 2>/dev/null || true
+}
+
+# critical_deploy_config <watchlist> <repo-root> — read the four keys into
+# CD_COMMAND, CD_HEALTH_URL, CD_PROD_COMMIT_COMMAND and CD_LABEL.
+#   rc 0  all four set
+#   rc 1  none set (not configured: a benign no-op)
+#   rc 2  some set; CD_MISSING names the missing keys
+critical_deploy_config() {
+  local wl="${1-}" repo="${2-}" key val set=0 missing=""
+  CD_COMMAND="" CD_HEALTH_URL="" CD_PROD_COMMIT_COMMAND="" CD_LABEL="" CD_MISSING=""
+  for key in $CRITICAL_DEPLOY_KEYS; do
+    val=$(poller_watchlist_repo_value "$wl" "$repo" "$key")
+    [ "$val" = "@absent" ] && val=""
+    if [ -z "$val" ]; then
+      missing="${missing:+$missing }$key"
+      continue
+    fi
+    set=$((set + 1))
+    case "$key" in
+      deploy_command) CD_COMMAND="$val" ;;
+      deploy_health_url) CD_HEALTH_URL="$val" ;;
+      deploy_production_commit_command) CD_PROD_COMMIT_COMMAND="$val" ;;
+      deploy_immediate_label) CD_LABEL="$val" ;;
+    esac
+  done
+  CD_MISSING="$missing"
+  [ "$set" -eq 0 ] && return 1
+  [ -n "$missing" ] && return 2
+  return 0
+}
+
+# critical_deploy_runner_logins <repo-root> <owner/repo> — the logins that count
+# as the runner, one per line: the App's slug (bare and with [bot]) when App
+# mode is on, and the watcher's own bare `gh api user` login. The bare login is
+# the runner too, because agents write with the machine's personal token (they
+# never receive the App token). In personal-account mode that login is the
+# maintainer's own, so a label they add cannot be told apart from the runner's
+# and the deploy never starts — the fail-closed reading, recorded as such.
+critical_deploy_runner_logins() {
+  local repo="${1-}" or="${2-}" slug="" me=""
+  if declare -F _issue_app_login >/dev/null 2>&1; then
+    slug=$(_issue_app_login "$repo" origin "" "$or" 2>/dev/null || true)
+  fi
+  if [ -n "$slug" ]; then
+    printf '%s\n%s[bot]\n' "$slug" "$slug"
+  fi
+  me=$(gh api user --jq '.login' 2>/dev/null || true)
+  [ -n "$me" ] && printf '%s\n' "$me"
+  return 0
+}
+
+# _cd_issue_has_label <owner/repo> <issue> <label> — rc 0 carries it, 1 does
+# not, 2 the issue could not be read.
+_cd_issue_has_label() {
+  local or="$1" n="$2" label="$3" names
+  names=$(_cd_gh api "repos/$or/issues/$n" --jq '[.labels[]?.name] | join("\n")' 2>/dev/null) || return 2
+  printf '%s\n' "$names" | grep -qxF -- "$label" && return 0
+  return 1
+}
+
+# critical_label_added_by_human <owner/repo> <issue> <label> <runner-logins>
+# The latest `labeled` event of <label> on the issue must come from a human:
+# actor.type != Bot, login not ending in [bot], not performed via an App, and
+# not one of <runner-logins> (newline-separated). Prints the reason on refusal.
+#   rc 0  a human added it
+#   rc 1  the runner, a bot or an App added it
+#   rc 2  the events could not be read, or no labeled event exists
+critical_label_added_by_human() {
+  local or="$1" n="$2" label="$3" runners="${4-}" ev login type via
+  ev=$(_cd_gh api --paginate "repos/$or/issues/$n/events" 2>/dev/null) || {
+    printf 'labelin tapahtumia ei voitu lukea (issue #%s)' "$n"; return 2; }
+  ev=$(printf '%s' "$ev" | jq -s -c --arg l "$label" \
+    '[.[] | if type == "array" then .[] else . end
+      | select(.event == "labeled" and (.label.name // "") == $l)] | last // empty' 2>/dev/null) || ev=""
+  if [ -z "$ev" ]; then
+    printf 'labelin lisäystä ei löytynyt tapahtumista (issue #%s)' "$n"; return 2
+  fi
+  login=$(jq -r '.actor.login // empty' <<<"$ev" 2>/dev/null || true)
+  type=$(jq -r '.actor.type // empty' <<<"$ev" 2>/dev/null || true)
+  via=$(jq -r 'if .performed_via_github_app == null then "" else "app" end' <<<"$ev" 2>/dev/null || echo app)
+  if [ -z "$login" ]; then
+    printf 'labelin lisääjää ei voitu lukea (issue #%s)' "$n"; return 2
+  fi
+  if [ "$type" = "Bot" ] || [ -n "$via" ]; then
+    printf 'labelin lisäsi botti tai GitHub App %s (issue #%s)' "$login" "$n"; return 1
+  fi
+  case "$login" in *'[bot]')
+    printf 'labelin lisäsi botti %s (issue #%s)' "$login" "$n"; return 1 ;;
+  esac
+  if [ -n "$runners" ] && printf '%s\n' "$runners" | grep -qxF -- "$login"; then
+    printf 'labelin lisääjää %s ei voi erottaa runnerin tunnuksesta (issue #%s)' "$login" "$n"; return 1
+  fi
+  return 0
+}
+
+# _cd_bounded <seconds> <dir> <command> [env assignments…] — run an operator
+# command with `bash -c` in <dir> under the timeout binary. rc 124 on timeout,
+# rc 125 when no timeout binary exists (an unbounded call is not made).
+_cd_bounded() {
+  local secs="$1" dir="$2" cmd="$3" tbin
+  shift 3
+  tbin=$(preflight_timeout_bin 2>/dev/null || true)
+  [ -n "$tbin" ] || return 125
+  ( cd "$dir" && env "$@" "$tbin" -k 5 "$secs" bash -c "$cmd" )
+}
+
+# critical_deploy_prod_sha <repo-root> — print the production commit, or rc 1
+# with the reason printed.
+critical_deploy_prod_sha() {
+  local repo="$1" secs out rc=0
+  secs=$(_critical_deploy_num "${RUN_ISSUES_DEPLOY_COMMIT_TIMEOUT:-}" 60)
+  out=$(_cd_bounded "$secs" "$repo" "$CD_PROD_COMMIT_COMMAND" </dev/null 2>/dev/null) || rc=$?
+  case "$rc" in
+    0) ;;
+    124|137) printf 'tuotannon commitin selvitys aikakatkaistiin (%ss)' "$secs"; return 1 ;;
+    125) printf 'aikarajaa ei voi asettaa: timeout-ohjelma puuttuu'; return 1 ;;
+    *) printf 'tuotannon commitin selvitys epäonnistui (rc %s)' "$rc"; return 1 ;;
+  esac
+  out=$(printf '%s' "$out" | tr -d '[:space:]')
+  if ! printf '%s' "$out" | grep -Eq '^[0-9a-fA-F]{7,40}$'; then
+    printf 'tuotannon commitin selvitys ei palauttanut commit-tunnistetta'; return 1
+  fi
+  printf '%s' "$out"
+}
+
+# _cd_pr_issues <owner/repo> <pr> — the issue numbers a merged PR belongs to,
+# one per line: its closing references plus the issue a runner branch names
+# (auto-run/…-issue-<N>-…). rc 1 on a read failure.
+_cd_pr_issues() {
+  local or="$1" pr="$2" out q ref
+  # shellcheck disable=SC2016  # GraphQL variables, not shell
+  q='query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){headRefName closingIssuesReferences(first:20){nodes{number}}}}}'
+  out=$(_cd_gh api graphql -F owner="${or%%/*}" -F name="${or#*/}" -F number="$pr" -f query="$q" 2>/dev/null) || return 1
+  jq -e '.data.repository.pullRequest' >/dev/null 2>&1 <<<"$out" || return 1
+  ref=$(jq -r '.data.repository.pullRequest.headRefName // ""' <<<"$out" 2>/dev/null || true)
+  {
+    jq -r '.data.repository.pullRequest.closingIssuesReferences.nodes[]?.number' <<<"$out" 2>/dev/null
+    runner_branch_issue "$ref"; echo
+  } | grep -E '^[0-9]+$' | sort -un
+}
+
+# critical_deploy_evaluate <owner/repo> <repo-root> <pr> <issue> <merge-sha>
+# Prints "OK <prod-sha> <head-sha>" or "SKIP <ehto> <syy>"; always rc 0.
+# Needs critical_deploy_config to have filled CD_*.
+critical_deploy_evaluate() {
+  local or="$1" repo="$2" pr="$3" issue="$4" merge_sha="$5"
+  local runners reason rc prod branch cmp status total shas head max sha prs p issues i
+  local ok_issues=" " ok_prs=" " seen_merge=0
+
+  # 1. label on the merged PR's issue
+  if [ -z "$issue" ]; then
+    echo "SKIP label PR:llä ei ole tunnettua issueta"; return 0
+  fi
+  rc=0; _cd_issue_has_label "$or" "$issue" "$CD_LABEL" || rc=$?
+  case "$rc" in
+    0) ;;
+    1) echo "SKIP label issuella #$issue ei ole labelia $CD_LABEL"; return 0 ;;
+    *) echo "SKIP label issueta #$issue ei voitu lukea"; return 0 ;;
+  esac
+
+  # 2. a human added it
+  runners=$(critical_deploy_runner_logins "$repo" "$or")
+  if ! reason=$(critical_label_added_by_human "$or" "$issue" "$CD_LABEL" "$runners"); then
+    echo "SKIP lisaaja $reason"; return 0
+  fi
+  ok_issues="$ok_issues$issue "
+
+  # 4. the production commit (checked before the window, which needs it)
+  if ! prod=$(critical_deploy_prod_sha "$repo"); then
+    echo "SKIP tuotannon_commit $prod"; return 0
+  fi
+
+  # 3. the window production...default branch
+  branch=$(_cd_gh api "repos/$or" --jq '.default_branch // empty' 2>/dev/null || true)
+  if [ -z "$branch" ]; then
+    echo "SKIP ikkuna oletushaaraa ei voitu lukea"; return 0
+  fi
+  if ! cmp=$(_cd_gh api "repos/$or/compare/$prod...$branch" 2>/dev/null) \
+     || ! status=$(jq -r '.status // empty' <<<"$cmp" 2>/dev/null) || [ -z "$status" ]; then
+    echo "SKIP ikkuna vertailua $prod...$branch ei voitu lukea"; return 0
+  fi
+  case "$status" in
+    identical) echo "SKIP ikkuna oletushaara on jo tuotannossa"; return 0 ;;
+    ahead) ;;
+    *) echo "SKIP ikkuna oletushaara ei ole tuotannon edellä (status $status)"; return 0 ;;
+  esac
+  max=$(_critical_deploy_num "${RUN_ISSUES_DEPLOY_MAX_COMMITS:-}" 50)
+  total=$(jq -r '.total_commits // 0' <<<"$cmp" 2>/dev/null || echo 0)
+  shas=$(jq -r '.commits[]?.sha' <<<"$cmp" 2>/dev/null || true)
+  case "$total" in ''|*[!0-9]*) total=0 ;; esac
+  if [ "$total" -gt "$max" ]; then
+    echo "SKIP ikkuna ikkunassa on $total committia (katto $max)"; return 0
+  fi
+  if [ "$total" -eq 0 ] || [ "$(printf '%s\n' "$shas" | grep -c .)" -ne "$total" ]; then
+    echo "SKIP ikkuna ikkunan committeja ei voitu lukea kokonaan"; return 0
+  fi
+  head=$(printf '%s\n' "$shas" | tail -n 1)
+  for sha in $shas; do
+    [ "$sha" = "$merge_sha" ] && seen_merge=1
+    if ! prs=$(_cd_gh api "repos/$or/commits/$sha/pulls" \
+          --jq '[.[] | select(.merged_at != null) | .number] | join(" ")' 2>/dev/null); then
+      echo "SKIP ikkuna commitin ${sha:0:12} PR:ää ei voitu lukea"; return 0
+    fi
+    if [ -z "$prs" ]; then
+      echo "SKIP ikkuna commit ${sha:0:12} ei kuulu mergettyyn PR:ään"; return 0
+    fi
+    for p in $prs; do
+      case "$ok_prs" in *" $p "*) continue ;; esac
+      if [ "$p" = "$pr" ]; then
+        issues="$issue"
+      elif ! issues=$(_cd_pr_issues "$or" "$p"); then
+        echo "SKIP ikkuna PR:n #$p issueta ei voitu lukea"; return 0
+      fi
+      if [ -z "$issues" ]; then
+        echo "SKIP ikkuna PR #$p (commit ${sha:0:12}) ei liity issueen"; return 0
+      fi
+      for i in $issues; do
+        case "$ok_issues" in *" $i "*) continue ;; esac
+        rc=0; _cd_issue_has_label "$or" "$i" "$CD_LABEL" || rc=$?
+        case "$rc" in
+          0) ;;
+          1) echo "SKIP ikkuna PR:n #$p issuella #$i ei ole labelia $CD_LABEL"; return 0 ;;
+          *) echo "SKIP ikkuna PR:n #$p issueta #$i ei voitu lukea"; return 0 ;;
+        esac
+        if ! reason=$(critical_label_added_by_human "$or" "$i" "$CD_LABEL" "$runners"); then
+          echo "SKIP ikkuna PR #$p: $reason"; return 0
+        fi
+        ok_issues="$ok_issues$i "
+      done
+      ok_prs="$ok_prs$p "
+    done
+  done
+  if [ "$seen_merge" != 1 ]; then
+    echo "SKIP ikkuna PR:n merge-commit ${merge_sha:0:12} ei ole ikkunassa (jo tuotannossa?)"; return 0
+  fi
+  echo "OK $prod $head"
+}
+
+# _cd_epic_of <owner/repo> <issue> — print "<owner/repo> <epic>" when the issue's
+# parent carries the `epic` label, else nothing. Best effort.
+_cd_epic_of() {
+  local or="$1" n="$2" out
+  out=$(_cd_gh api "repos/$or/issues/$n/parent" 2>/dev/null) || return 0
+  jq -r 'select([.labels[]?.name] | index("epic")) | select((.number | type) == "number")
+         | ((.repository_url // "") | sub("^.*/repos/"; "")) + " " + (.number | tostring)' \
+    <<<"$out" 2>/dev/null | awk -v d="$or" 'NF == 2 && $1 ~ /^[^\/]+\/[^\/]+$/ { print $1, $2; next } NF >= 1 { print d, $NF }'
+}
+
+# critical_deploy_record <owner/repo> <pr> <issue> <laji> <luokka> <ehto> <syy> <prod> <head>
+# Write the outcome to the repo log, the epic log (epic child) and the PR.
+critical_deploy_record() {
+  local or="$1" pr="$2" issue="$3" laji="$4" luokka="$5" ehto="$6" syy="$7" prod="$8" head="$9"
+  local taso line f epic body title
+  case "$luokka" in eteneminen) taso=info ;; huomio) taso=warn ;; *) taso=error ;; esac
+  f="${RUN_ISSUES_LOG_DIR:-$(default_log_dir)}/deploy/${or%%/*}__${or#*/}.jsonl"
+  line=$(jq -nc --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg taso "$taso" --arg laji "$laji" \
+      --arg luokka "$luokka" --arg repo "$or" --arg pr "$pr" --arg issue "$issue" \
+      --arg ehto "$ehto" --arg syy "$syy" --arg prod "$prod" --arg head "$head" \
+    '{ts: $ts, taso: $taso, laji: $laji, luokka: $luokka, repo: $repo,
+      pr: ($pr | tonumber? // null), issue: ($issue | tonumber? // null),
+      ehto: $ehto, syy: $syy, prod_sha: $prod, head_sha: $head}')
+  [ -n "$line" ] && json_line_append "$f" "$line"
+
+  if [ -n "$issue" ]; then
+    epic=$(_cd_epic_of "$or" "$issue")
+    if [ -n "$epic" ]; then
+      epic_log_append "${epic% *}" "${epic#* }" "$(jq -nc --arg laji "$laji" --arg luokka "$luokka" \
+          --arg syy "$syy" --arg ehto "$ehto" --arg pr "$pr" --arg prod "$prod" --arg head "$head" \
+          --argjson lapsi "$issue" \
+        '{laji: $laji, luokka: $luokka, lapsi: $lapsi, viesti: $syy,
+          tiedot: {pr: ($pr | tonumber? // null), ehto: $ehto, prod_sha: $prod, head_sha: $head}}')" \
+        >/dev/null 2>&1 || true
+    fi
+  fi
+
+  case "$laji" in
+    vienti_onnistui) title="Kriittinen korjaus vietiin tuotantoon" ;;
+    vienti_epaonnistui) title="Kriittisen korjauksen vienti tuotantoon epäonnistui" ;;
+    *) title="Kriittisen korjauksen välitön vienti ohitettu" ;;
+  esac
+  body="**$title**
+
+- Ehto: \`${ehto:--}\`
+- Syy: $syy
+- Tuotannon commit ennen vientiä: \`${prod:--}\`
+- Viety commit: \`${head:--}\`"
+  case "$laji" in
+    vienti_epaonnistui) body="$body
+
+Vientiä ei yritetä uudelleen eikä peruta automaattisesti. Selvitä tilanne ja vie tarvittaessa käsin." ;;
+    vienti_ohitettu) body="$body
+
+Muutos odottaa tavallista, ihmisen käynnistämää vientiä." ;;
+  esac
+  _cd_gh api "repos/$or/issues/$pr/comments" -f body="$body" >/dev/null 2>&1 \
+    || _critical_deploy_log "PR #$pr: comment could not be posted"
+  return 0
+}
+
+# _cd_health <url> — poll until a 2xx or the deadline. rc 0 healthy.
+_cd_health() {
+  local url="$1" total interval deadline per now
+  total=$(_critical_deploy_num "${RUN_ISSUES_DEPLOY_HEALTH_TIMEOUT:-}" 300)
+  interval=$(_critical_deploy_num "${RUN_ISSUES_DEPLOY_HEALTH_INTERVAL:-}" 10)
+  deadline=$(( $(date +%s) + total ))
+  while :; do
+    now=$(date +%s)
+    per=$((deadline - now))
+    [ "$per" -gt 0 ] || return 1
+    [ "$per" -gt "$interval" ] && per="$interval"
+    curl -fsS -o /dev/null --max-time "$per" "$url" 2>/dev/null && return 0
+    now=$(date +%s)
+    [ $((now + interval)) -lt "$deadline" ] || return 1
+    sleep "$interval"
+  done
+}
+
+# critical_deploy_run <owner/repo> <repo-root> <pr> <issue> <merge-sha>
+# The whole flow for one merge, given a filled configuration. Always rc 0: the
+# deploy is reported, it never changes the merge outcome.
+critical_deploy_run() {
+  local or="$1" repo="$2" pr="$3" issue="$4" merge_sha="$5"
+  local marker res kind ehto syy prod head secs rc=0 out
+  case "$merge_sha" in ''|*[!0-9a-fA-F]*)
+    _critical_deploy_log "PR #$pr: merge commit unknown — no deploy decision"; return 0 ;;
+  esac
+  marker="${RUN_ISSUES_LOG_DIR:-$(default_log_dir)}/deploy/${or%%/*}__${or#*/}/pr-$pr-$merge_sha"
+  mkdir -p "$(dirname "$marker")" 2>/dev/null || true
+  if ! mkdir "$marker" 2>/dev/null; then
+    [ -d "$marker" ] || _critical_deploy_log "PR #$pr: idempotence marker could not be created — not deploying"
+    return 0
+  fi
+
+  if [ -n "${CD_MISSING:-}" ]; then
+    critical_deploy_record "$or" "$pr" "$issue" vienti_ohitettu huomio asetukset \
+      "vientiasetukset vajaat: $CD_MISSING" "" ""
+    return 0
+  fi
+
+  res=$(critical_deploy_evaluate "$or" "$repo" "$pr" "$issue" "$merge_sha")
+  kind="${res%% *}"
+  if [ "$kind" != OK ]; then
+    res="${res#SKIP }"
+    ehto="${res%% *}"; syy="${res#* }"
+    _critical_deploy_log "PR #$pr: deploy skipped ($ehto): $syy"
+    critical_deploy_record "$or" "$pr" "$issue" vienti_ohitettu huomio "$ehto" "$syy" "" ""
+    return 0
+  fi
+  res="${res#OK }"; prod="${res%% *}"; head="${res#* }"
+
+  secs=$(_critical_deploy_num "${RUN_ISSUES_DEPLOY_TIMEOUT:-}" 900)
+  _critical_deploy_log "PR #$pr: deploying $head (production $prod)"
+  out=$(_cd_bounded "$secs" "$repo" "$CD_COMMAND" \
+        RUN_ISSUES_DEPLOY_SHA="$head" RUN_ISSUES_DEPLOY_PR="$pr" </dev/null 2>&1) || rc=$?
+  # The command's output stays in the watcher's own log: it may hold secrets.
+  [ -n "$out" ] && printf '%s\n' "$out" | tail -n 20 | sed 's/^/  deploy> /' >&2
+  case "$rc" in
+    0) ;;
+    124|137) syy="vientikomento aikakatkaistiin (${secs}s)" ;;
+    125) syy="aikarajaa ei voi asettaa: timeout-ohjelma puuttuu" ;;
+    *) syy="vientikomento epäonnistui (rc $rc)" ;;
+  esac
+  if [ "$rc" -ne 0 ]; then
+    critical_deploy_record "$or" "$pr" "$issue" vienti_epaonnistui runnerin_poikkeama vienti "$syy" "$prod" "$head"
+    return 0
+  fi
+  if ! _cd_health "$CD_HEALTH_URL"; then
+    critical_deploy_record "$or" "$pr" "$issue" vienti_epaonnistui runnerin_poikkeama terveys \
+      "terveysosoite ei vastannut onnistuneesti aikarajan sisällä" "$prod" "$head"
+    return 0
+  fi
+  critical_deploy_record "$or" "$pr" "$issue" vienti_onnistui eteneminen "" \
+    "vienti ja terveystarkistus onnistuivat" "$prod" "$head"
+  return 0
+}
+
+# critical_deploy_maybe <repo-root> <owner/repo> <pr> <issue> [<merge-sha>]
+# The entry point both pr-watch trigger paths call. An unconfigured repo returns
+# before any gh call or disk write. An empty <owner/repo> is resolved from the
+# clone's origin; an empty <merge-sha> is read from the PR (REST).
+critical_deploy_maybe() {
+  local repo="$1" or="$2" pr="$3" issue="$4" merge_sha="${5-}" wl rc=0
+  wl=$(critical_deploy_watchlist)
+  [ -n "$wl" ] || return 0
+  critical_deploy_config "$wl" "$repo" || rc=$?
+  [ "$rc" -eq 1 ] && return 0
+  if [ -z "$or" ] && declare -F resolve_remote_to_owner_repo >/dev/null 2>&1; then
+    or=$(resolve_remote_to_owner_repo "$repo" origin 2>/dev/null || true)
+  fi
+  if [ -z "$or" ]; then
+    _critical_deploy_log "PR #$pr: owner/repo unknown — no deploy decision"; return 0
+  fi
+  if [ -z "$merge_sha" ]; then
+    merge_sha=$(_cd_gh api "repos/$or/pulls/$pr" --jq '.merge_commit_sha // empty' 2>/dev/null || true)
+  fi
+  critical_deploy_run "$or" "$repo" "$pr" "$issue" "$merge_sha"
+  return 0
+}

@@ -44,6 +44,16 @@
       "labels": ["auto-run"],
       "remotes": ["origin"],
       "review_guide_interval_days": 0
+    },
+    {
+      "_comment": "Critical-deploy form (issue #506): pr-watch deploys a merged critical fix to production at once, but only when the issue carries deploy_immediate_label added by a HUMAN (not the runner's or an App's login) and every commit between production and the default branch comes from a PR whose issues carry that same human-added label. All four keys are needed; with none of them nothing is deployed, with only some a huomio event is recorded. deploy_command runs with RUN_ISSUES_DEPLOY_SHA set to the checked default-branch commit. A failed deploy is not retried or rolled back. See docs/env-reference.md.",
+      "path": "/Users/<you>/Projects/<deployed-repo>",
+      "labels": ["auto-run"],
+      "remotes": ["origin"],
+      "deploy_command": "<deploy command>",
+      "deploy_health_url": "https://<production-host>/health",
+      "deploy_production_commit_command": "<command printing the deployed commit sha>",
+      "deploy_immediate_label": "<critical-label>"
     }
   ]
 }

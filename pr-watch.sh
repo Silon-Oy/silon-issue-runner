@@ -310,6 +310,10 @@ machine_env_capture
 source_machine_env
 # shellcheck source=lib/github-app-auth.sh
 . "$SCRIPT_DIR/lib/github-app-auth.sh"
+# shellcheck source=lib/critical-deploy.sh
+# Immediate production deploy of a critical fix after its merge (issue #506).
+# Opt-in per repo through the watchlist's deploy_* keys; functions only.
+. "$SCRIPT_DIR/lib/critical-deploy.sh"
 
 PR_WATCH_AUTO="${PR_WATCH_AUTO:-0}"
 PR_WATCH_ENABLE_CONFLICT_RESOLUTION="${PR_WATCH_ENABLE_CONFLICT_RESOLUTION:-0}"
@@ -609,6 +613,20 @@ scan_candidates() {
   done
 }
 
+# _pw_critical_deploy <pr-number> <issue-number> — the post-merge critical deploy
+# (issue #506), from either trigger: the watcher's own merge (P8c) or the first
+# SKIP_CLOSED of a PR merged by any other route (§5.6: bound to the state, not
+# to the act). The module is a silent no-op for a repo without the watchlist's
+# deploy_* keys, and its idempotence marker keeps the two paths from deploying
+# one merge twice. Never changes the watcher's exit code.
+_pw_critical_deploy() {
+  local or="$PR_OWNER_REPO"
+  if [ -z "$or" ]; then
+    or=$(resolve_remote_to_owner_repo "$REPO_ROOT" "$PR_ROUTE_REMOTE" 2>/dev/null || true)
+  fi
+  critical_deploy_maybe "$REPO_ROOT" "$or" "$1" "${2:-}" "" || true
+}
+
 # ----- watch_one: P2..P9 for a single PR ----------------------------------
 # Args: <pr-number> [<run-id>]
 watch_one() {
@@ -862,6 +880,18 @@ watch_one() {
       # repeated SKIP_CLOSED (emit_events=0). All other skips are logged.
       [ "$emit_events" = 1 ] && [ -n "$run_dir" ] && [ -d "$run_dir" ] && \
         _pw_state_event "$run_dir" "pr_watch_skipped" "pr=$pr_num" "reason=$decision"
+      # The FIRST sight of a PR merged by another route (web UI, another
+      # machine, a hand-run gh pr merge) triggers the same critical deploy as
+      # the watcher's own merge (issue #506) — only for a run of this host, the
+      # machine whose watchlist configures it.
+      if [ "$decision" = "SKIP_CLOSED" ] && [ "$emit_events" = 1 ] \
+         && [ "$(jq -r '.state // empty' <<<"$pr_json" 2>/dev/null)" = "MERGED" ]; then
+        local closed_host=""
+        [ -n "$rid" ] && closed_host=$(run_field "$rid" '.host')
+        if [ -z "$closed_host" ] || [ "$closed_host" = "$THIS_HOST" ]; then
+          _pw_critical_deploy "$pr_num" "$issue_num"
+        fi
+      fi
       _release
       return 4
       ;;
@@ -1059,6 +1089,11 @@ watch_one() {
   # (cross-machine runs return early below). Best-effort: a failure here never
   # changes the merge outcome.
   maybe_close_linked_issue "$pr_num" "$issue_num" "$pr_json" "$run_dir"
+
+  # ----- P8c: Critical deploy (issue #506) --------------------------------
+  # Opt-in per repo; reported, never changes the merge outcome. Before the P9
+  # host gate and under the lock: the deploy command's timeout bounds the wait.
+  _pw_critical_deploy "$pr_num" "$issue_num"
 
   # ----- P9: Cleanup (host gate; decision 4) ------------------------------
   local run_host=""

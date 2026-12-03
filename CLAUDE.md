@@ -454,6 +454,7 @@ virhe.** Tämä on koko listan kantava sääntö.
 | Laatuauditoinnin ajastus | `quality_audit_interval_days`: sama ketju | repoa ei auditoida |
 | Riippuvuusskannauksen ajastus | `dependency_scan_interval_days`: sama ketju | skannerit vain auditoinnin mukana |
 | Riippuvuuslöydösten merge-label | oletus päällä; `dependency_auto_merge`: sama ketju | poimittava riippuvuuspäivitys odottaa käsin mergeä |
+| Kriittisen korjauksen välitön vienti | watchlistin `deploy_*`-avaimet | mitään ei viedä |
 | `REVIEW.md`-ehdotukset (`review-guide`) | oletus päällä, 7 vrk; `review_guide_interval_days: 0`: sama ketju | repo ei saa katselmointiohjetta; ehdotusta ei mergetä koskaan automaattisesti |
 
 Viisi sääntöä, jotka eivät näy taulukosta:
