@@ -593,6 +593,37 @@ sitä kenellekään. Ilmoituskuluttaja tekee sen: kun koneen `poller.env` nimeä
 - **Rajaus.** Ilmoitukset koskevat jokaista epiciä, jonka lokia poller kirjoittaa. Kerran
   päivässä lähtevään koosteeseen (`status-digest.sh`) ei kosketa.
 
+### 4.7 Valvontaraportti (#510)
+
+Kun valvottu epic sulkeutuu, poller kirjoittaa epicille yhden kommentin, josta näkee, kulkiko
+epic läpi ilman ihmistä (`lib/epic-report.sh`). Raportti ei päätä eikä käynnistä mitään.
+
+- **Laukaisu on tila, ei teko.** Epic saa raportin, kun GitHub vahvistaa sen tilaksi `CLOSED` ja
+  sillä on valvontatila (`<…>.supervise.json`, säilyy labelin poiston jälkeen). Ihmisen,
+  valvonnan ja GitHubin itsensä sulkema epic raportoidaan samoin. Pelkkä `epic`-labelin poisto
+  ei ole sulku, eikä valvomaton epic saa raporttia.
+- **Mittarit.** Kokonaiskesto ensimmäisestä poiminnasta sulkuun. Jokaisen PR:n odotus
+  mergevalmiista mergeen: loki kirjaa mergevalmiuden alun tapahtumana `pr_mergevalmis`, ja
+  raportti parittaa sen `pr_mergetty`-tapahtuman kanssa pollerin kierroksen tarkkuudella.
+  Ihmisen väliintulot: vastaukset tarkennuskysymyksiin, käsin tehdyt sulut ja labelimuutokset
+  ensimmäisestä poiminnasta lähtien. Automaattiset toimet peruttavuusluokittain lokin
+  `tiedot.peruttavuus`-kentästä. Runnerin poikkeamat (`runnerin_poikkeama`).
+- **Kuka on ihminen.** Tekijän luokittelee sama sääntö kuin valvonnan kytkimen
+  (`_epic_supervise_actor_verdict`): kirjoitusoikeus ja ei botti. Runnerin omat kirjoitukset
+  eivät ole väliintuloja: claim-label, lisätty `needs-human`, commitin tai PR:n sulku ja
+  valvonnan lokiin kirjaama sulku jätetään pois. **Rajoitus:** henkilökohtaisen tilin tilassa
+  runner kirjoittaa ihmisen tunnuksella, joten muut runnerin kirjoitukset lasketaan
+  väliintuloiksi. App-tilassa erottelu on tarkka.
+- **Kerran ja fail-closed.** Marker `<!-- run-issues:epic-report -->` epicin kommenteissa
+  tarkoittaa, että raportti on jo kirjoitettu. Kommenttien, tapahtumien tai lokin lukuvirhe ei
+  kirjoita mitään, ja seuraava tikki yrittää uudelleen. Tekijä, jonka oikeutta ei voi lukea,
+  lykkää raporttia, kunnes lykkäyksiä on kertynyt `EPIC_REPORT_MAX_DEFERS`; sen jälkeen raportti
+  julkaistaan ja tunnistamattomat toimet lasketaan erikseen.
+- **Poikkeamaissuet.** Kun `RUN_ISSUES_RUNNER_DEFECT_REPO` on asetettu, jokaisesta
+  poikkeamasta tehdään issue siihen repoon `runner-anomaly`-labelilla. Sormenjälki on laji ja
+  viesti ilman numeroita, joten sama poikkeama toisessa lapsessa tai epicissä on sama issue.
+  Issue ei saa koskaan poimintalabelia.
+
 ## 5. `/issue-runner:run-epic`-komennon UX
 
 ### 5.1 Syöte
