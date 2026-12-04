@@ -22,6 +22,8 @@
 #                                   -> vienti_epaonnistui ehto=tuotannon_commit
 #   xii  the same merge twice       -> one deploy command run
 #   xiii epic child                 -> the event also reaches the epic log
+#   xv   merge commit unreadable / marker not creatable
+#                                   -> huomio ehto=mergen_commit / merkki
 # plus the pr-watch triggers: a PR found MERGED (SKIP_CLOSED) and the watcher's
 # own merge each call the deploy once, and a repeat tick does not.
 #
@@ -291,6 +293,15 @@ setup; run_deploy; run_deploy "$M1"
 if [ "$(deploys)" = 1 ] && [ "$(grep -c . "$FIX/logs/deploy/o__r.jsonl")" = 1 ]; then
   ok "xii  same merge twice -> one deploy, one record"; else bad "xii  deploys=$(deploys)"; fi
 
+# --- xv: no merge commit / no marker -----------------------------------------
+# Both triggers fire once per merge, so a skip that is only logged would never
+# be seen: each is recorded as a huomio and a PR comment.
+setup; rm "$FIX/pull-10.json"; run_deploy
+expect "xv   merge commit unreadable -> huomio" vienti_ohitettu huomio mergen_commit 0
+setup; mkdir -p "$FIX/logs/deploy"; : > "$FIX/logs/deploy/o__r"; run_deploy
+expect "xv   marker cannot be created -> huomio" vienti_ohitettu huomio merkki 0
+if [ -s "$FIX/comments.log" ]; then ok "xv   marker failure reaches the PR"; else bad "xv   no PR comment on marker failure"; fi
+
 # --- xiii: epic child -------------------------------------------------------
 setup
 echo '{"number":99,"repository_url":"https://api.github.com/repos/o/r","labels":[{"name":"epic"}]}' > "$FIX/parent-5.json"
@@ -306,13 +317,16 @@ if [ ! -e "$FIX/logs/epic-events" ] && [ "$(last_field laji)" = vienti_onnistui 
 
 # --- pr-watch triggers ------------------------------------------------------
 # pr_watch_case <name> <pr-state> <expected-deploys-after-two-ticks>
+#   [<final-status> <blocked-reason> <extra-label>] — default: completed, no label
 pr_watch_case() {
-  local name="$1" state="$2" want="$3" rid rd
+  local name="$1" state="$2" want="$3" fin="${4:-completed}" why="${5:-}" extra="${6:-}" rid rd lbl
+  lbl='{"name":"auto-merge"}'
+  [ -n "$extra" ] && lbl="$lbl,{\"name\":\"$extra\"}"
   setup
   git -C "$REPO" init -q
   cat > "$FIX/pr-view.json" <<JSON
 {"state":"$state","isDraft":false,"mergeable":"MERGEABLE","mergeStateStatus":"CLEAN",
- "labels":[{"name":"auto-merge"}],"statusCheckRollup":[],"headRefName":"feature/x",
+ "labels":[$lbl],"statusCheckRollup":[],"headRefName":"feature/x",
  "headRefOid":"$M1","baseRefName":"main","files":[]}
 JSON
   rid="20261201-0000-issue-5"; rd="$REPO/.claude/run-issues/$rid"
@@ -320,7 +334,7 @@ JSON
     state_init "$rd" "$rid" "$REPO" 5
     state_set "$rd" pr_url "https://github.com/o/r/pull/10"
     state_set "$rd" owner_repo "o/r"
-    state_finalize "$rd" completed ) >/dev/null 2>&1
+    if [ -n "$why" ]; then state_finalize "$rd" "$fin" "$why"; else state_finalize "$rd" "$fin"; fi ) >/dev/null 2>&1
   for _ in 1 2; do
     ( export RUN_ISSUES_LOCK_ROOT="$FIX/locks"
       "$ROOT/pr-watch.sh" "$REPO" 10 >>"$FIX/stderr.log" 2>&1 ) || true
@@ -333,6 +347,10 @@ JSON
 }
 pr_watch_case "pr-watch: PR merged elsewhere (SKIP_CLOSED/MERGED) -> one deploy" MERGED 1
 pr_watch_case "pr-watch: the watcher's own merge -> one deploy" OPEN 1
+# A held PR (needs-human handover) that a human merged without removing the
+# label: the hold is for open PRs only, so the merge is still decided.
+pr_watch_case "pr-watch: held PR merged by a human with needs-human on -> one deploy" \
+  MERGED 1 blocked ci_repair_failed_pr_10 needs-human
 
 # single-rule: the conditions live in one function, both paths reach it.
 if [ "$(grep -c 'critical_deploy_maybe' "$ROOT/pr-watch.sh")" -ge 1 ] \

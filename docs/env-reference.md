@@ -440,7 +440,11 @@ on käyttöönoton edellytys.
 `huomio`), epicin lapsella lisäksi epicin tapahtumaloki, sekä PR-kommentti. Vientikomennon
 tuloste menee vain vahdin omaan lokiin. Merkki
 `${RUN_ISSUES_LOG_DIR}/deploy/<owner>__<repo>/pr-<N>-<merge-sha>` luodaan ennen arviointia;
-epäonnistunutta vientiä ei yritetä uudelleen eikä peruta. Ilman `timeout`/`gtimeout`-ohjelmaa ei viedä.
+epäonnistunutta vientiä ei yritetä uudelleen eikä peruta. Jos mergen commitia ei saada luettua
+tai merkkiä ei voi luoda, vientiä ei tehdä, ja siitä kirjataan `huomio` (ehto `mergen_commit`
+tai `merkki`). Pollerin `scan_finished` odottaa purussa viennin päätöstä vain ajolta, jonka PR:n
+vahti vielä lukee (valmis ajo tai `needs-human`-luovutus). Vahdin pidätys koskee vain avointa
+PR:ää, joten ihmisen labelia poistamatta mergeämä PR luokitellaan ja ajo puretaan. Ilman `timeout`/`gtimeout`-ohjelmaa ei viedä.
 
 | Muuttuja | Oletus | Vaikutus |
 |---|---|---|

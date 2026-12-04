@@ -60,7 +60,7 @@ declare -F json_line_append >/dev/null 2>&1 || . "$_CRITICAL_DEPLOY_LIB_DIR/tick
 declare -F epic_log_append >/dev/null 2>&1 || . "$_CRITICAL_DEPLOY_LIB_DIR/epic-log.sh"
 declare -F runner_branch_issue >/dev/null 2>&1 || . "$_CRITICAL_DEPLOY_LIB_DIR/runner-pr.sh"
 declare -F _epic_supervise_actor_verdict >/dev/null 2>&1 || . "$_CRITICAL_DEPLOY_LIB_DIR/epic-supervise.sh"
-declare -F pr_last_decision >/dev/null 2>&1 || . "$_CRITICAL_DEPLOY_LIB_DIR/pr-watch-lib.sh"
+declare -F pr_watch_revisits >/dev/null 2>&1 || . "$_CRITICAL_DEPLOY_LIB_DIR/pr-watch-lib.sh"
 
 # The watchlist keys, in the order a partial configuration names the missing ones.
 CRITICAL_DEPLOY_KEYS="deploy_command deploy_health_url deploy_production_commit_command deploy_immediate_label"
@@ -435,13 +435,22 @@ _cd_health() {
 critical_deploy_run() {
   local or="$1" repo="$2" pr="$3" issue="$4" merge_sha="$5"
   local marker res kind ehto syy prod head secs rc=0 out
+  # Both triggers fire once per merge (the watcher's own merge, the first
+  # SKIP_CLOSED), so a skip recorded here without a marker is not repeated —
+  # and a skip that is only logged would never be seen at all.
   case "$merge_sha" in ''|*[!0-9a-fA-F]*)
-    _critical_deploy_log "PR #$pr: merge commit unknown — no deploy decision"; return 0 ;;
+    _critical_deploy_log "PR #$pr: merge commit unknown — not deploying"
+    critical_deploy_record "$or" "$pr" "$issue" vienti_ohitettu huomio mergen_commit \
+      "mergen commitia ei saatu luettua GitHubista" "" ""
+    return 0 ;;
   esac
   marker="${RUN_ISSUES_LOG_DIR:-$(default_log_dir)}/deploy/${or%%/*}__${or#*/}/pr-$pr-$merge_sha"
   mkdir -p "$(dirname "$marker")" 2>/dev/null || true
   if ! mkdir "$marker" 2>/dev/null; then
-    [ -d "$marker" ] || _critical_deploy_log "PR #$pr: idempotence marker could not be created — not deploying"
+    [ -d "$marker" ] && return 0
+    _critical_deploy_log "PR #$pr: idempotence marker could not be created — not deploying"
+    critical_deploy_record "$or" "$pr" "$issue" vienti_ohitettu huomio merkki \
+      "viennin kertakäyttömerkkiä ei voitu luoda, joten vientiä ei tehty" "" "$merge_sha"
     return 0
   fi
 
@@ -520,10 +529,17 @@ _cd_sha_eq() {
 # the PR closed (no SKIP_CLOSED classification in the run's state.jsonl). The
 # poller's scan_finished holds the teardown on it, because the decision is made
 # on the watcher's first SKIP_CLOSED and a torn-down run is never seen again
-# (issue #506). Local reads only; an unconfigured repo is never pending.
+# (issue #506). Only a run the watcher revisits (pr_watch_revisits: completed
+# or a needs-human handover) can be pending: any other finalised run is never
+# classified again, so holding it would keep its worktree and branch forever
+# for a decision nobody makes. Local reads only; an unconfigured repo is never
+# pending.
 critical_deploy_pending() {
-  local repo="$1" or="${2-}" pr="$3" rd="$4" wl rc=0 m
+  local repo="$1" or="${2-}" pr="$3" rd="$4" wl rc=0 m st why
   [ -n "$pr" ] || return 1
+  st=$(jq -r '.status // ""' "$rd/run.json" 2>/dev/null) || st=""
+  why=$(jq -r '.blocked_reason // ""' "$rd/run.json" 2>/dev/null) || why=""
+  pr_watch_revisits "$st" "$why" || return 1
   wl=$(critical_deploy_watchlist)
   [ -n "$wl" ] || return 1
   critical_deploy_config "$wl" "$repo" || rc=$?

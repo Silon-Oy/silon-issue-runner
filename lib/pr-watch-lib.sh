@@ -410,6 +410,34 @@ pr_last_decision() {
         2>/dev/null || true
 }
 
+# pr_watch_handover <status> <blocked-reason> — rc 0 for a run the watcher
+# handed to a human with the needs-human hold: a CI-repair handover
+# (blocked/ci_repair_failed*), a merge-gate hold (blocked/*_gate_failed*), a
+# repeated merge refusal (blocked/merge_failed*) or a conflict handover
+# (pr_conflicted/ci_red_after_resolution* | rebase_conflict*). The ONE list:
+# the watcher's scan re-emits exactly these finalised runs, its hold gate holds
+# them while needs-human is on an open PR, and the poller's critical-deploy
+# teardown hold (critical_deploy_pending) waits only for runs the watcher will
+# revisit. Pure, no reads.
+pr_watch_handover() {
+  case "${1-}" in
+    blocked)
+      case "${2-}" in ci_repair_failed*|*_gate_failed*|merge_failed*) return 0 ;; esac ;;
+    pr_conflicted)
+      case "${2-}" in ci_red_after_resolution*|rebase_conflict*) return 0 ;; esac ;;
+  esac
+  return 1
+}
+
+# pr_watch_revisits <status> <blocked-reason> — rc 0 when the watcher's scan
+# reads this finalised run's PR again on a later tick: a completed run or a
+# handover (pr_watch_handover). Any other finalised run (stalled, bootstrap
+# failure, …) is never re-read, so nothing waits for its classification.
+pr_watch_revisits() {
+  [ "${1-}" = completed ] && return 0
+  pr_watch_handover "${1-}" "${2-}"
+}
+
 # pr_skip_is_repeat <state-jsonl> <reason> <head-sha> — rc 0 when the LAST line
 # of state.jsonl is a pr_watch_skipped event with this reason on this head, i.e.
 # this tick would only write down again what the previous tick already wrote.

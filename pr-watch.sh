@@ -572,25 +572,13 @@ scan_candidates() {
           continue
         fi
         ;;
-      blocked)
+      blocked|pr_conflicted)
+        # Handovers only (pr_watch_handover, the one list): *_gate_failed* (a
+        # merge-gate hold, issue #334), merge_failed* (the repeated-refusal
+        # hold), ci_repair_failed* (#45) and the conflict path's two reasons
+        # (#276) — each re-armed once a human removes needs-human.
         reason=$(run_field "$rid" '.blocked_reason')
-        case "$reason" in
-          # *_gate_failed*: a merge-gate hold (issue #334), and merge_failed*:
-          # the repeated-refusal hold — both re-armed like the CI-repair
-          # handover once a human removes needs-human.
-          ci_repair_failed*|*_gate_failed*|merge_failed*) : ;;
-          *) continue ;;
-        esac
-        ;;
-      pr_conflicted)
-        # Symptom B (issue #276): the conflict path finalizes to pr_conflicted
-        # with exactly these two reasons; re-emit them so a since-mergeable PR is
-        # not stranded. Any other reason (there is none today) stays out.
-        reason=$(run_field "$rid" '.blocked_reason')
-        case "$reason" in
-          ci_red_after_resolution*|rebase_conflict*) : ;;
-          *) continue ;;
-        esac
+        pr_watch_handover "$status" "$reason" || continue
         ;;
       *) continue ;;
     esac
@@ -722,34 +710,39 @@ watch_one() {
   # comment on every poll (§5.6, §5.7). Once a human removes it (as the handover
   # comment instructs), the run is re-armed and falls through to the normal
   # decision: it merges if CI has since gone green / the branch is mergeable, or
-  # is re-attempted/re-handed-over otherwise. The reason patterns uniquely
-  # identify the handover states (blocked/ci_repair_failed*, pr_conflicted/
-  # ci_red_after_resolution*, pr_conflicted/rebase_conflict*), so gating on the
-  # reason alone is sufficient.
+  # is re-attempted/re-handed-over otherwise. Which finalised runs are
+  # handovers is pr_watch_handover's one list (lib/pr-watch-lib.sh), the same
+  # one scan_candidates re-emits.
   #
   # The hold is logged and recorded ONCE per head, not on every poll (§5.7): the
   # watcher still has to read the PR each tick to see the label go, but an
   # identical skip line + state.jsonl event every 300 s told nobody anything
   # (measured: 945 such lines in three and a half days on one machine).
-  local rearmed=0
-  case "$run_blocked_reason" in
-    ci_repair_failed*|ci_red_after_resolution*|rebase_conflict*|*_gate_failed*|merge_failed*)
-      if pr_has_label "$pr_json" needs-human; then
-        TICK_HELD=$((TICK_HELD + 1))
-        if [ -n "$run_dir" ] && [ -d "$run_dir" ] \
-           && pr_skip_is_repeat "$run_dir/state.jsonl" needs_human_held "$head_sha"; then
-          : # already logged and recorded for this head
-        else
-          log "PR #$pr_num held by needs-human (automation handover) — skipping until a human removes the label"
-          [ -n "$run_dir" ] && [ -d "$run_dir" ] && \
-            _pw_state_event "$run_dir" "pr_watch_skipped" "pr=$pr_num" "reason=needs_human_held" "head=$head_sha"
-        fi
-        _release
-        return 4
+  #
+  # The hold applies to an OPEN PR only. A human may merge or close a held PR
+  # without removing the label; holding it then would keep the PR from ever
+  # being classified SKIP_CLOSED, so the post-merge critical deploy (issue #506)
+  # would never be decided and the poller's teardown, which waits for that
+  # decision, would keep the run's worktree and branch forever. A closed PR has
+  # nothing to keep hands off, so it falls through to pr_decide (SKIP_CLOSED).
+  local rearmed=0 pr_state
+  pr_state=$(jq -r '.state // empty' <<<"$pr_json" 2>/dev/null || true)
+  if [ "$pr_state" = OPEN ] && pr_watch_handover "$run_status" "$run_blocked_reason"; then
+    if pr_has_label "$pr_json" needs-human; then
+      TICK_HELD=$((TICK_HELD + 1))
+      if [ -n "$run_dir" ] && [ -d "$run_dir" ] \
+         && pr_skip_is_repeat "$run_dir/state.jsonl" needs_human_held "$head_sha"; then
+        : # already logged and recorded for this head
+      else
+        log "PR #$pr_num held by needs-human (automation handover) — skipping until a human removes the label"
+        [ -n "$run_dir" ] && [ -d "$run_dir" ] && \
+          _pw_state_event "$run_dir" "pr_watch_skipped" "pr=$pr_num" "reason=needs_human_held" "head=$head_sha"
       fi
-      rearmed=1
-      ;;
-  esac
+      _release
+      return 4
+    fi
+    rearmed=1
+  fi
 
   local decision
   decision=$(pr_decide "$pr_json" "$PR_WATCH_ENABLE_CONFLICT_RESOLUTION" "$PR_WATCH_MERGE_LABEL" "$PR_WATCH_ENABLE_CI_REPAIR")

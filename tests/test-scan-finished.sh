@@ -351,6 +351,17 @@ expect_nosel "$OUT8" 91 "G6: a second undecided run is held"
 mkdir -p "$RUN_ISSUES_LOG_DIR/deploy/acme__widget/pr-191-abcdef1"
 OUT8=$(scan_finished "$DEP" "" acme/widget 2>/dev/null)
 expect_sel "$OUT8" 91 "G6: a deploy decision marker => released"
+# Only a run the watcher revisits can wait for its decision: a blocked run that
+# is not a needs-human handover is never classified again, so holding it would
+# keep its worktree and branch forever.
+RD92=$(mk_run 92 blocked test-host 192 - a "$DEP")
+state_finalize "$RD92" blocked stalled_in_review
+OUT8=$(scan_finished "$DEP" "" acme/widget 2>/dev/null)
+expect_sel "$OUT8" 92 "G6: a run the watcher never revisits is not held"
+RD93=$(mk_run 93 blocked test-host 193 - a "$DEP")
+state_finalize "$RD93" blocked ci_repair_failed_pr_193
+OUT8=$(scan_finished "$DEP" "" acme/widget 2>/dev/null)
+expect_nosel "$OUT8" 93 "G6: a needs-human handover awaits the watcher's decision"
 rm -f "$RUN_ISSUES_WATCHLIST"
 
 echo "----------------------------------------"

@@ -289,6 +289,58 @@ grep -q '"event":"pr_watch_skipped".*needs_human_held' "$RD/state.jsonl" || { ec
 rm -rf "$WORK_G"
 
 # ===========================================================================
+# Scenario G2 — a held PR a human MERGED without removing needs-human is not
+# held: the hold is for an open PR only. The watcher classifies it SKIP_CLOSED,
+# which the poller's critical-deploy teardown hold (G6, issue #506) waits for;
+# held here, the run's worktree and branch would be kept forever.
+# ===========================================================================
+echo "=== scenario G2: merged PR with needs-human is classified, not held ==="
+FAIL_G2=0
+WORK_G2=$(mktemp -d -t prwatch-recov-G2.XXXXXX)
+read -r REPO WT ORIGIN <<<"$(build_repo "$WORK_G2")"
+RD=$(seed_run "$REPO" "$WT" "20260601-1750-issue-56" "56" "566" "blocked" "ci_repair_failed_pr_566")
+
+BIN="$WORK_G2/bin"; mkdir -p "$BIN"
+cat > "$BIN/gh" <<SH
+#!/usr/bin/env bash
+case "\$1" in
+  api) exit 0 ;;
+esac
+case "\$1 \$2" in
+  "pr view")   cat <<'JSON'
+{"state":"MERGED","isDraft":false,"mergeable":"UNKNOWN","mergeStateStatus":"UNKNOWN",
+ "labels":[{"name":"auto-merge"},{"name":"needs-human"}],
+ "statusCheckRollup":[],"headRefName":"feature/x","headRefOid":"abc1234","baseRefName":"main"}
+JSON
+    ;;
+  "pr comment") cat > /dev/null; touch "$WORK_G2/comment_called" ;;
+  "pr merge")  touch "$WORK_G2/merge_called" ;;
+  *) exit 0 ;;
+esac
+SH
+chmod +x "$BIN/gh"
+
+set +e
+OUT=$( PATH="$BIN:$PATH" \
+  RUN_ISSUES_LOCK_ROOT="$WORK_G2/locks" \
+  PR_WATCH_ENABLE_CI_REPAIR=1 \
+  "$PRWATCH" "$REPO" 566 2>&1 )
+RC=$?
+set -e
+echo "$OUT" | sed 's/^/G2| /'
+echo "G2| (rc=$RC)"
+
+[ "$RC" = "4" ] || { echo "FAIL G2: expected rc 4 (skip), got $RC"; FAIL_G2=1; }
+echo "$OUT" | grep -q "held by needs-human" && { echo "FAIL G2: a merged PR was held"; FAIL_G2=1; }
+echo "$OUT" | grep -q "classified: SKIP_CLOSED" || { echo "FAIL G2: not classified SKIP_CLOSED"; FAIL_G2=1; }
+grep -q '"event":"pr_classified".*SKIP_CLOSED' "$RD/state.jsonl" || { echo "FAIL G2: SKIP_CLOSED not recorded"; FAIL_G2=1; }
+[ ! -f "$WORK_G2/merge_called" ] || { echo "FAIL G2: merge attempted on a merged PR"; FAIL_G2=1; }
+[ ! -f "$WORK_G2/comment_called" ] || { echo "FAIL G2: commented on a merged PR"; FAIL_G2=1; }
+[ "$FAIL_G2" = "0" ] && echo "PASS G2: merged held PR is classified SKIP_CLOSED, not held"
+[ "$FAIL_G2" = "0" ] || FAIL=1
+rm -rf "$WORK_G2"
+
+# ===========================================================================
 # Scenario H — needs-human removed + CI now green => the blocked run is re-armed
 # and MERGES (issue #45 B: the core "permanently stuck" fault). This is the exact
 # state the report describes: CLEAN / SUCCESS / auto-merge / no needs-human.
