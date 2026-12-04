@@ -372,6 +372,49 @@ check "V4 stale review logged once as waiting" "$(count_kind valvonta_odottaa_ka
 check "V4 the waiting line names the stale round" \
   "$(jq -r 'select(.laji == "valvonta_odottaa_katselmusta") | .tiedot.katselmus' "$LOG")" "stale"
 
+# #540: the round state the poller and epic-review.sh act on, for the epic JSON
+# the supervision reads, and the current child set.
+round_state_of() { # <ref>...
+  local f; f="$(mktemp "$TMPDIR/rs.XXXXXX")"; printf '%s' "$GH_EPIC_VIEW_JSON" > "$f"
+  bash -c '. "$1/lib/epic.sh"; set +e; epic_review_round_state "$2" "$3"' _ "$HERE/.." "$f" "$(fp_of "$@")"
+  rm -f "$f"
+}
+
+# V7 (#540): round 1 met for {#1,#2}; #3 was added and closed => the gate waits
+# (stale) AND the round state names round 2 due — a review is coming, not a dead
+# end. Round 2 met for the new set => the supervision closes the epic.
+reset
+review "" 1 criteria_met o/r#1 o/r#2
+REVIEW_JSON_R1="$GH_EPIC_VIEW_JSON"
+doc "$(child 1 closed)
+$(child 2 closed)
+$(child 3 closed)" ""
+tick; tick
+check "V7 met for the old set => no close" "$(closes 100)" "0"
+check "V7 the round state names round 2 due" "$(round_state_of o/r#1 o/r#2 o/r#3)" "due 2"
+check "V7 no capped line while a round is due" "$(count_kind valvonta_katselmus_kierrokset_taynna)" "0"
+review "" 2 criteria_met o/r#1 o/r#2 o/r#3
+GH_EPIC_VIEW_JSON="$(jq -c --argjson r1 "$REVIEW_JSON_R1" '.comments = $r1.comments + .comments' <<<"$GH_EPIC_VIEW_JSON")"
+export GH_EPIC_VIEW_JSON
+tick
+check "V7 round 2 met for the new set => closed" "$(closes 100)" "1"
+
+# V8 (#540): the same at the round cap (ROUNDS=1) => no round can run, so the
+# wait is a huomio (the notifier sends it), logged once over two ticks.
+reset
+review "" 1 criteria_met o/r#1 o/r#2
+doc "$(child 1 closed)
+$(child 2 closed)
+$(child 3 closed)" ""
+export RUN_ISSUES_EPIC_REVIEW_ROUNDS=1
+tick; tick; tick
+check "V8 cap full, set changed => no close" "$(closes 100)" "0"
+check "V8 capped logged exactly once" "$(count_kind valvonta_katselmus_kierrokset_taynna)" "1"
+check "V8 the capped line is huomio" \
+  "$(jq -r 'select(.laji == "valvonta_katselmus_kierrokset_taynna") | .luokka' "$LOG")" "huomio"
+check "V8 no eteneminen waiting line instead" "$(count_kind valvonta_odottaa_katselmusta)" "0"
+unset RUN_ISSUES_EPIC_REVIEW_ROUNDS
+
 reset
 review "" 1 criteria_met o/r#1
 GH_EPIC_VIEW_FAIL=1; export GH_EPIC_VIEW_FAIL
