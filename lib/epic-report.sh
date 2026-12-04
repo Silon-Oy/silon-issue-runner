@@ -21,9 +21,12 @@
 #   - per merged PR: the FIRST pr_mergevalmis of that PR → its pr_mergetty, at
 #     tick resolution; a PR whose merge-ready start the log never saw is "not
 #     measured";
-#   - automatic actions per reversibility class: the valvonta_* lines' own
-#     tiedot.peruttavuus (lib/epic-supervise.sh's table is the one source),
-#     failed actions apart;
+#   - automatic actions per reversibility class: every line whose
+#     tiedot.peruttavuus is one of the classes of lib/epic-supervise.sh's action
+#     table (the supervisor's valvonta_* lines and the critical deploy's
+#     vienti_* lines; epic_supervise_classes is the one source of the set, every
+#     class starts at 0, an unknown class is not counted); a line whose laji ends
+#     in _epaonnistui counts apart as failed;
 #   - the runnerin_poikkeama lines.
 # Human interventions are read from GitHub ONCE, at close: the events and the
 # comments of the epic and of every child in the log state — O(children) once
@@ -92,8 +95,8 @@ epic_report_is_supervised() {
   [ -f "$sp" ]
 }
 
-# _EPIC_REPORT_METRICS_JQ — pure. Input: the epic log's lines (jq -s). Arg
-# $closed_at (ISO). Output: {start, start_kind, closed_at, duration_s, prs[],
+# _EPIC_REPORT_METRICS_JQ — pure. Input: the epic log's lines (jq -s). Args
+# $closed_at (ISO) and $classes (JSON array, epic_supervise_classes). Output: {start, start_kind, closed_at, duration_s, prs[],
 # actions{}, failed{}, anomalies[], supervisor_closes[]}. Every field is picked
 # by name (allowlist-output): no other tiedot key reaches the report.
 _EPIC_REPORT_METRICS_JQ='
@@ -111,12 +114,11 @@ def t: (. // "") | (try fromdateiso8601 catch null);
           | {lapsi: $m.lapsi, pr_url: $m.tiedot.pr_url, merged_ts: $m.ts,
              ready_ts: ($r.ts // null),
              wait_s: (if $r == null then null else (($m.ts | t) - ($r.ts | t)) end)} ],
-   actions: (reduce ($L[] | select((.laji | startswith("valvonta_"))
-                                   and .laji != "valvonta_toimi_epaonnistui"
-                                   and ((.tiedot.peruttavuus // "") != "")))
-               as $a ({}; .[$a.tiedot.peruttavuus] += 1)),
-   failed: (reduce ($L[] | select(.laji == "valvonta_toimi_epaonnistui"
-                                  and ((.tiedot.peruttavuus // "") != "")))
+   actions: (reduce ($L[] | select(((.tiedot.peruttavuus // "") as $c | $classes | index([$c]))
+                                   and (((.laji // "") | endswith("_epaonnistui")) | not)))
+               as $a (reduce $classes[] as $c ({}; .[$c] = 0); .[$a.tiedot.peruttavuus] += 1)),
+   failed: (reduce ($L[] | select(((.tiedot.peruttavuus // "") as $c | $classes | index([$c]))
+                                  and ((.laji // "") | endswith("_epaonnistui"))))
                as $a ({}; .[$a.tiedot.peruttavuus] += 1)),
    anomalies: [ $L[] | select(.luokka == "runnerin_poikkeama")
                 | {seq, ts, laji, lapsi: (.lapsi // null),
@@ -131,7 +133,9 @@ def t: (. // "") | (try fromdateiso8601 catch null);
 epic_report_metrics() {
   local lf="$1" ca="$2"
   [ -s "$lf" ] || return 1
-  jq -sc --arg closed_at "$ca" "$_EPIC_REPORT_METRICS_JQ" "$lf" 2>/dev/null
+  local classes
+  classes="$(epic_supervise_classes)" || return 1
+  jq -sc --arg closed_at "$ca" --argjson classes "$classes" "$_EPIC_REPORT_METRICS_JQ" "$lf" 2>/dev/null
 }
 
 # _epic_report_activity <owner/repo> <n> <timeout-bin> <out-file> — the issue's
@@ -397,7 +401,7 @@ def dur: if . == null then "ei mitattu" else
         ["- Toimet, joiden tekijää ei voitu tunnistaa ihmiseksi tai automaatioksi: \($i.tunnistamatta)"]
       else [] end)
    + [ "", "### Automaattiset toimet peruttavuusluokittain", "" ]
-   + (if (($m.actions | length) + ($m.failed | length)) == 0 then ["Valvonta ei tehnyt automaattisia toimia."]
+   + (if (([$m.actions[]] | add // 0) + ($m.failed | length)) == 0 then ["Valvonta ei tehnyt automaattisia toimia."]
       else [ $m.actions | to_entries[] | "- \(.key): \(.value)" ]
            + [ $m.failed | to_entries[] | "- epäonnistuneet (\(.key)): \(.value)" ] end)
    + [ "", "### Runnerin poikkeamat: \($m.anomalies | length)", "" ]

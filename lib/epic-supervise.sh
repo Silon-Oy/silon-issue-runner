@@ -26,7 +26,13 @@
 #       event list means no supervision this tick.
 #   _EPIC_SUPERVISE_ACTIONS — THE table of actions, one row each:
 #       toimi <TAB> peruttavuus <TAB> condition-fn <TAB> action-fn
-#       Later issues add rows here; the driver iterates it unchanged.
+#       Later issues add rows here; the driver iterates it unchanged. A row
+#       whose condition and action are `-` is an action another path triggers
+#       (vie_tuotantoon: pr-watch's lib/critical-deploy.sh, bound to a merge);
+#       the driver skips it, but its class is still read from this table.
+#   epic_supervise_action_class <toimi> — the row's reversibility class.
+#   epic_supervise_classes — every class in the table, as a sorted JSON array
+#       (the report's class set: lib/epic-report.sh).
 #
 # Server-state guard: every action needs an observation the log made from a
 # successful GitHub read on two consecutive ticks (the log's `emitted`), or — for
@@ -66,10 +72,29 @@ _EPIC_SUPERVISE_MAX_RESTARTS=2
 # context object {log, snap, sup, gate} on stdin and prints one target object per line:
 # {key, lapsi?, viesti, tiedot, ...action args}. An action gets
 # <owner/repo> <epic> <target-json> <timeout-bin>, returns 0 when done and
-# prints the reason when it fails.
+# prints the reason when it fails. `-` in both: triggered elsewhere, never by the
+# driver (see the header).
 _EPIC_SUPERVISE_ACTIONS="sulje_lapsi	peruttava	_epic_supervise_when_close_child	_epic_supervise_close_child
 kaynnista_uudelleen	peruttava	_epic_supervise_when_restart	_epic_supervise_restart
-sulje_epic	peruuttamaton	_epic_supervise_when_close_epic	_epic_supervise_close_epic"
+sulje_epic	peruuttamaton	_epic_supervise_when_close_epic	_epic_supervise_close_epic
+vie_tuotantoon	peruuttamaton	-	-"
+
+# epic_supervise_action_class <toimi> — print the action's reversibility class;
+# rc 1 for an action the table does not name.
+epic_supervise_action_class() {
+  local toimi pr rest
+  while IFS=$'\t' read -r toimi pr rest; do
+    [ "$toimi" = "$1" ] && [ -n "$pr" ] && { printf '%s' "$pr"; return 0; }
+  done <<EOF
+$_EPIC_SUPERVISE_ACTIONS
+EOF
+  return 1
+}
+
+# epic_supervise_classes — the table's distinct classes as a sorted JSON array.
+epic_supervise_classes() {
+  printf '%s\n' "$_EPIC_SUPERVISE_ACTIONS" | cut -f2 | jq -R -s -c 'split("\n") | map(select(. != "")) | unique'
+}
 
 _epic_supervise_say() {
   printf '%s epic-supervise: %s\n' "$(date -u +%FT%TZ)" "$*" >&2
@@ -459,6 +484,7 @@ _epic_supervise_run_actions() {
   local toimi pr when act targets t key out ev
   while IFS=$'\t' read -r toimi pr when act; do
     [ -n "$toimi" ] || continue
+    [ "$when" = "-" ] && continue
     ctx="$(jq -c --argjson s "$ss" '.sup = $s' <<<"$ctx")"
     targets="$("$when" <<<"$ctx")"
     while IFS= read -r t; do

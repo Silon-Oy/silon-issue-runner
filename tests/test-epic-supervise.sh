@@ -12,7 +12,8 @@
 #      a held lock means no action
 #   E  the irreversible epic close needs two consecutive successful complete
 #      reads: one complete => no close, two => exactly one close, complete ->
-#      read failure -> complete => no close
+#      read failure -> complete => no close; a `-` row of the table (the
+#      critical deploy, #530) is never run by the driver
 #   V  ... and the epic's final review (#527): the close gate
 #      (epic_review_close_ready) must say criteria_met for the current child set
 #      with no epic-attention; a missing / findings / stale review never closes
@@ -289,6 +290,10 @@ check "E2 logged as peruuttamaton" \
   "$(jq -r 'select(.laji == "valvonta_sulje_epic") | .tiedot.peruttavuus' "$LOG")" "peruuttamaton"
 tick; tick
 check "E3 idempotent: still one close after more ticks" "$(closes 100)" "1"
+# #530: the table's vie_tuotantoon row (condition `-`) is pr-watch's; the
+# driver skips it, so a supervised pass never logs it nor fails on it.
+check "E3b a '-' row is never run by the driver" \
+  "$(count_kind valvonta_vie_tuotantoon)/$(jq -r 'select(.tiedot.toimi == "vie_tuotantoon") | .laji' "$LOG" | grep -c .)" "0/0"
 
 reset
 review "" 1 criteria_met o/r#1

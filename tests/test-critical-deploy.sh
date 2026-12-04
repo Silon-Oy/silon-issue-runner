@@ -21,8 +21,10 @@
 #   xiv  production after the deploy is not the judged head, or unreadable
 #                                   -> vienti_epaonnistui ehto=tuotannon_commit
 #   xii  the same merge twice       -> one deploy command run
-#   xiii epic child                 -> the event also reaches the epic log;
-#        a failed deploy is a huomio: notified (#509), no runner anomaly (#510)
+#   xiii epic child                 -> the event also reaches the epic log; a
+#        done / failed deploy carries the action table's class and the epic
+#        report counts it (#530), a skipped one carries none; a failed deploy
+#        is a huomio: notified (#509), no runner anomaly (#510)
 #   xv   merge commit unreadable / marker not creatable
 #                                   -> huomio ehto=mergen_commit / merkki
 # plus the pr-watch triggers: a PR found MERGED (SKIP_CLOSED) and the watcher's
@@ -44,6 +46,8 @@ set +e
 if [ -z "$(preflight_timeout_bin)" ]; then echo "SKIP: no timeout binary"; exit 0; fi
 # shellcheck source=../lib/critical-deploy.sh
 . "$ROOT/lib/critical-deploy.sh"
+# shellcheck source=../lib/epic-report.sh
+. "$ROOT/lib/epic-report.sh"
 
 PASS=0
 FAIL=0
@@ -315,6 +319,14 @@ run_deploy
 ef="$FIX/logs/epic-events/o__r__99.jsonl"
 if [ -f "$ef" ] && [ "$(tail -n 1 "$ef" | jq -r '"\(.laji)/\(.lapsi)/\(.luokka)"')" = "vienti_onnistui/5/eteneminen" ]; then
   ok "xiii epic child -> event in the epic log"; else bad "xiii epic log: $(cat "$ef" 2>/dev/null)"; fi
+# #530: a done deploy is a supervision action of the table's class, and the
+# epic report counts it among the irreversible actions.
+cls_want="$(epic_supervise_action_class vie_tuotantoon)"
+if [ -n "$cls_want" ] && [ "$(tail -n 1 "$ef" | jq -r '"\(.tiedot.toimi)/\(.tiedot.peruttavuus)"')" = "vie_tuotantoon/$cls_want" ]; then
+  ok "xiii done deploy carries the table's class ($cls_want)"; else bad "xiii class missing: $(tail -n 1 "$ef" 2>/dev/null)"; fi
+m="$(epic_report_metrics "$ef" 2026-12-02T00:00:00Z)"
+if [ "$(jq -r '.actions.peruuttamaton // 0' <<<"$m")" = 1 ] && [ "$(jq -c '.failed' <<<"$m")" = '{}' ]; then
+  ok "xiii report counts the epic child's deploy as irreversible"; else bad "xiii report metrics: $m"; fi
 # A failed deploy of an epic child is the target repo's fault: a huomio that the
 # epic notifier (#509) announces, never a runnerin_poikkeama the epic report
 # (#510) would file as a runner-anomaly issue in the runner's own repo (#529).
@@ -352,6 +364,20 @@ anomalies=$( set +e; export HOME="$FIX/home"; . "$ROOT/lib/epic-report.sh"
   epic_report_metrics "$ef" "2099-01-01T00:00:00Z" | jq -r '.anomalies | length' ) || true
 if [ "$anomalies" = 0 ]; then
   ok "xiii failed deploy -> no runner anomaly in the epic report"; else bad "xiii epic report anomalies: $anomalies"; fi
+setup
+echo '{"number":99,"repository_url":"https://api.github.com/repos/o/r","labels":[{"name":"epic"}]}' > "$FIX/parent-5.json"
+echo 2 > "$FIX/deploy-rc"; run_deploy
+ef="$FIX/logs/epic-events/o__r__99.jsonl"
+m="$(epic_report_metrics "$ef" 2026-12-02T00:00:00Z)"
+if [ "$(tail -n 1 "$ef" | jq -r '"\(.laji)/\(.tiedot.peruttavuus)"')" = "vienti_epaonnistui/peruuttamaton" ] \
+   && [ "$(jq -r '.failed.peruuttamaton // 0' <<<"$m")" = 1 ] && [ "$(jq -r '.actions.peruuttamaton' <<<"$m")" = 0 ]; then
+  ok "xiii failed deploy counts apart as a failed irreversible action"; else bad "xiii failed deploy: $(tail -n 1 "$ef") / $m"; fi
+setup
+echo '{"number":99,"repository_url":"https://api.github.com/repos/o/r","labels":[{"name":"epic"}]}' > "$FIX/parent-5.json"
+issue_fixture 5 - alice User; run_deploy
+ef="$FIX/logs/epic-events/o__r__99.jsonl"
+if [ "$(tail -n 1 "$ef" | jq -r '"\(.laji)/\(.tiedot | has("peruttavuus"))/\(.tiedot | has("toimi"))"')" = "vienti_ohitettu/false/false" ]; then
+  ok "xiii skipped deploy is no action: no class"; else bad "xiii skipped deploy: $(tail -n 1 "$ef" 2>/dev/null)"; fi
 setup
 echo '{"number":98,"repository_url":"https://api.github.com/repos/o/r","labels":[{"name":"bug"}]}' > "$FIX/parent-5.json"
 run_deploy

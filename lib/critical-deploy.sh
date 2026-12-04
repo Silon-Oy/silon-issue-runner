@@ -40,7 +40,10 @@
 #
 # Records (allowlist-output): the repo's JSONL log
 # <log-dir>/deploy/<owner>__<repo>.jsonl, the epic's event log when the issue is
-# an epic child (epic_log_append), and a PR comment. All three are built from
+# an epic child (epic_log_append), and a PR comment. A done or failed deploy's
+# epic log line carries tiedot.toimi/peruttavuus, the class read from
+# lib/epic-supervise.sh's action table (row vie_tuotantoon), so the epic report
+# counts it; a skipped one does not. All three are built from
 # named fields; the deploy command's output goes to stderr (the watcher's own
 # log) only, because it can contain secrets.
 #
@@ -382,7 +385,7 @@ critical_deploy_outcome_class() {
 # Write the outcome to the repo log, the epic log (epic child) and the PR.
 critical_deploy_record() {
   local or="$1" pr="$2" issue="$3" laji="$4" ehto="$5" syy="$6" prod="$7" head="$8"
-  local luokka taso line f epic body title
+  local luokka taso line f epic body title act cls
   luokka=$(critical_deploy_outcome_class "$laji")
   case "$luokka" in eteneminen) taso=info ;; huomio) taso=warn ;; *) taso=error ;; esac
   f="${RUN_ISSUES_LOG_DIR:-$(default_log_dir)}/deploy/${or%%/*}__${or#*/}.jsonl"
@@ -397,11 +400,25 @@ critical_deploy_record() {
   if [ -n "$issue" ]; then
     epic=$(_cd_epic_of "$or" "$issue")
     if [ -n "$epic" ]; then
+      # A done or failed deploy is a supervision action: its class comes from
+      # lib/epic-supervise.sh's table (single-rule), so the epic report counts
+      # it. A skipped deploy is no action and carries no class.
+      act=""; cls=""
+      case "$laji" in
+        vienti_onnistui|vienti_epaonnistui)
+          if cls=$(epic_supervise_action_class vie_tuotantoon); then
+            act=vie_tuotantoon
+          else
+            cls=""
+            _critical_deploy_log "$or#$issue: no reversibility class for vie_tuotantoon in the action table; epic log line written without it"
+          fi ;;
+      esac
       epic_log_append "${epic% *}" "${epic#* }" "$(jq -nc --arg laji "$laji" --arg luokka "$luokka" \
           --arg syy "$syy" --arg ehto "$ehto" --arg pr "$pr" --arg prod "$prod" --arg head "$head" \
-          --argjson lapsi "$issue" \
+          --argjson lapsi "$issue" --arg toimi "$act" --arg cls "$cls" \
         '{laji: $laji, luokka: $luokka, lapsi: $lapsi, viesti: $syy,
-          tiedot: {pr: ($pr | tonumber? // null), ehto: $ehto, prod_sha: $prod, head_sha: $head}}')" \
+          tiedot: ({pr: ($pr | tonumber? // null), ehto: $ehto, prod_sha: $prod, head_sha: $head}
+                   + (if $toimi != "" and $cls != "" then {toimi: $toimi, peruttavuus: $cls} else {} end))}')" \
         >/dev/null 2>&1 || true
     fi
   fi

@@ -557,6 +557,7 @@ toimi, vaikka label olisi paikallaan.
   | `sulje_lapsi` | peruttava | Lapsen runner-PR on mergetty ja issue auki kahdella peräkkäisellä tikillä (`mergetty_issue_auki`) |
   | `kaynnista_uudelleen` | peruttava | Lapsen ajo on `blocked`/`stalled_in_*` kahdella peräkkäisellä tikillä, ajo on tämän koneen. Polku on `cleanup-run.sh --issue`, minkä jälkeen normaali poiminta ajaa issuen uudelleen. Kerran ajoa kohden, enintään kaksi kertaa lasta kohden |
   | `sulje_epic` | peruuttamaton | Kaksi peräkkäistä onnistunutta lukua, joissa kaikki lapset ovat kiinni (`done_streak`), **ja** epicin loppukatselmus on hyväksytty: sulkuportti `epic_review_close_ready` (#527) sanoo `ready`. Lukuvirhe nollaa laskurin |
+  | `vie_tuotantoon` | peruuttamaton | Ei valvontatikin toimi (ehto ja toimi ovat `-`, ajuri ohittaa rivin). Kriittisen korjauksen tuotantoon viennin laukaisee PR-vahti mergen jälkeen (`lib/critical-deploy.sh`). Rivi on taulukossa, jotta luokka on yhdessä paikassa: epicin lapsen tehty ja epäonnistunut vienti (`vienti_onnistui`, `vienti_epaonnistui`) kirjaa lokiin `tiedot.toimi` ja `tiedot.peruttavuus` tästä rivistä. Ohitettu vienti ei ole toimi eikä saa luokkaa (#530) |
 
   Epicin sulku ei käytä `epic_valmis`-tapahtumaa, koska loki kirjaa sen jo ensimmäisellä
   havainnolla. **Sulku odottaa loppukatselmusta** (#527): kun laskuri on täynnä, valvonta lukee
@@ -637,7 +638,9 @@ epic läpi ilman ihmistä (`lib/epic-report.sh`). Raportti ei päätä eikä kä
   raportti parittaa sen `pr_mergetty`-tapahtuman kanssa pollerin kierroksen tarkkuudella.
   Ihmisen väliintulot: vastaukset tarkennuskysymyksiin, käsin tehdyt sulut ja labelimuutokset
   ensimmäisestä poiminnasta lähtien. Automaattiset toimet peruttavuusluokittain lokin
-  `tiedot.peruttavuus`-kentästä. Runnerin poikkeamat (`runnerin_poikkeama`).
+  `tiedot.peruttavuus`-kentästä: raportti tuntee täsmälleen toimitaulukon luokat
+  (`epic_supervise_classes`), näyttää jokaisen myös nollana eikä laske taulukon ulkopuolista
+  luokkaa. Rivi, jonka laji päättyy `_epaonnistui`, lasketaan erikseen epäonnistuneeksi. Runnerin poikkeamat (`runnerin_poikkeama`).
 - **Kuka on ihminen.** Tekijän luokittelee sama sääntö kuin valvonnan kytkimen
   (`_epic_supervise_actor_verdict`): kirjoitusoikeus ja ei botti. Runnerin omat kirjoitukset
   eivät ole väliintuloja: claim-label, lisätty `needs-human`, commitin tai PR:n sulku ja

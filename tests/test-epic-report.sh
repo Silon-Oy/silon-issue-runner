@@ -5,6 +5,9 @@
 #   M  the metrics from an example log: total duration, the per-PR wait from
 #      merge-ready to merge (and "not measured" without a start), automatic
 #      actions per reversibility class, the anomaly list
+#   C  the class set: the report knows exactly the action table's classes
+#      (#530) — every one at 0 without actions, an invented one never counted,
+#      the critical deploy's lines counted by their class
 #   I  human interventions from GitHub events and comments: answers to an
 #      awaiting-answer marker, hand closes, label changes — Bots, the claim
 #      label, a commit close and the supervisor's own close are not counted
@@ -249,6 +252,32 @@ check "M7 no pickup => the first log line" \
 printf 'not json\n' >> "$WORK/nopick.jsonl"
 epic_report_metrics "$WORK/nopick.jsonl" "$CLOSED_AT" >/dev/null; rc=$?
 check "M8 an unparseable line fails the whole read" "$([ "$rc" -ne 0 ] && echo fail)" "fail"
+
+# ---------------------------------------------------------------------------
+echo "== C: the report's class set is the action table's (#530)"
+# Derived from the table on disk, fail-closed: an empty or anchorless set fails
+# instead of passing vacuously.
+TABLE_CLASSES="$(printf '%s\n' "$_EPIC_SUPERVISE_ACTIONS" | cut -f2 | sort -u | jq -R -s -c 'split("\n") | map(select(. != ""))')"
+check "C0 derived class set non-empty and holds peruuttamaton" \
+  "$(jq -r 'length > 0 and index("peruuttamaton") != null' <<<"$TABLE_CLASSES")" "true"
+printf '%s\n' "$(line 1 2026-12-01T00:00:00Z lapsi_poimittu eteneminen 1 "Poimittu" '{}')" > "$WORK/noact.jsonl"
+MC="$(epic_report_metrics "$WORK/noact.jsonl" "$CLOSED_AT")"
+check "C1 no actions => every table class at 0, no other key" \
+  "$(jq -c '.actions | keys' <<<"$MC")" "$TABLE_CLASSES"
+check "C1 no actions => zeros only" "$(jq -c '[.actions[]] | unique' <<<"$MC")" "[0]"
+{
+  cat "$WORK/noact.jsonl"
+  line 2 2026-12-01T01:00:00Z valvonta_keksitty eteneminen 1 "Keksitty" '{"toimi":"keksitty","peruttavuus":"keksitty"}'
+  line 3 2026-12-01T01:10:00Z valvonta_toimi_epaonnistui huomio 1 "Keksitty epäonnistui" '{"toimi":"keksitty","peruttavuus":"keksitty"}'
+  line 4 2026-12-01T01:20:00Z vienti_onnistui eteneminen 1 "Vietiin" '{"toimi":"vie_tuotantoon","peruttavuus":"peruuttamaton"}'
+  line 5 2026-12-01T01:30:00Z vienti_epaonnistui runnerin_poikkeama 1 "Ei viety" '{"toimi":"vie_tuotantoon","peruttavuus":"peruuttamaton"}'
+  line 6 2026-12-01T01:40:00Z vienti_ohitettu huomio 1 "Ohitettu" '{"ehto":"label"}'
+} > "$WORK/invented.jsonl"
+MI="$(epic_report_metrics "$WORK/invented.jsonl" "$CLOSED_AT")"
+check "C2 a class outside the table never reaches actions" "$(jq -c '.actions | keys' <<<"$MI")" "$TABLE_CLASSES"
+check "C2 nor failed" "$(jq -c '.failed | keys' <<<"$MI")" '["peruuttamaton"]'
+check "C3 a deploy line counts by its class, a skipped one not at all" \
+  "$(jq -c '[.actions.peruuttamaton, .failed.peruuttamaton]' <<<"$MI")" "[1,1]"
 
 # ---------------------------------------------------------------------------
 echo "== I/P: interventions and the posted comment"
