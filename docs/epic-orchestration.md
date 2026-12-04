@@ -599,8 +599,8 @@ toimi, vaikka label olisi paikallaan.
   omalla `gh`-tunnuksella (ei App-reititystä), jotta luottamustarkistus hyväksyy sen. Ikkuna lukee
   tilatiedoston nimetyt kentät ja lokin `epic-log.sh --since`-luvulla session lukukohdasta, joka
   tallennetaan epiciä kohden tiedostoon `$XDG_STATE_HOME/run-issues/watch-epic/` (vain kasvaa,
-  `mktemp` + `mv -f`). Lokihakemistoon ikkuna ei kirjoita, joten useampi samanaikainen ikkuna on sallittu **saman
-  koneen sisällä**. Toisella koneella `--enable` ja pollerin toimet kuuluvat yhä sille koneelle,
+  `mktemp` + `mv -f`). Lokihakemistoon ikkuna ei kirjoita, joten useampi samanaikainen ikkuna
+  on sallittu **saman koneen sisällä**. Toisella koneella `--enable` ja pollerin toimet kuuluvat yhä sille koneelle,
   jonka watchlist valvoo repoa (ks. Lukko yllä).
 
 ### 4.6 Ilmoitukset huomiota vaativista tapahtumista (`lib/epic-notify.sh`, #509)
