@@ -274,6 +274,22 @@ origin_has late || fail "e: the push that landed in between was overwritten"
 origin_has human || fail "e: 'human' is gone from origin"
 grep -q '"reason":"push_failed"' "$RD/state.jsonl" || fail "e: no push_failed event"
 [ ! -f "$WORK/merged" ] || fail "e: merged"
+# The failed push left nothing unpublished in the worktree: it is back on the
+# remote head it was synced to (the `human` commit), not on the rebased commits.
+[ "$(git -C "$WT" rev-parse HEAD)" = "$(git -C "$OTHER" rev-parse HEAD~1)" ] \
+  || fail "e: the worktree was not reset to the synced remote head after the failed push"
+
+# --- e2) the next tick recovers by itself (no hold) --------------------------
+echo "=== e2: next tick after a failed push ==="
+rm -f "$REPO/.git/hooks/post-rewrite"
+: > "$WORK/gh.log"
+run_watch "$WORK" $PR; echo "$OUT" | sed 's/^/e2| /' | tail -n 8
+[ "$RC" = 0 ] || fail "e2: expected rc 0 (self-recovery), got $RC"
+grep -q 'needs-human' "$WORK/gh.log" && fail "e2: a transient push failure was held for a human"
+grep -q '"reason":"worktree_diverged"' "$RD/state.jsonl" && fail "e2: held as worktree_diverged"
+origin_has late || fail "e2: the push that landed in between is gone"
+origin_has base2 || fail "e2: not rebased onto the moved base"
+[ -f "$WORK/merged" ] || fail "e2: not merged"
 
 # --- the hold re-arms when the label is removed -----------------------------
 # shellcheck source=../lib/pr-watch-lib.sh

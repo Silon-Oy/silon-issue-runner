@@ -1512,6 +1512,16 @@ _pr_publish_and_revalidate() {
     :
   else
     log "force-push failed for PR #$pr_num after rebase"
+    # Put the worktree back on the remote head it was synced to: the rebased
+    # commits are unpublished and re-derivable, and left in place they would make
+    # the next tick's _pr_sync_worktree_to_remote see a worktree ahead of / diverged
+    # from the remote and hold a transient push failure for a human. Reset, the
+    # next tick syncs (fast-forwarding any push that landed meanwhile) and rebases
+    # again — the same self-recovery the pre-#524 path had.
+    if [ -n "$synced_sha" ]; then
+      ( cd "$worktree" && git reset -q --hard "$synced_sha" ) >/dev/null 2>&1 \
+        || log "could not reset $worktree to $synced_sha after the failed push"
+    fi
     [ -n "$run_dir" ] && [ -d "$run_dir" ] && \
       _pw_state_event "$run_dir" "pr_watch_skipped" "pr=$pr_num" "reason=push_failed"
     return 6
