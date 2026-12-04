@@ -194,9 +194,16 @@ grep -n 'epic-attention' "$STATE/gh.log" | grep -n 'POST' | head -1 | grep -q . 
   && pass "b: label written before the comment" || fail "b: write order wrong"
 check_forbidden b
 
+# The fingerprint of the two seeded children (#101, #102): a met marker that
+# names it covers the current set (#540 — a legacy marker names no set and
+# re-reviews, see r9).
+FP0="$(printf 'silon-oy/demo#101\nsilon-oy/demo#102\n' \
+  | env RUN_ISSUES_ENV_FILE=/dev/null bash -c '. "$1/lib/epic.sh"; epic_review_fp_from_refs' _ "$ROOT")"
+MET_FP0="$(jq -cn --arg b "<!-- run-issues:epic-review round=1 result=criteria_met children=$FP0 -->
+## old review" '{body:$b, author:{login:"bot"}}')"
+
 # --- (c) toisto vaikenee: marker present => no agent, no writes ---------------
-seed OPEN '[{"name":"epic"},{"name":"epic-attention"}]' \
-  '[{"body":"<!-- run-issues:epic-review -->\n## old review","author":{"login":"bot"}}]'
+seed OPEN '[{"name":"epic"},{"name":"epic-attention"}]' "[$MET_FP0]"
 printf '%s\n' "$REPLY_FINDINGS" > "$WORK/reply"
 run_cli
 [ "$RC" -eq 0 ] && pass "c: exit 0 (already recorded)" || fail "c: rc=$RC"
@@ -298,8 +305,7 @@ run_cli --dry-run --close-on-met
   && pass "k6: dry-run => would close, no writes" || fail "k6: rc=$RC writes=$(writes) out=$OUT"
 
 # k7: marker already present => no agent, no close (once-only).
-seed OPEN '[{"name":"epic"},{"name":"epic-complete"}]' \
-  '[{"body":"<!-- run-issues:epic-review -->\n## old review","author":{"login":"bot"}}]'
+seed OPEN '[{"name":"epic"},{"name":"epic-complete"}]' "[$MET_FP0]"
 printf '%s\n' "$REPLY_MET" > "$WORK/reply"
 run_cli --close-on-met
 [ "$RC" -eq 0 ] && [ "$(agent_calls)" = "0" ] && [ "$(any_close)" = "0" ] \
@@ -434,6 +440,41 @@ printf '%s\n' "$REPLY_FINDINGS" > "$WORK/reply"
 run_cli
 [ "$RC" -eq 6 ] && head -n 1 "$STATE/comment-100.md" | grep -qF 'round=2 result=findings' \
   && pass "r9: legacy marker counts as round 1 => label removal runs round 2" || fail "r9: rc=$RC head=$(head -n 1 "$STATE/comment-100.md" 2>/dev/null)"
+
+# r10 (#540): round 1 met the criteria for set A (#101, #102); a child was added
+# and closed since => the hand-run review runs round 2 (not "nothing to do"),
+# and its marker carries the new set's fingerprint; with --close-on-met a met
+# round 2 closes the epic.
+seed OPEN '[{"name":"epic"},{"name":"epic-complete"}]' "[$MET_FP0]"
+jq '. + [{"number":103,"state":"closed","title":"Added","labels":[],"repository_url":"https://api.github.com/repos/silon-oy/demo"}]' \
+  "$STATE/subissues.json" > "$STATE/s.tmp" && mv "$STATE/s.tmp" "$STATE/subissues.json"
+FPB="$(printf 'silon-oy/demo#101\nsilon-oy/demo#102\nsilon-oy/demo#103\n' \
+  | env RUN_ISSUES_ENV_FILE=/dev/null bash -c '. "$1/lib/epic.sh"; epic_review_fp_from_refs' _ "$ROOT")"
+printf '%s\n' "$REPLY_MET" > "$WORK/reply"
+run_cli --close-on-met
+{ [ "$RC" -eq 0 ] && [ "$(agent_calls)" = "1" ] && [ "$(closes)" = "1" ] \
+  && ! printf '%s\n' "$OUT" | grep -qF 'nothing to do' \
+  && head -n 1 "$STATE/comment-100.md" | grep -qF "round=2 result=criteria_met children=$FPB" \
+  && [ "$FPB" != "$FP0" ]; } \
+  && pass "r10 #540: met for set A, child added => round 2 for the new set, closed" \
+  || fail "r10 #540: rc=$RC agent=$(agent_calls) closes=$(closes) head=$(head -n 1 "$STATE/comment-100.md" 2>/dev/null) out=$OUT"
+
+# r11 (#540): the same at the round cap (ROUNDS=1) => the cap note names the
+# changed child set, and the epic log carries round_cap as huomio.
+export RUN_ISSUES_LOG_DIR="$WORK/logs-cap540"
+CAPLOG="$RUN_ISSUES_LOG_DIR/epic-events/silon-oy__demo__100.jsonl"
+seed OPEN '[{"name":"epic"},{"name":"epic-complete"}]' "[$MET_FP0]"
+jq '. + [{"number":103,"state":"closed","title":"Added","labels":[],"repository_url":"https://api.github.com/repos/silon-oy/demo"}]' \
+  "$STATE/subissues.json" > "$STATE/s.tmp" && mv "$STATE/s.tmp" "$STATE/subissues.json"
+OUT=$(env RUN_ISSUES_CLAUDE_CMD="$STUB" RUN_ISSUES_CLAUDE_PROFILES= RUN_ISSUES_ENV_FILE=/dev/null \
+  RUN_ISSUES_EPIC_REVIEW_ROUNDS=1 RUN_ISSUES_EPIC_LOG=1 \
+  bash "$CLI" 100 --repo "$REPO" --close-on-met 2>"$WORK/stderr"); RC=$?
+{ [ "$RC" -eq 9 ] && [ "$(agent_calls)" = "0" ] && [ "$(any_close)" = "0" ] \
+  && grep -qF 'Alaissuejoukko muuttui' "$STATE/comment-100.md" \
+  && [ "$(jq -r 'select(.laji == "katselmus_tulos") | "\(.luokka) \(.tiedot.tulos)"' "$CAPLOG" 2>/dev/null)" = "huomio round_cap" ]; } \
+  && pass "r11 #540: met, set changed, cap full => cap note names the set change, huomio logged" \
+  || fail "r11 #540: rc=$RC agent=$(agent_calls) closes=$(any_close) body=$(cat "$STATE/comment-100.md" 2>/dev/null) log=$(cat "$CAPLOG" 2>/dev/null)"
+unset RUN_ISSUES_LOG_DIR
 
 # --- usage ----------------------------------------------------------------------
 bash "$CLI" >/dev/null 2>&1; [ "$?" -eq 1 ] && pass "usage: no epic => exit 1" || fail "usage: no epic"
