@@ -522,19 +522,30 @@ _epic_review_due() {
 # `#N` when list_epic_children named no repo), first 12 hex chars. Only the SET
 # counts — states, labels and titles do not — so a child added to or removed
 # from the epic changes it, and a child merely closing does not. An empty set
-# prints nothing.
+# prints nothing. A thin TSV wrapper over epic_review_fp_from_refs, which the
+# supervision (lib/epic-supervise.sh) calls with the log's child set, so both
+# sides hash the same set the same way (single-rule, #527).
 epic_review_children_fp() {
   local children="$1" line refs=""
   while IFS= read -r line; do
     [ -n "$line" ] || continue
     _epic_parse_child_line "$line"
     [ -n "$REPLY_NUM" ] || continue
-    refs="${refs}$(printf '%s' "$REPLY_REPO" | tr '[:upper:]' '[:lower:]')#${REPLY_NUM}"$'\n'
+    refs="${refs}${REPLY_REPO}#${REPLY_NUM}"$'\n'
   done <<EOF
 $children
 EOF
+  printf '%s' "$refs" | epic_review_fp_from_refs
+}
+
+# epic_review_fp_from_refs — stdin: one child reference per line (`owner/repo#N`
+# or `#N`). THE fingerprint core: lower-case, de-duplicate, sort, sha256, first
+# 12 hex chars. No reference prints nothing.
+epic_review_fp_from_refs() {
+  local refs
+  refs="$(grep -v '^$' | tr '[:upper:]' '[:lower:]' | LC_ALL=C sort -u)" || true
   [ -n "$refs" ] || return 0
-  printf '%s' "$refs" | LC_ALL=C sort -u | sha256_hex | cut -c1-12
+  printf '%s\n' "$refs" | sha256_hex | cut -c1-12
 }
 
 # epic_review_max_rounds — the round cap, RUN_ISSUES_EPIC_REVIEW_ROUNDS read at
@@ -586,6 +597,22 @@ epic_review_cap_marker() {
   printf '%s round=%s -->' "$EPIC_REVIEW_CAP_PREFIX" "$1"
 }
 
+# _EPIC_REVIEW_ROUNDS_JQ — THE marker parser (#527): a jq definition
+# `review_rounds($legacy; $heading)` that turns an epic's comments into
+# [{round, result, fp}]. A legacy un-numbered marker is round 1 with an empty
+# fp, its result read from the heading. epic_review_round_state and
+# epic_review_close_ready both read the markers through it.
+_EPIC_REVIEW_ROUNDS_JQ='
+def review_rounds($legacy; $heading):
+  [ .comments[]? | (.body // "") as $b
+    | if ($b | test("<!-- run-issues:epic-review round=[0-9]+ ")) then
+        ($b | capture("<!-- run-issues:epic-review round=(?<r>[0-9]+) result=(?<res>[a-z_]+) children=(?<fp>[0-9a-f]*) -->"))
+        | {round: (.r | tonumber), result: .res, fp: .fp}
+      elif ($b | contains($legacy)) then
+        {round: 1, result: (if ($b | contains($heading)) then "findings" else "criteria_met" end), fp: ""}
+      else empty end ];
+'
+
 # epic_review_round_state <epic-json-file> <children-fp> — THE round decision
 # (single-rule: the poller's _epic_review_due and epic-review.sh's gate both
 # call it). Read from the epic's comments and labels in GitHub, never from a
@@ -610,14 +637,8 @@ epic_review_round_state() {
   max="$(epic_review_max_rounds)"
   out="$(jq -r --arg legacy "$EPIC_REVIEW_MARKER" --arg cap "$EPIC_REVIEW_CAP_PREFIX" \
       --arg heading "$EPIC_REVIEW_FINDINGS_HEADING" --arg fp "$children_fp" \
-      --argjson max "$max" '
-    [ .comments[]? | (.body // "") as $b
-      | if ($b | test("<!-- run-issues:epic-review round=[0-9]+ ")) then
-          ($b | capture("<!-- run-issues:epic-review round=(?<r>[0-9]+) result=(?<res>[a-z_]+) children=(?<fp>[0-9a-f]*) -->"))
-          | {round: (.r | tonumber), result: .res, fp: .fp}
-        elif ($b | contains($legacy)) then
-          {round: 1, result: (if ($b | contains($heading)) then "findings" else "criteria_met" end), fp: ""}
-        else empty end ] as $rounds
+      --argjson max "$max" "$_EPIC_REVIEW_ROUNDS_JQ"'
+    review_rounds($legacy; $heading) as $rounds
     | [ .comments[]? | (.body // "")
         | select(contains($cap))
         | capture("round=(?<r>[0-9]+)") | .r | tonumber ] as $caps
@@ -634,6 +655,45 @@ epic_review_round_state() {
   case "$out" in
     "none "*|"done "*|"due "*|"cap "*|"cap_noted "*) printf '%s\n' "$out" ;;
     *) echo "done 0" ;;
+  esac
+}
+
+# epic_review_close_ready <epic-json-file> <children-fp> — THE close gate (#527,
+# single-rule): may the epic be closed as completed on its review? Both closers
+# ask it — the supervision's sulje_epic (lib/epic-supervise.sh) and
+# epic-review.sh --close-on-met — on epic JSON read from GitHub
+# (server-state-guard). Prints `<state> <round>` (round 0 when none):
+#
+#   ready <N>       round N (the highest) met the criteria for THIS child set
+#                   and epic-attention is not on the epic — rc 0
+#   missing 0       no review marker yet — the review is awaited
+#   findings <N>    round N found gaps
+#   stale <N>       round N met the criteria, but for another child set (a child
+#                   was added or removed since), or a legacy marker that names
+#                   no set — it does not prove the current one
+#   held <N>        round N met the criteria, but epic-attention is on the epic
+#   unreadable 0    unreadable epic JSON or an empty fingerprint (fail-closed)
+#
+# rc is 0 only for `ready`.
+epic_review_close_ready() {
+  local epic_json="$1" children_fp="${2:-}" out
+  [ -n "$children_fp" ] || { echo "unreadable 0"; return 1; }
+  out="$(jq -r --arg legacy "$EPIC_REVIEW_MARKER" \
+      --arg heading "$EPIC_REVIEW_FINDINGS_HEADING" --arg fp "$children_fp" "$_EPIC_REVIEW_ROUNDS_JQ"'
+    select(type == "object")
+    | review_rounds($legacy; $heading) as $rounds
+    | any(.labels[]?; .name == "epic-attention") as $held
+    | if ($rounds | length) == 0 then "missing 0"
+      else ($rounds | max_by(.round)) as $last
+      | if $last.result != "criteria_met" then "findings \($last.round)"
+        elif $last.fp == "" or $last.fp != $fp then "stale \($last.round)"
+        elif $held then "held \($last.round)"
+        else "ready \($last.round)" end
+      end' "$epic_json" 2>/dev/null)" || out=""
+  case "$out" in
+    "ready "*) printf '%s\n' "$out"; return 0 ;;
+    "missing "*|"findings "*|"stale "*|"held "*) printf '%s\n' "$out"; return 1 ;;
+    *) echo "unreadable 0"; return 1 ;;
   esac
 }
 

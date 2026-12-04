@@ -577,6 +577,36 @@ fp3=$(epic_review_children_fp $'1\tclosed\t\tsilon-oy/demo\tA\n2\tclosed\t\tsilo
 { [ "${#fp1}" = 12 ] && [ "$fp1" = "$fp2" ] && [ "$fp1" != "$fp3" ]; } \
   && pass "rounds #507: child-set fingerprint tracks the set only" || fail "rounds #507: fp '$fp1' '$fp2' '$fp3'"
 
+# The fingerprint core (#527): the supervision hashes the log's child refs with
+# epic_review_fp_from_refs; it must equal the TSV path for the same set, and the
+# value must not move from what the markers already written carry.
+fpr=$(printf '%s\n' 'silon-oy/demo#2' 'Silon-Oy/demo#1' 'silon-oy/demo#2' | epic_review_fp_from_refs)
+fpold=$(printf 'silon-oy/demo#1\nsilon-oy/demo#2\n' | sha256_hex | cut -c1-12)
+{ [ "$fpr" = "$fp1" ] && [ "$fp1" = "$fpold" ]; } \
+  && pass "close gate #527: refs and TSV paths give the same, unchanged fingerprint" \
+  || fail "close gate #527: fp refs='$fpr' tsv='$fp1' old='$fpold'"
+[ -z "$(printf '' | epic_review_fp_from_refs)" ] \
+  && pass "close gate #527: empty ref set => empty fingerprint" || fail "close gate #527: empty set hashed"
+
+# epic_review_close_ready (#527): THE close gate. rc 0 only for `ready`.
+cr_is() { # <label> <expected> [fp]
+  local got rc=0; got="$(epic_review_close_ready "$RS" "${3-aaaaaaaaaaaa}")" || rc=$?
+  local want_rc=1; [ "${2%% *}" = "ready" ] && want_rc=0
+  { [ "$got" = "$2" ] && [ "$rc" = "$want_rc" ]; } && pass "close gate #527 $1: '$got'" \
+    || fail "close gate #527 $1: got '$got' rc=$rc, want '$2' rc=$want_rc"
+}
+rs_epic "epic";                                             cr_is "no marker => missing" "missing 0"
+rs_epic "epic" "$(m 1 criteria_met aaaaaaaaaaaa)";          cr_is "met, same set, no label => ready" "ready 1"
+rs_epic "epic,epic-attention" "$(m 1 findings aaaaaaaaaaaa)"; cr_is "findings => findings" "findings 1"
+rs_epic "epic" "$(m 1 findings aaaaaaaaaaaa)";              cr_is "findings, label removed => still findings" "findings 1"
+rs_epic "epic" "$(m 1 criteria_met aaaaaaaaaaaa)";          cr_is "met for another set => stale" "stale 1" "bbbbbbbbbbbb"
+rs_epic "epic" "$LEG_MET";                                  cr_is "legacy met (no set) => stale" "stale 1"
+rs_epic "epic,epic-attention" "$(m 2 criteria_met aaaaaaaaaaaa)"; cr_is "met + epic-attention => held" "held 2"
+rs_epic "epic" "$(m 1 findings aaaaaaaaaaaa)" "$(m 2 criteria_met aaaaaaaaaaaa)"; cr_is "highest round wins" "ready 2"
+rs_epic "epic" "$(m 2 criteria_met aaaaaaaaaaaa)" "$(m 3 findings aaaaaaaaaaaa)"; cr_is "later findings beats earlier met" "findings 3"
+rs_epic "epic" "$(m 1 criteria_met aaaaaaaaaaaa)";          cr_is "empty caller fp => unreadable" "unreadable 0" ""
+echo 'not json' > "$RS";                                    cr_is "unreadable JSON => unreadable" "unreadable 0"
+
 # _epic_review_due follows the round state (the poller's predicate).
 rs_epic "epic,epic-complete" "$(m 1 findings "$fp1")"
 RUN_ISSUES_EPIC_AUTO_REVIEW=1 _epic_review_due "$RS" 0 "$fp3" \
