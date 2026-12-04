@@ -13,6 +13,10 @@
 #   E  the irreversible epic close needs two consecutive successful complete
 #      reads: one complete => no close, two => exactly one close, complete ->
 #      read failure -> complete => no close
+#   V  ... and the epic's final review (#527): the close gate
+#      (epic_review_close_ready) must say criteria_met for the current child set
+#      with no epic-attention; a missing / findings / stale review never closes
+#      and logs one line per gate state; an unreadable epic never closes
 #   C  a child is closed only from the log's two-tick mergetty_issue_auki, once
 #   R  a stalled_in_* run of this machine is restarted through cleanup-run.sh
 #      once per run id; other blocked reasons are not
@@ -72,12 +76,17 @@ export RUN_ISSUES_EPIC_LOG_STATUS_CMD="$STUB"
 #   api repos/o/r/issues/<n>/events…           GH_EVENTS (array); GH_EVENTS_FAIL=1 fails
 #   api repos/o/r/collaborators/<l>/permission GH_PERM_<l> (unset = failure)
 #   issue close <n> …                          exit GH_CLOSE_RC (default 0)
+#   issue view <n> …                           GH_EPIC_VIEW_JSON; GH_EPIC_VIEW_FAIL=1 fails
 mkdir -p "$WORK/bin"
 export GH_CALLS="$WORK/gh-calls"
 cat > "$WORK/bin/gh" <<'EOF'
 #!/usr/bin/env bash
 echo "$*" >> "$GH_CALLS"
 if [ "$1 $2" = "issue close" ]; then exit "${GH_CLOSE_RC:-0}"; fi
+if [ "$1 $2" = "issue view" ]; then
+  [ "${GH_EPIC_VIEW_FAIL:-0}" = 1 ] && exit 1
+  printf '%s\n' "${GH_EPIC_VIEW_JSON:-}"; exit 0
+fi
 if [ "$1" = "api" ]; then
   case "$2" in
     */events*)
@@ -116,9 +125,28 @@ count_kind() { if [ -f "$LOG" ]; then jq -c --arg k "$1" 'select(.laji == $k)' "
 
 reset() {
   rm -rf "$RUN_ISSUES_LOG_DIR" "$RUN_ISSUES_LOCK_ROOT" "$GH_CALLS" "$CLEANUP_CALLS"
-  STUB_RC=0; GH_CLOSE_RC=0; GH_EVENTS_FAIL=0; CLEANUP_RC=0
-  export STUB_RC GH_CLOSE_RC GH_EVENTS_FAIL CLEANUP_RC
+  STUB_RC=0; GH_CLOSE_RC=0; GH_EVENTS_FAIL=0; CLEANUP_RC=0; GH_EPIC_VIEW_FAIL=0
+  export STUB_RC GH_CLOSE_RC GH_EVENTS_FAIL CLEANUP_RC GH_EPIC_VIEW_FAIL
   human_label
+  review ""
+}
+# fp_of <ref>... — the child-set fingerprint through the review's own core.
+fp_of() {
+  printf '%s\n' "$@" | bash -c '. "$1/lib/epic.sh"; epic_review_fp_from_refs' _ "$HERE/.."
+}
+# review <labels-csv> [<round> <result> <ref>...] — the epic as `gh issue view`
+# returns it: labels plus, when a round is given, its review marker for the
+# child set <ref>... . No round = no review marker.
+review() {
+  local labels="epic${1:+,$1}" c='[]'
+  if [ "$#" -ge 3 ]; then
+    local r="$2" res="$3"; shift 3
+    c="$(jq -nc --arg b "<!-- run-issues:epic-review round=$r result=$res children=$(fp_of "$@") -->" '[{body: $b}]')"
+  fi
+  GH_EPIC_VIEW_JSON="$(jq -nc --arg l "$labels" --argjson c "$c" \
+    '{title: "E", body: "", state: "OPEN", author: {login: "alice"},
+      labels: ($l | split(",") | map({name: .})), comments: $c}')"
+  export GH_EPIC_VIEW_JSON
 }
 # label_events <login> <type> [<login> <type> …] — `labeled` events, oldest first.
 label_events() {
@@ -248,6 +276,7 @@ check "L8 lock released after the pass" "$([ -d "$LD" ] && echo held || echo fre
 # ---------------------------------------------------------------------------
 echo "== E: two-round confirmation for the epic close"
 reset
+review "" 1 criteria_met o/r#1 o/r#2
 doc "$(child 1 closed)
 $(child 2 closed)" ""
 tick
@@ -262,6 +291,7 @@ tick; tick
 check "E3 idempotent: still one close after more ticks" "$(closes 100)" "1"
 
 reset
+review "" 1 criteria_met o/r#1
 doc "$(child 1 closed)" ""
 tick
 STUB_RC=1; export STUB_RC; tick
@@ -275,6 +305,89 @@ doc "$(child 1 closed)
 $(child 2 open)" ""
 tick; tick; tick
 check "E6 an open child => no epic close" "$(closes 100)" "0"
+
+# ---------------------------------------------------------------------------
+echo "== V: the close waits for the final review (#527)"
+epic_views() { count "$GH_CALLS" '^issue view 100 '; }
+reset
+doc "$(child 1 closed)
+$(child 2 closed)" ""
+tick
+check "V1 one complete read => no epic read yet (streak < 2)" "$(epic_views)" "0"
+tick; tick; tick
+check "V1 no review marker => no epic close" "$(closes 100)" "0"
+check "V1 waiting for the review logged once" "$(count_kind valvonta_odottaa_katselmusta)" "1"
+check "V1 the waiting line is eteneminen" \
+  "$(jq -r 'select(.laji == "valvonta_odottaa_katselmusta") | .luokka' "$LOG")" "eteneminen"
+check "V1 the epic is read once per waiting tick" "$(epic_views)" "3"
+review "" 1 criteria_met o/r#1 o/r#2
+tick
+check "V1 the review lands met => closed" "$(closes 100)" "1"
+check "V1 the close names the review round" \
+  "$(jq -r 'select(.laji == "valvonta_sulje_epic") | .tiedot.katselmuskierros' "$LOG")" "1"
+tick
+check "V1 no epic read after the close" "$(epic_views)" "4"
+
+reset
+review "epic-attention" 1 findings o/r#1 o/r#2
+doc "$(child 1 closed)
+$(child 2 closed)" ""
+tick; tick; tick; tick
+check "V2 findings + epic-attention => no epic close" "$(closes 100)" "0"
+check "V2 findings logged once" "$(count_kind valvonta_katselmus_loydoksia)" "1"
+check "V2 the findings line is huomio" \
+  "$(jq -r 'select(.laji == "valvonta_katselmus_loydoksia") | .luokka' "$LOG")" "huomio"
+check "V2 no waiting line for findings" "$(count_kind valvonta_odottaa_katselmusta)" "0"
+review "" 1 findings o/r#1 o/r#2
+tick
+check "V2 label removed, no new round yet => no close" "$(closes 100)" "0"
+REVIEW_JSON_R1="$GH_EPIC_VIEW_JSON"
+review "" 2 criteria_met o/r#1 o/r#2
+GH_EPIC_VIEW_JSON="$(jq -c --argjson r1 "$REVIEW_JSON_R1" '.comments = $r1.comments + .comments' <<<"$GH_EPIC_VIEW_JSON")"
+export GH_EPIC_VIEW_JSON
+tick
+check "V2 round 2 criteria_met, label gone => closed" "$(closes 100)" "1"
+
+reset
+review "epic-attention" 2 criteria_met o/r#1 o/r#2
+doc "$(child 1 closed)
+$(child 2 closed)" ""
+tick; tick; tick
+check "V3 criteria_met but epic-attention on the epic => no close" "$(closes 100)" "0"
+check "V3 held logged once as huomio" "$(count_kind valvonta_katselmus_loydoksia)" "1"
+
+reset
+review "" 1 criteria_met o/r#1 o/r#2
+doc "$(child 1 closed)
+$(child 2 closed)
+$(child 3 closed)" ""
+tick; tick; tick
+check "V4 criteria_met for the old child set (child added) => no close" "$(closes 100)" "0"
+check "V4 stale review logged once as waiting" "$(count_kind valvonta_odottaa_katselmusta)" "1"
+check "V4 the waiting line names the stale round" \
+  "$(jq -r 'select(.laji == "valvonta_odottaa_katselmusta") | .tiedot.katselmus' "$LOG")" "stale"
+
+reset
+review "" 1 criteria_met o/r#1
+GH_EPIC_VIEW_FAIL=1; export GH_EPIC_VIEW_FAIL
+doc "$(child 1 closed)" ""
+tick; tick; tick
+check "V5 unreadable epic => no close" "$(closes 100)" "0"
+check "V5 unreadable epic => no waiting line" "$(count_kind valvonta_odottaa_katselmusta)" "0"
+check "V5 unreadable epic => no findings line" "$(count_kind valvonta_katselmus_loydoksia)" "0"
+GH_EPIC_VIEW_FAIL=0; export GH_EPIC_VIEW_FAIL
+tick
+check "V5 readable again => closed" "$(closes 100)" "1"
+
+reset
+doc "$(child 1 closed)" ""
+tick; tick
+check "V6 waiting logged" "$(count_kind valvonta_odottaa_katselmusta)" "1"
+STUB_RC=1; export STUB_RC; tick
+check "V6 a read failure clears the remembered wait" "$(jq -r '.close_wait // "none"' "$SUP")" "none"
+STUB_RC=0; export STUB_RC
+tick; tick
+check "V6 a new wait after the streak broke is logged again" "$(count_kind valvonta_odottaa_katselmusta)" "2"
 
 # ---------------------------------------------------------------------------
 echo "== C: child close from the two-tick observation"
@@ -326,6 +439,7 @@ check "R7 restart cap per child" "$(cleanups 1)" "2"
 # ---------------------------------------------------------------------------
 echo "== F: failed action logged once, retried"
 reset
+review "" 1 criteria_met o/r#1
 GH_CLOSE_RC=1; export GH_CLOSE_RC
 doc "$(child 1 closed)" ""
 tick; tick; tick
@@ -340,6 +454,7 @@ check "F2 succeeds on retry" "$(count_kind valvonta_sulje_epic)" "1"
 # ---------------------------------------------------------------------------
 echo "== K: label removed resets the streak"
 reset
+review "" 1 criteria_met o/r#1
 doc "$(child 1 closed)" ""
 tick
 doc "$(child 1 closed)" "" false

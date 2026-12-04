@@ -32,7 +32,15 @@
 # successful GitHub read on two consecutive ticks (the log's `emitted`), or — for
 # the irreversible epic close — `done_streak >= 2`: two consecutive successful
 # reads with every child closed (a read failure resets it). epic_valmis cannot be
-# the trigger: the log writes it on the FIRST complete read.
+# the trigger: the log writes it on the FIRST complete read. The streak alone is
+# not enough (#527): the epic's final review must also have met the criteria for
+# the CURRENT child set with no epic-attention on the epic. That is lib/epic.sh's
+# epic_review_close_ready — the same gate epic-review.sh --close-on-met asks —
+# on the epic read from GitHub (bounded, in a child bash) only while the streak
+# holds, so the extra read follows waiting work, not history (CLAUDE.md §5.4).
+# While the gate says no, ONE event per gate state is logged
+# (valvonta_odottaa_katselmusta / valvonta_katselmus_loydoksia, remembered in
+# the state's `close_wait`); an unreadable epic logs nothing (CLAUDE.md §5.7).
 #
 # Idempotent retry: a done action is marked in the supervision state (`done`,
 # keyed per target) and never repeated; a failed one is retried next tick and
@@ -55,7 +63,7 @@ _EPIC_SUPERVISE_EVENT_PAGES=10
 _EPIC_SUPERVISE_MAX_RESTARTS=2
 
 # toimi <TAB> peruttavuus <TAB> condition <TAB> action. A condition reads the
-# context object {log, snap, sup} on stdin and prints one target object per line:
+# context object {log, snap, sup, gate} on stdin and prints one target object per line:
 # {key, lapsi?, viesti, tiedot, ...action args}. An action gets
 # <owner/repo> <epic> <target-json> <timeout-bin>, returns 0 when done and
 # prints the reason when it fails.
@@ -339,21 +347,90 @@ _epic_supervise_restart() {
 }
 
 # sulje_epic — irreversible, so it needs two consecutive successful reads with
-# every child closed (done_streak), not the log's first-sight epic_valmis.
+# every child closed (done_streak), not the log's first-sight epic_valmis, AND
+# the close gate (`.gate`, filled by epic_supervise_after) saying `ready`.
 _epic_supervise_when_close_epic() {
   jq -c 'select(.log.fetch_failed == false and .log.done == true
-                and (.sup.done_streak // 0) >= 2)
+                and (.sup.done_streak // 0) >= 2
+                and (.gate.state // "") == "ready")
     | (.log.children | length) as $c
     | {key: "sulje_epic",
-       viesti: "Valvonta sulki epicin: kaikki \($c) lasta suljettu kahdella peräkkäisellä kierroksella",
-       tiedot: {lapsia: $c, kierroksia: .sup.done_streak}}' 2>/dev/null
+       viesti: "Valvonta sulki epicin: kaikki \($c) lasta suljettu ja loppukatselmus (kierros \(.gate.round)) totesi kriteerit täyttyneiksi",
+       tiedot: {lapsia: $c, kierroksia: .sup.done_streak, katselmuskierros: .gate.round}}' 2>/dev/null
 }
 
 _epic_supervise_close_epic() {
-  local or="$1" n="$2" t="$3" tb="$4" c text
+  local or="$1" n="$2" t="$3" tb="$4" c r text
   c="$(jq -r '.tiedot.lapsia' <<<"$t")"
-  text="Epicin valvonta sulki epicin: kaikki $c alaissuetta olivat kiinni kahdella peräkkäisellä valvontakierroksella."
+  r="$(jq -r '.tiedot.katselmuskierros' <<<"$t")"
+  text="Epicin valvonta sulki epicin: kaikki $c alaissuetta olivat kiinni kahdella peräkkäisellä valvontakierroksella, ja epicin loppukatselmus (kierros $r) totesi hyväksyntäkriteerit täyttyneiksi nykyiselle alaissuejoukolle."
   _epic_supervise_close_issue "$or" "$n" "$text" "$tb"
+}
+
+# _epic_supervise_close_gate <owner/repo> <epic> <log-state-json> <timeout-bin>
+# Print the close gate as {state, round, fp}. The child-set fingerprint is
+# hashed from the log's children with epic_review_fp_from_refs (the review's own
+# core), and the epic is read from GitHub with fetch_issue_json — both in a
+# child bash (lib/epic.sh sets -euo pipefail), bounded by the timeout. Any
+# failure is {state: "unreadable"}: no close (fail-closed).
+_epic_supervise_close_gate() {
+  local or="$1" n="$2" ls="$3" tb="$4" out st rd fp
+  out="$(jq -r '(.children // [])[] | "\(.repo)#\(.number)"' <<<"$ls" 2>/dev/null \
+    | "$tb" --kill-after=5 60 bash -c '
+        declare -F gha_with_token >/dev/null 2>&1 || . "$1/github-app-auth.sh"
+        . "$1/epic.sh"
+        set +e
+        fp="$(epic_review_fp_from_refs)"
+        f="$(mktemp "${TMPDIR:-/tmp}/epic-gate.XXXXXX")" || exit 1
+        if fetch_issue_json "${TMPDIR:-/tmp}" "$3" "$2" origin > "$f" 2>/dev/null && [ -s "$f" ]; then
+          st="$(epic_review_close_ready "$f" "$fp")"
+        else
+          st="unreadable 0"
+        fi
+        rm -f "$f"
+        printf "%s %s\n" "$st" "$fp"' _ "$_EPIC_SUPERVISE_LIB_DIR" "$or" "$n" 2>/dev/null)"
+  read -r st rd fp <<<"$out"
+  case "$st" in
+    ready|missing|findings|stale|held) ;;
+    *) st="unreadable"; rd=0 ;;
+  esac
+  case "$rd" in ''|*[!0-9]*) rd=0 ;; esac
+  jq -nc --arg s "$st" --argjson r "$rd" --arg fp "${fp:-}" '{state: $s, round: $r, fp: $fp}'
+}
+
+# _epic_supervise_note_wait <owner/repo> <epic> <gate-json> <state-json>
+# Log why the epic is not closed yet — once per gate state (`close_wait`) — and
+# print the updated state. `ready` needs no line (the close logs itself) and an
+# unreadable epic is only said, never logged.
+_epic_supervise_note_wait() {
+  local or="$1" n="$2" gate="$3" ss="$4" st key ev
+  st="$(jq -r '.state' <<<"$gate")"
+  case "$st" in
+    ready) printf '%s' "$ss"; return 0 ;;
+    unreadable)
+      _epic_supervise_say "$or#$n epic close gate unreadable — not closing"
+      printf '%s' "$ss"; return 0 ;;
+  esac
+  key="$(jq -r 'if .state == "missing" then "missing|\(.fp)" else "\(.state)|\(.round)" end' <<<"$gate")"
+  if [ "$(jq -r '.close_wait // ""' <<<"$ss")" = "$key" ]; then
+    printf '%s' "$ss"; return 0
+  fi
+  ev="$(jq -c '
+    .round as $r
+    | {missing:  ["valvonta_odottaa_katselmusta", "eteneminen",
+                  "Kaikki lapset ovat kiinni, mutta epicin loppukatselmusta ei ole vielä kirjattu: valvonta odottaa katselmusta ennen epicin sulkua"],
+       stale:    ["valvonta_odottaa_katselmusta", "eteneminen",
+                  "Loppukatselmus (kierros \($r)) koski eri alaissuejoukkoa kuin nykyinen: valvonta odottaa nykyisen joukon katselmusta ennen epicin sulkua"],
+       findings: ["valvonta_katselmus_loydoksia", "huomio",
+                  "Loppukatselmus (kierros \($r)) löysi puutteita hyväksyntäkriteereissä: valvonta ei sulje epiciä"],
+       held:     ["valvonta_katselmus_loydoksia", "huomio",
+                  "Loppukatselmus (kierros \($r)) totesi kriteerit täyttyneiksi, mutta epicillä on epic-attention-label: valvonta ei sulje epiciä ennen kuin label poistetaan"]
+      }[.state] as $e
+    | {laji: $e[0], luokka: $e[1], viesti: $e[2],
+       tiedot: {katselmus: .state, katselmuskierros: $r, lapsijoukko: .fp}}' <<<"$gate")"
+  epic_log_append "$or" "$n" "$ev" || true
+  _epic_supervise_say "$or#$n epic not closed — review gate: $key"
+  jq -c --arg k "$key" '.close_wait = $k' <<<"$ss"
 }
 
 # _epic_supervise_close_issue <owner/repo> <n> <text> <timeout-bin> — the close
@@ -419,7 +496,7 @@ EOF
 
 # epic_supervise_after <owner/repo> <epic> <snapshot-json|null> <timeout-bin>
 epic_supervise_after() {
-  local or="$1" n="$2" snap="${3:-null}" tb="$4" sp ss new ls ctx
+  local or="$1" n="$2" snap="${3:-null}" tb="$4" sp ss new ls ctx gate
   sp="$(epic_supervise_state_path "$or" "$n")" || return 0
   ss='{"v":1}'
   if [ -s "$sp" ] && jq -e 'type == "object"' "$sp" >/dev/null 2>&1; then
@@ -430,7 +507,7 @@ epic_supervise_after() {
     # A read failure, or the label is gone: no action, and the irreversible
     # close starts counting from zero again. Never-supervised epics have no file.
     [ -f "$sp" ] || return 0
-    new="$(jq -c '.done_streak = 0' <<<"$ss")"
+    new="$(jq -c '.done_streak = 0 | del(.close_wait)' <<<"$ss")"
     [ "$new" = "$ss" ] || _epic_log_write_state "$sp" "$new" || true
     return 0
   fi
@@ -447,11 +524,20 @@ epic_supervise_after() {
   # done_streak: consecutive successful reads with every child closed.
   ss="$(jq -c --argjson l "$ls" '
     .done_streak = (if ($l | type) == "object" and $l.fetch_failed == false and $l.done == true
-                    then (.done_streak // 0) + 1 else 0 end)' <<<"$ss")"
+                    then (.done_streak // 0) + 1 else 0 end)
+    | if .done_streak == 0 then del(.close_wait) else . end' <<<"$ss")"
   if new="$(epic_supervise_label_trusted "$or" "$n" "$tb" "$ss")"; then
     ss="$new"
     if [ "$ls" != "null" ]; then
-      ctx="$(jq -nc --argjson l "$ls" --argjson s "$snap" '{log: $l, snap: $s}')"
+      # The close gate is read only when the streak would allow the close and
+      # the close is not done yet: one epic read per tick of waiting work.
+      gate="null"
+      if jq -e '(.done_streak // 0) >= 2 and ((.done // {}).sulje_epic != true)' >/dev/null 2>&1 <<<"$ss" \
+         && jq -e '.fetch_failed == false and .done == true' >/dev/null 2>&1 <<<"$ls"; then
+        gate="$(_epic_supervise_close_gate "$or" "$n" "$ls" "$tb")"
+        ss="$(_epic_supervise_note_wait "$or" "$n" "$gate" "$ss")"
+      fi
+      ctx="$(jq -nc --argjson l "$ls" --argjson s "$snap" --argjson g "$gate" '{log: $l, snap: $s, gate: $g}')"
       ss="$(_epic_supervise_run_actions "$or" "$n" "$ctx" "$ss" "$tb")"
     fi
   else
