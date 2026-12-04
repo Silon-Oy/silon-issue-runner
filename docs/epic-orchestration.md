@@ -559,6 +559,7 @@ toimi, vaikka label olisi paikallaan.
   |---|---|---|
   | `sulje_lapsi` | peruttava | Lapsen runner-PR on mergetty ja issue auki kahdella peräkkäisellä tikillä (`mergetty_issue_auki`) |
   | `kaynnista_uudelleen` | peruttava | Lapsen ajo on `blocked`/`stalled_in_*` kahdella peräkkäisellä tikillä, ajo on tämän koneen. Polku on `cleanup-run.sh --issue`, minkä jälkeen normaali poiminta ajaa issuen uudelleen. Kerran ajoa kohden, enintään kaksi kertaa lasta kohden |
+  | `korjaa_pidatetty_pr` | peruttava | Lapsen runner-PR on pidätetty korjattavasta syystä, ajo on tämän koneen, ja kierroksia on jäljellä (`RUN_ISSUES_SUPERVISE_FIX_ROUNDS`). Korjaa pidätyksen löydökset PR:n haaraan, pushaa uuden headin ja poistaa `needs-human`-labelin; ks. alla *Pidätetyn PR:n korjaus* (#541) |
   | `sulje_epic` | peruuttamaton | Kaksi peräkkäistä onnistunutta lukua, joissa kaikki lapset ovat kiinni (`done_streak`), **ja** epicin loppukatselmus on hyväksytty: sulkuportti `epic_review_close_ready` (#527) sanoo `ready`. Lukuvirhe nollaa laskurin |
   | `vie_tuotantoon` | peruuttamaton | Ei valvontatikin toimi (ehto ja toimi ovat `-`, ajuri ohittaa rivin). Kriittisen korjauksen tuotantoon viennin laukaisee PR-vahti mergen jälkeen (`lib/critical-deploy.sh`). Rivi on taulukossa, jotta luokka on yhdessä paikassa: epicin lapsen tehty ja epäonnistunut vienti (`vienti_onnistui`, `vienti_epaonnistui`) kirjaa lokiin `tiedot.toimi` ja `tiedot.peruttavuus` tästä rivistä. Ohitettu vienti ei ole toimi eikä saa luokkaa (#530) |
 
@@ -578,6 +579,57 @@ toimi, vaikka label olisi paikallaan.
   (`RUN_ISSUES_EPIC_AUTO_REVIEW`) valvottu epic odottaa käsin ajettua `epic-review.sh`:ta. Muihin `blocked`-syihin ei kosketa, koska ne ovat ihmisen vastattavia.
   `timed_out`- ja `usage_limited`-ajot poller käynnistää jo itse. Epäonnistunut toimi kirjataan
   kerran (`valvonta_toimi_epaonnistui`) ja yritetään uudelleen seuraavalla tikillä.
+- **Pidätetyn PR:n korjaus (`korjaa_pidatetty_pr`, #541).** Epicin #501 ajossa valvojan
+  tavallisin työ oli korjata merge-portin pidättämä lapsen PR, ja runnerin oma yksi
+  korjausyritys headia kohden ei onnistunut kertaakaan. Valvottu epic tekee tämän itse:
+  - **Sallitut syyt** ovat yhdessä listassa (`PR_SUPERVISE_FIXABLE_REASONS`,
+    `lib/pr-watch-lib.sh`, luetaan `pr_supervise_fixable_reason`illa): koodikatselmuksen
+    löydökset (`review_gate_failed`), semanttisen portin löydökset (`semantic_gate_failed`),
+    epäonnistunut CI-korjaus (`ci_repair_failed`) ja rebasen jälkeinen punainen CI
+    (`ci_red_after_resolution`). **Kaikki muu jää ihmiselle** (allowlist, fail-closed):
+    tietoturvaportti, datamigraatioportti (`manual-merge`, ei `needs-human`-pidätys lainkaan),
+    toistuva merge-kieltäytyminen (`merge_failed`), erkaantunut worktree, rebase-konflikti,
+    raportoimaton CI ja ihmisen käsin lisäämä `needs-human` ilman pidätysmerkkiä.
+  - **Milloin.** Avoimen lapsen ajo on tämän koneen, sen `blocked_reason` on sallittu, ja ajon
+    `state.jsonl`:n hännän uusin `pr_held`-tapahtuma on sallitusta syystä headilla, jota ei ole
+    vielä yritetty (paikallinen luku). Ennen kirjoitusta `pr-watch.sh --supervise-fix` lukee
+    PR:n GitHubista: PR on auki, sillä on `needs-human`, sen **uusin** pidätysmerkki on sallitusta
+    syystä ja merkin head on PR:n nykyinen head. Muuten mitään ei tehdä (exit 11).
+  - **Korjaus.** Kierros ottaa issuen lukon, synkkaa ajon worktreen PR:n etäheadiin #524:n
+    jaetulla synkkauksella (`_pr_sync_worktree_to_remote`) ja kirjoittaa headin merkin
+    (`supervise-fix.<head>` run-dirissä) atomisesti **ennen** agenttikutsua. Agentti saa syyn
+    oman korjausprompin (`17-code-review-fix`, `11-semantic-fix` tai `05-ci-repair`), headin
+    löydökset ja issuen hyväksyntäkriteerit. Agentin raporttiin ei luoteta: uusi commit ja puhdas
+    työpuu todennetaan, CI-syillä myös #482:n tarkistus, ettei korjaus kumoa toteutuksen
+    tuotantorivejä. Sitten tarkistetaan, ettei PR ole mergetty tai suljettu, ja pushataan
+    eksplisiittisellä leasella. Onnistuessa `needs-human` poistetaan ja PR:ään kirjoitetaan
+    kommentti. PR-vahti virittää ajon uudelleen, ja merge-portit katselmoivat uuden headin
+    normaalisti. CI todennetaan samalla normaalilla polulla. Mitään ei mergetä tässä, joten toimi
+    on peruttava.
+  - **Epäonnistuminen.** Kierros, joka ei tuota pushattavaa korjausta, palauttaa haaran
+    synkattuun headiin (hylätty commit talteen ei-haaraviitteeseen), jättää `needs-human`-labelin
+    ja kommentoi PR:ää. Worktree, jota ei voi synkata, pidätetään `worktree_diverged`-syyllä
+    mitään pushaamatta. Molemmat kuluttavat kierroksen, ja lokirivin luokka on `huomio`.
+  - **Kierroskatto.** Kierroksia on PR:ää kohden enintään `RUN_ISSUES_SUPERVISE_FIX_ROUNDS`
+    (oletus 3). Laskuri on PR:n, ei headin, koska epicin #501 ajossa jokainen uusi head toi uuden
+    löydöksen. Kun katto on täynnä ja PR pidätetään taas, lokiin kirjataan kerran PR:ää kohden
+    `valvonta_korjauskatto_taynna` (`huomio`, josta #509 ilmoittaa), ja `needs-human` jää.
+  - **Toisto.** Valvontatilan `done`-avain `korjaa_pidatetty_pr|<repo>#<n>|pr<P>|<head>` estää
+    saman headin toisen kierroksen, ja run-dirin merkki kattaa kesken kaatuneen kierroksen.
+    Ohimenevä virhe (lukko, luku, fetch) kirjataan kerran ja yritetään seuraavalla tikillä.
+  - **Kirjaus.** Jokainen kierros on lokissa `valvonta_korjaa_pidatetty_pr` kentin
+    `tiedot.peruttavuus`, `kierros`, `katto`, `syy`, `vanha_head` ja `uusi_head` (tai `tulos` ja
+    `selitys`), ja #510:n raportti laskee kierrokset peruttaviin toimiin. Katon rivillä ei ole
+    peruttavuutta, koska se ei ole toimi.
+  - **Kustannus.** Kierros ajetaan pollerin tikin lopussa synkronisesti aikarajan alla (pisin
+    `PR_WATCH_*_FIX_TIMEOUT`/`PR_WATCH_CI_REPAIR_TIMEOUT` + 300 s), joten korjaus viivästyttää
+    seuraavaa tikkiä. Katto rajaa viiveen. Pidätys, jonka GitHub-luku hylkää (esim. ihminen
+    pushasi uuden headin mutta jätti labelin), maksaa yhden PR-luvun tikissä, kunnes PR-vahti
+    pidättää sen uudelleen tai label poistetaan.
+  - **Rajaus.** Valvomaton epic ja tavallinen issue eivät saa tätä korjausta: niillä runnerin
+    oma yhden yrityksen korjaus säilyy ennallaan. Merge-porttien pidätysrajat ja katselmuksen
+    sisältö eivät muutu. Raskaan polun diagnoosiportin pysähdys (`diagnosis_unconfirmed`) on ajon
+    eikä PR:n pidätys, eikä kuulu tähän.
 - **Lapsen PR katselmoidaan epicin tavoitetta vasten** (#512). Kun PR:n issue on valvotun
   epicin lapsi, PR-vahti ajaa koodikatselmuksen (merge-portti `review`) ajopolusta riippumatta.
   Katselmus saa epicin rungon ja sisarissueiden otsikot ja arvioi erikseen, toteuttaako muutos
