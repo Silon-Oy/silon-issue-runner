@@ -1473,7 +1473,7 @@ _pr_merge_failed() {
   _pr_hold "$pr_num" merge_failed "$head" "$body" "$run_dir"
 }
 
-# _pr_publish_and_revalidate <pr-number> <run-id> <run-dir> <worktree> <branch> [base-ref]
+# _pr_publish_and_revalidate <pr-number> <run-id> <run-dir> <worktree> <branch> [base-ref] [prior-head]
 # Force-pushes the rebased branch and revalidates CI. Shared by the clean-rebase
 # and AI-resolved paths so the CI gate is identical on both.
 # <prior-head> is the PR's head before the push (pr_wait_ci_green).
@@ -1555,7 +1555,7 @@ _pr_abort_to_human() {
   _pr_hold "$pr_num" rebase_conflict "$head" "$body" "$run_dir"
 }
 
-# pr_wait_ci_green <pr-number> <expected-sha> — poll the PR's statusCheckRollup
+# pr_wait_ci_green <pr-number> <expected-sha> [prior-head] — poll the PR's statusCheckRollup
 # after a push until CI on <expected-sha> is GREEN or RED, or we time out on
 # PENDING. Returns 0 only when CI is green FOR THE PUSHED SHA.
 #
