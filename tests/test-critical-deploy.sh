@@ -86,7 +86,11 @@ case "$path" in
   repos/o/r/commits/*/pulls) s="${path#repos/o/r/commits/}"; serve "$FIX/pulls-${s%/pulls}.json" ;;
   repos/o/r/pulls/*) serve "$FIX/pull-${path##*/}.json" ;;
   repos/o/r/issues/*/events) n="${path#repos/o/r/issues/}"; serve "$FIX/events-${n%/events}.json" ;;
-  repos/o/r/issues/*/parent) n="${path#repos/o/r/issues/}"; serve "$FIX/parent-${n%/parent}.json" ;;
+  # No parent fixture = no parent: GitHub answers 404, which the epic lookup
+  # (issue_parent_epic) reads as "not an epic child", not as a failed read.
+  repos/o/r/issues/*/parent) n="${path#repos/o/r/issues/}"; n="${n%/parent}"
+    [ -f "$FIX/parent-$n.json" ] || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
+    serve "$FIX/parent-$n.json" ;;
   repos/o/r/issues/*/comments) printf '%s\n--END--\n' "$body" >> "$FIX/comments.log"; echo '{}'; exit 0 ;;
   repos/o/r/issues/*) serve "$FIX/issue-${path##*/}.json" ;;
 esac
