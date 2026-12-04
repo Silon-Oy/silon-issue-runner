@@ -312,7 +312,7 @@ EOF
 # result, or FAILED). rc 1 when the index could not be read (nothing written).
 # No timeout of its own: epic_report_file_anomalies bounds the whole call.
 epic_report_file_anomalies_now() {
-  local drepo="$1" or="$2" n="$3" mf="$4" index a laji viesti seq fp key title body res seen=" " short
+  local drepo="$1" or="$2" n="$3" mf="$4" index a laji viesti seq fp key title body res short
   index="$(mktemp "${TMPDIR:-/tmp}/epic-report-idx.XXXXXX")" || return 1
   if ! finding_issues_index "$drepo" "$RUNNER_ANOMALY_LABEL" "$index"; then
     rm -f "$index"
@@ -336,7 +336,6 @@ epic_report_file_anomalies_now() {
     else
       printf '%s\tFAILED\n' "$seq"
     fi
-    seen="$seen$fp "
   done <<EOF
 $(jq -c '.anomalies[]?' "$mf" 2>/dev/null)
 EOF
