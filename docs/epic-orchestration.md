@@ -522,7 +522,12 @@ lähde (epicin runko tai alaissueet) on kuvattu §1.1:ssä.
   `RUN_ISSUES_EPIC_AUTO_CLOSE_ON_MET=1`): kriteerit täyttyvät ⇒ ensin katselmuskommentti, sitten
   sulku tilaan `completed` kommentilla, joka kertoo automaattisesta arviosta ja uudelleenavauksesta.
   Löydökset tai käynnistysvirhe eivät sulje koskaan; epäonnistunut sulku jättää epicin auki (exit 8).
-  Sulku toimii samoin millä tahansa kierroksella.
+  Sulku toimii samoin millä tahansa kierroksella. Ennen sulkua skripti lukee epicin uudelleen ja
+  kysyy sulkuportilta (`epic_review_close_ready`, #527), joka on sama kuin valvonnan
+  `sulje_epic`-toimella: uusimman kierroksen merkki on `result=criteria_met` nykyiselle
+  lapsijoukolle (merkin `children=`-tiiviste), eikä epicillä ole `epic-attention`-labelia. Jos
+  portti kieltäytyy (label on yhä paikallaan tai uudelleenluku epäonnistuu), epic jää auki ja
+  skripti päättyy koodiin 8 ja nimeää syyn.
 - Ei koske lapsiin, ei mergeä eikä tee git-kirjoituksia. Exit-koodit:
   [`docs/troubleshooting.md`](troubleshooting.md).
 
@@ -551,10 +556,19 @@ toimi, vaikka label olisi paikallaan.
   |---|---|---|
   | `sulje_lapsi` | peruttava | Lapsen runner-PR on mergetty ja issue auki kahdella peräkkäisellä tikillä (`mergetty_issue_auki`) |
   | `kaynnista_uudelleen` | peruttava | Lapsen ajo on `blocked`/`stalled_in_*` kahdella peräkkäisellä tikillä, ajo on tämän koneen. Polku on `cleanup-run.sh --issue`, minkä jälkeen normaali poiminta ajaa issuen uudelleen. Kerran ajoa kohden, enintään kaksi kertaa lasta kohden |
-  | `sulje_epic` | peruuttamaton | Kaksi peräkkäistä onnistunutta lukua, joissa kaikki lapset ovat kiinni (`done_streak`). Lukuvirhe nollaa laskurin |
+  | `sulje_epic` | peruuttamaton | Kaksi peräkkäistä onnistunutta lukua, joissa kaikki lapset ovat kiinni (`done_streak`), **ja** epicin loppukatselmus on hyväksytty: sulkuportti `epic_review_close_ready` (#527) sanoo `ready`. Lukuvirhe nollaa laskurin |
 
   Epicin sulku ei käytä `epic_valmis`-tapahtumaa, koska loki kirjaa sen jo ensimmäisellä
-  havainnolla. Muihin `blocked`-syihin ei kosketa, koska ne ovat ihmisen vastattavia.
+  havainnolla. **Sulku odottaa loppukatselmusta** (#527): kun laskuri on täynnä, valvonta lukee
+  epicin GitHubista (aikarajattu luku, vain niin kauan kuin sulku odottaa) ja sulkee vain, kun
+  uusimman katselmuskierroksen merkki on `result=criteria_met`, merkin lapsijoukon tiiviste on
+  sama kuin nykyisen joukon, eikä epicillä ole `epic-attention`-labelia. Muuten epic jää auki,
+  ja lokiin kirjataan kerran tilaa kohden `valvonta_odottaa_katselmusta` (`eteneminen`:
+  katselmusta ei ole, tai se koski eri lapsijoukkoa) tai `valvonta_katselmus_loydoksia`
+  (`huomio`: katselmus löysi puutteita, tai `epic-attention` on yhä epicillä). Lukukelvoton epic
+  ei sulje eikä kirjaa riviä. Sama portti on `epic-review.sh --close-on-met`in sulkuehto, joten
+  kumpikaan sulkija ei voi sulkea epiciä, jota toinen ei sulkisi. Ilman automaattista katselmusta
+  (`RUN_ISSUES_EPIC_AUTO_REVIEW`) valvottu epic odottaa käsin ajettua `epic-review.sh`:ta. Muihin `blocked`-syihin ei kosketa, koska ne ovat ihmisen vastattavia.
   `timed_out`- ja `usage_limited`-ajot poller käynnistää jo itse. Epäonnistunut toimi kirjataan
   kerran (`valvonta_toimi_epaonnistui`) ja yritetään uudelleen seuraavalla tikillä.
 - **Lapsen PR katselmoidaan epicin tavoitetta vasten** (#512). Kun PR:n issue on valvotun

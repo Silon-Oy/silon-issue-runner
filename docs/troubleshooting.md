@@ -193,7 +193,7 @@ GitHubista; ihmisen lisäys ei kuulu kattoon.
 | 5 | Ei tuomiota — katselmusagentti ei käynnistynyt, aikakatkesi tai ei tuottanut jäsennettävää tulosta. Mitään ei kirjoitettu, joten uusi ajo yrittää uudelleen |
 | 6 | Löydöksiä — kommentti ja `epic-attention` kirjattu, tai kirjattaisiin (`--dry-run`) |
 | 7 | Tuomio saatiin tai kierroskatto täyttyi, mutta GitHub-kirjoitus epäonnistui (label ja/tai kommentti). Jos kommentti ehti perille, sen marker kuluttaa kierroksen — lisää puuttuva label käsin. Puuttuva `epic-attention` laukaisee löydöksiin päättyneen kierroksen jälkeen uusintakierroksen, jota kierroskatto rajaa |
-| 8 | Kriteerit täyttyvät ja tulos kirjattiin, mutta epicin sulkeminen epäonnistui (`--close-on-met`). Epic jää auki, eikä marker päästä arviota toistumaan — sulje epic käsin |
+| 8 | Kriteerit täyttyvät ja tulos kirjattiin, mutta epiciä ei suljettu (`--close-on-met`): sulku epäonnistui, tai sulkuportti kieltäytyi (`epic-attention` on yhä epicillä, tai uudelleenluettu epic ei vahvista kierrosta). Epic jää auki, eikä marker päästä arviota toistumaan — sulje epic käsin |
 | 9 | Kierroskatto (`RUN_ISSUES_EPIC_REVIEW_ROUNDS`, oletus 3) täyttyi — kertaluonteinen huomio (kommentti ja `epic-attention`) kirjattu, tai kirjattaisiin (`--dry-run`). Agenttia ei kutsuttu, ja löydökset jäävät ihmiselle |
 
 `epic-review.sh` on oletuksena ihmisen käynnistämä. Poller käynnistää sen vain, kun
