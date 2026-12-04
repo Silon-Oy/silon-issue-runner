@@ -60,6 +60,15 @@
 #                                        Keep below (PR_WATCH_CI_MAX_POLLS - 1) ×
 #                                        PR_WATCH_CI_POLL_SECS or a checkless
 #                                        repo times out instead.
+#   PR_WATCH_CI_NO_REPORT_MAX            default 3 — rounds the CI of a head the
+#                                        watcher pushed may stay without a
+#                                        verdict before the PR is held for a
+#                                        human (reason ci_not_reported). The
+#                                        first round is the post-push wait
+#                                        itself; each later one is a WAIT_CI
+#                                        tick on the same, still-pending head.
+#                                        A timed-out wait alone never holds
+#                                        (issue #525). Non-numeric or 0 ⇒ 3.
 #   PR_WATCH_ENABLE_SECURITY_GATE        default 0 — OFF. When 1, every merge
 #                                        (MERGE, and REBASE / FIX_CI once they are
 #                                        green) first passes the security MERGE
@@ -195,7 +204,8 @@
 #      left for inspection, PR commented, needs-human label added)
 #   7  post-merge migration failed
 #   8  red CI needs a human (AI could not repair / CI stayed red / attempt cap
-#      reached — PR commented, needs-human label added)
+#      reached — PR commented, needs-human label added), or CI on the watcher's
+#      pushed head never reported within PR_WATCH_CI_NO_REPORT_MAX rounds
 #   9  gh is missing or unauthenticated (checked once per run before the first PR
 #      call, same lib/preflight.sh mechanism as the orchestrator's S0 gate) — a
 #      durable condition, not the transient "retry next poll" of code 4
@@ -361,6 +371,8 @@ PR_WATCH_ENABLE_DATA_MIGRATION_GATE="${PR_WATCH_ENABLE_DATA_MIGRATION_GATE:-0}"
 case "$PR_WATCH_GATE_TRIGGER_FAIL_MAX" in ''|*[!0-9]*|0) PR_WATCH_GATE_TRIGGER_FAIL_MAX=3 ;; esac
 PR_WATCH_MERGE_FAIL_MAX="${PR_WATCH_MERGE_FAIL_MAX:-3}"
 case "$PR_WATCH_MERGE_FAIL_MAX" in ''|*[!0-9]*|0) PR_WATCH_MERGE_FAIL_MAX=3 ;; esac
+PR_WATCH_CI_NO_REPORT_MAX="${PR_WATCH_CI_NO_REPORT_MAX:-3}"
+case "$PR_WATCH_CI_NO_REPORT_MAX" in ''|*[!0-9]*|0) PR_WATCH_CI_NO_REPORT_MAX=3 ;; esac
 PR_WATCH_CODEX_CMD_DEFAULT="codex"
 PR_WATCH_CODEX_CMD="${PR_WATCH_CODEX_CMD:-$PR_WATCH_CODEX_CMD_DEFAULT}"
 PR_WATCH_MERGE_LABEL="${PR_WATCH_MERGE_LABEL:-auto-merge}"
@@ -907,6 +919,24 @@ watch_one() {
       return 4
       ;;
     WAIT_CI|WAIT_DIRTY)
+      # A head whose post-push CI wait ran out (pr_ci_wait_timeout) and is
+      # still pending counts one more round here; at PR_WATCH_CI_NO_REPORT_MAX
+      # the PR is held as ci_not_reported (issue #525). Any other WAIT_CI —
+      # a head the watcher never waited on, or red CI with repair off — is
+      # unchanged.
+      if [ "$decision" = WAIT_CI ] && [ -n "$run_dir" ] && [ -d "$run_dir" ] && [ -n "$head_sha" ] \
+         && [ "$(pr_ci_no_report_rounds "$run_dir/state.jsonl" "$head_sha")" -ge 1 ] \
+         && [ "$(pr_ci_state "$pr_json")" = PENDING ]; then
+        _pw_state_event "$run_dir" "pr_ci_wait_timeout" "pr=$pr_num" "head=$head_sha" "source=tick"
+        local rounds
+        rounds=$(pr_ci_no_report_rounds "$run_dir/state.jsonl" "$head_sha")
+        if [ "$rounds" -ge "$PR_WATCH_CI_NO_REPORT_MAX" ]; then
+          _pr_ci_not_reported_hold "$pr_num" "$run_dir" "$head_sha" "$rounds"
+          _release
+          return 8
+        fi
+        log "PR #$pr_num: CI on ${head_sha:0:12} still has no verdict ($rounds/$PR_WATCH_CI_NO_REPORT_MAX rounds)"
+      fi
       [ -n "$run_dir" ] && [ -d "$run_dir" ] && \
         _pw_state_event "$run_dir" "pr_watch_skipped" "pr=$pr_num" "reason=$decision"
       _release
@@ -1232,8 +1262,11 @@ pr_resolve() {
   # Rebase onto the PR's OWN base branch (e.g. a "twenty" integration branch),
   # not a hardcoded main — gh reports it as baseRefName. Fallback to main keeps
   # behaviour stable for older mocks / payloads without the field.
-  local base_ref
+  local base_ref prior_head
   base_ref=$(jq -r '.baseRefName // "main"' <<<"$pr_json")
+  # The head GitHub showed before this rebase: right after the push it may
+  # still show it, which is not yet another push on top (pr_wait_ci_green).
+  prior_head=$(jq -r '.headRefOid // ""' <<<"$pr_json" 2>/dev/null || true)
 
   # Route fetch/rebase at the PR's OWN remote (issue #33), not a hardcoded origin
   # — in a multi-remote clone the base branch lives in the PR's org, addressed by
@@ -1256,7 +1289,7 @@ pr_resolve() {
 
   if [ "$rebase_rc" -eq 0 ]; then
     # Conflict-free rebase. Publish it and revalidate CI.
-    _pr_publish_and_revalidate "$pr_num" "$rid" "$run_dir" "$worktree" "$branch" "$base_ref"
+    _pr_publish_and_revalidate "$pr_num" "$rid" "$run_dir" "$worktree" "$branch" "$base_ref" "$prior_head"
     return $?
   fi
 
@@ -1269,7 +1302,7 @@ pr_resolve() {
     log "AI resolved conflicts for PR #$pr_num — rebase complete, publishing + revalidating CI"
     [ -n "$run_dir" ] && [ -d "$run_dir" ] && \
       _pw_state_event "$run_dir" "pr_conflict_resolved" "pr=$pr_num"
-    _pr_publish_and_revalidate "$pr_num" "$rid" "$run_dir" "$worktree" "$branch" "$base_ref"
+    _pr_publish_and_revalidate "$pr_num" "$rid" "$run_dir" "$worktree" "$branch" "$base_ref" "$prior_head"
     return $?
   fi
 
@@ -1378,7 +1411,9 @@ _pr_mark_needs_human() {
 # status.sh --github reads it into human_queue.prs[].held (docs/troubleshooting.md).
 # The closed set of reasons:
 #   merge_failed             — GitHub refused the merge PR_WATCH_MERGE_FAIL_MAX times
-#   ci_red_after_resolution  — CI stayed red after the rebase was pushed
+#   ci_red_after_resolution  — CI went red after the rebase was pushed
+#   ci_not_reported          — CI on a head the watcher pushed gave no verdict
+#                              within PR_WATCH_CI_NO_REPORT_MAX rounds
 #   rebase_conflict          — the AI could not resolve the rebase conflict
 #   ci_repair_failed         — the CI-repair agent could not turn CI green
 #   <gate>_gate_failed       — a merge gate held the PR (e.g. security_gate_failed)
@@ -1441,9 +1476,12 @@ _pr_merge_failed() {
 # _pr_publish_and_revalidate <pr-number> <run-id> <run-dir> <worktree> <branch> [base-ref]
 # Force-pushes the rebased branch and revalidates CI. Shared by the clean-rebase
 # and AI-resolved paths so the CI gate is identical on both.
-# Returns 0 (CI green, caller proceeds to merge) or 6 (push failed / CI red).
+# <prior-head> is the PR's head before the push (pr_wait_ci_green).
+# Returns 0 (CI green, caller proceeds to merge), 6 (push failed / CI red /
+# CI never reported within PR_WATCH_CI_NO_REPORT_MAX rounds) or 4 (the wait
+# timed out or the head moved on — re-decided next tick, issue #525).
 _pr_publish_and_revalidate() {
-  local pr_num="$1" rid="$2" run_dir="$3" worktree="$4" branch="$5" base_ref="${6:-main}"
+  local pr_num="$1" rid="$2" run_dir="$3" worktree="$4" branch="$5" base_ref="${6:-main}" prior_head="${7:-}"
 
   log "rebase landed — force-pushing $branch (--force-with-lease) and revalidating CI"
   if _pr_force_push "$worktree" "$branch"; then
@@ -1459,11 +1497,19 @@ _pr_publish_and_revalidate() {
 
   local pushed_sha
   pushed_sha=$( cd "$worktree" && git rev-parse HEAD 2>/dev/null || true )
-  if pr_wait_ci_green "$pr_num" "$pushed_sha"; then
-    log "CI green after rebase for PR #$pr_num — proceeding to merge"
-    return 0
-  fi
-  log "CI not green after rebase for PR #$pr_num — stopping (human needed)"
+  local wrc=0
+  pr_wait_ci_green "$pr_num" "$pushed_sha" "$prior_head" || wrc=$?
+  case "$wrc" in
+    0)
+      log "CI green after rebase for PR #$pr_num — proceeding to merge"
+      return 0 ;;
+    2|3)
+      if _pr_ci_wait_deferred "$pr_num" "$run_dir" "$wrc" "$pushed_sha" rebase; then
+        return 4
+      fi
+      return 6 ;;
+  esac
+  log "CI red after rebase for PR #$pr_num — stopping (human needed)"
   # Filterable handover (issue #276, symptom D): the same needs-human label the
   # CI-repair path uses, via _pr_hold, so this conflict handover is not a bare comment.
   [ -n "$run_dir" ] && [ -d "$run_dir" ] && {
@@ -1472,7 +1518,7 @@ _pr_publish_and_revalidate() {
   }
   local body
   body=$(printf '%s\n\n%s\n%s\n' \
-    "PR-valvoja rebasesi haaran \`$branch\` \`$PR_ROUTE_REMOTE/$base_ref\`:n päälle (konfliktit ratkaistiin AI:lla, jos niitä oli), mutta **CI ei vihreytynyt** uudelleenajossa." \
+    "PR-valvoja rebasesi haaran \`$branch\` \`$PR_ROUTE_REMOTE/$base_ref\`:n päälle (konfliktit ratkaistiin AI:lla, jos niitä oli), mutta **CI on punainen** uudelleenajossa." \
     "Haara on pushattu rebasetussa tilassa — tarkista CI-lokit ja ratkaisun oikeellisuus worktreessä \`$worktree\`." \
     "PR:ää **ei mergetty**. Korjaa ja merkkaa PR uudelleen, tai aja valvoja uudelleen.")
   _pr_hold "$pr_num" ci_red_after_resolution "$pushed_sha" "$body" "$run_dir"
@@ -1526,19 +1572,30 @@ _pr_abort_to_human() {
 # (i * interval), not wall clock, so the wait is deterministic under test.
 # An empty <expected-sha> fails closed at once (rc 1): green is impossible, so
 # there is nothing to wait for. Bounded so a stuck/queued pipeline doesn't hang forever.
+#
+# Return codes (issue #525) — callers branch on all four, never on `if`/`if !`,
+# which would fold 2 and 3 back into "not green":
+#   0  GREEN on the expected head
+#   1  RED on the expected head (or no expected SHA, fail-closed)
+#   2  the wait ran out without a verdict (still pending, or every fetch failed)
+#   3  the head moved on: neither the expected SHA nor <prior-head> (the head
+#      before the push), i.e. someone pushed on top — its CI will never report
+# 2 and 3 are not red: the caller defers to the next tick (_pr_ci_wait_deferred).
 pr_wait_ci_green() {
-  local pr_num="$1" expected_sha="${2:-}"
+  local pr_num="$1" expected_sha="${2:-}" prior_head="${3:-}"
   local max_polls="${PR_WATCH_CI_MAX_POLLS:-40}"   # 40 * 15s = 10 min
   local interval="${PR_WATCH_CI_POLL_SECS:-15}"
   local grace="${PR_WATCH_CI_EMPTY_GRACE_SECS:-120}"
-  local i=0 json ci
+  local i=0 json ci seen_head="" seen_count=""
   if [ -z "$expected_sha" ]; then
     log "pr_wait_ci_green: no expected SHA for PR #$pr_num — CI cannot be verified (fail-closed)"
     return 1
   fi
   while [ "$i" -lt "$max_polls" ]; do
     if json=$(gh_route pr view "$pr_num" --json headRefOid,statusCheckRollup 2>/dev/null); then
-      ci=$(pr_ci_wait_state "$json" "$expected_sha" "$((i * interval))" "$grace" "${PR_HAD_CHECKS:-0}")
+      ci=$(pr_ci_wait_state "$json" "$expected_sha" "$((i * interval))" "$grace" "${PR_HAD_CHECKS:-0}" "$prior_head")
+      seen_head=$(jq -r '.headRefOid // ""' <<<"$json" 2>/dev/null || true)
+      seen_count=$(jq -r '(.statusCheckRollup // []) | length' <<<"$json" 2>/dev/null || true)
       case "$ci" in
         GREEN)
           if [ "$(jq -r '(.statusCheckRollup // []) | length' <<<"$json" 2>/dev/null)" = "0" ]; then
@@ -1546,6 +1603,9 @@ pr_wait_ci_green() {
           fi
           return 0 ;;
         RED) return 1 ;;
+        HEAD_CHANGED)
+          log "PR #$pr_num: head moved to ${seen_head:0:12} while waiting for CI on ${expected_sha:0:12} — not waiting further"
+          return 3 ;;
       esac
     fi
     # PENDING, or a failed fetch (rate limit / network) — wait and retry. A
@@ -1553,7 +1613,63 @@ pr_wait_ci_green() {
     i=$((i + 1))
     sleep "$interval"
   done
+  log "PR #$pr_num: CI on ${expected_sha:0:12} gave no verdict within $max_polls polls (last seen head ${seen_head:-none}, checks ${seen_count:-unread})"
+  return 2
+}
+
+# _pr_ci_wait_deferred <pr> <run-dir> <wait-rc> <expected-sha> <path> — the ONE
+# handling of a post-push wait that ended without a verdict (issue #525), shared
+# by the rebase, CI-repair and merge-gate paths. Neither outcome is red CI, so
+# neither finalises the run, labels or comments:
+#   3 (head moved on) — record pr_watch_skipped reason=ci_head_changed; the next
+#     tick decides on the new head as usual.
+#   2 (timed out)     — record pr_ci_wait_timeout on <expected-sha>, the first of
+#     the rounds pr_ci_no_report_rounds counts; WAIT_CI ticks add the rest.
+# rc 0 = deferred (caller returns 4). rc 1 = the timeout reached
+# PR_WATCH_CI_NO_REPORT_MAX already (a limit of 1) and the PR was held
+# (_pr_ci_not_reported_hold) — the caller returns its own hold code.
+_pr_ci_wait_deferred() {
+  local pr_num="$1" run_dir="$2" wrc="$3" expected="$4" path="$5" rounds
+  if [ "$wrc" = 3 ]; then
+    log "PR #$pr_num: head moved on after the $path push — re-deciding next tick on the new head"
+    [ -n "$run_dir" ] && [ -d "$run_dir" ] && \
+      _pw_state_event "$run_dir" "pr_watch_skipped" "pr=$pr_num" "reason=ci_head_changed" "head=$expected" "path=$path"
+    return 0
+  fi
+  if [ -z "$run_dir" ] || [ ! -d "$run_dir" ] || [ -z "$expected" ]; then
+    log "PR #$pr_num: CI wait after the $path push timed out — re-checking next tick"
+    return 0
+  fi
+  _pw_state_event "$run_dir" "pr_ci_wait_timeout" "pr=$pr_num" "head=$expected" "path=$path" "source=wait"
+  rounds=$(pr_ci_no_report_rounds "$run_dir/state.jsonl" "$expected")
+  if [ "$rounds" -lt "$PR_WATCH_CI_NO_REPORT_MAX" ]; then
+    log "PR #$pr_num: CI on ${expected:0:12} has not reported after the $path push ($rounds/$PR_WATCH_CI_NO_REPORT_MAX) — re-checking next tick, not holding"
+    return 0
+  fi
+  _pr_ci_not_reported_hold "$pr_num" "$run_dir" "$expected" "$rounds"
   return 1
+}
+
+# _pr_ci_not_reported_hold <pr> <run-dir> <head> <rounds> — hold a PR whose CI on
+# a head the watcher pushed has given no verdict for PR_WATCH_CI_NO_REPORT_MAX
+# rounds. The run becomes blocked/ci_not_reported_pr_<n> (pr_watch_handover, so
+# removing needs-human re-arms it) and the comment says CI did not REPORT — it
+# never claims CI is red (issue #525).
+_pr_ci_not_reported_hold() {
+  local pr_num="$1" run_dir="$2" head="$3" rounds="$4" wait_min body
+  wait_min=$(( (${PR_WATCH_CI_MAX_POLLS:-40} * ${PR_WATCH_CI_POLL_SECS:-15} + 59) / 60 ))
+  log "PR #$pr_num: CI on ${head:0:12} gave no verdict in $rounds rounds — holding for a human"
+  state_finalize "$run_dir" "blocked" "ci_not_reported_pr_$pr_num"
+  body=$(printf '%s
+
+%s
+
+%s
+' \
+    "PR-valvoja pushasi headin \`$head\`, mutta sen CI ei raportoinut tulosta $rounds kierroksen aikana (noin $wait_min min odotus pushin jälkeen ja $((rounds - 1)) valvojan kierrosta sen jälkeen)." \
+    "CI ei ole punainen: sitä ei ole ajettu tai sen tulosta ei ole raportoitu. PR:ää **ei mergetty**. Tarkista CI:n ajojono tai käynnistä ajo uudelleen, ja poista sitten \`needs-human\`-label: valvoja tarkistaa PR:n uudelleen." \
+    "(Raja: \`PR_WATCH_CI_NO_REPORT_MAX\` = $PR_WATCH_CI_NO_REPORT_MAX kierrosta samalla headilla.)")
+  _pr_hold "$pr_num" ci_not_reported "$head" "$body" "$run_dir"
 }
 
 # ===== Shared worktree-agent seams (conflict resolution + CI repair) =======
@@ -1902,11 +2018,21 @@ pr_fix_ci() {
   fi
   _pw_state_event "$run_dir" "pr_ci_repair_pushed" "pr=$pr_num"
 
-  if pr_wait_ci_green "$pr_num" "$head_after"; then
-    log "CI green after repair for PR #$pr_num — proceeding to merge"
-    _pw_state_event "$run_dir" "pr_ci_repaired" "pr=$pr_num"
-    return 0
-  fi
+  local wrc=0
+  pr_wait_ci_green "$pr_num" "$head_after" "$head_before" || wrc=$?
+  case "$wrc" in
+    0)
+      log "CI green after repair for PR #$pr_num — proceeding to merge"
+      _pw_state_event "$run_dir" "pr_ci_repaired" "pr=$pr_num"
+      return 0 ;;
+    2|3)
+      # Not red: the attempt cap still stands, so a CI that later turns red
+      # goes FIX_CI → cap → handover on a later tick as before.
+      if _pr_ci_wait_deferred "$pr_num" "$run_dir" "$wrc" "$head_after" ci_repair; then
+        return 4
+      fi
+      return 8 ;;
+  esac
   log "CI still red after repair for PR #$pr_num — asking a human"
   _pr_ci_handover_to_human "$pr_num" "$run_dir" "$worktree" "$failed_checks" \
     "korjaus ei vihreyttänyt CI:tä" || return 4
@@ -2452,6 +2578,8 @@ pr_run_merge_gate() {
            "$(merge_gate_holding "$hold_min" "$findings")" "$((attempts + 1))"; then
       # The fix already found the PR gone: no second read, no hold.
       [ "${GATE_PR_GONE:-0}" = 1 ] && return 4
+      [ "${GATE_CI_DEFERRED:-0}" = 1 ] && return 4
+      [ "${GATE_CI_DEFERRED:-0}" = 2 ] && return 10
       _pr_gate_hold_to_human "$gate" "$pr_num" "$run_dir" "$worktree" "$sha" "$GATE_WHY" "$findings" "$GATE_KIND" || return 4
       return 10
     fi
@@ -2831,11 +2959,14 @@ _pr_gate_cleaned_comment() {
 # worktree, independent check of the result, force-push, mandatory CI
 # revalidation. rc 0 sets GATE_NEW_SHA; rc 1 sets GATE_WHY and GATE_KIND, and
 # GATE_PR_GONE=1 when the PR was merged or closed during the fix (nothing was
-# pushed; the caller must not hold).
+# pushed; the caller must not hold). GATE_CI_DEFERRED=1 when the pushed fix's
+# CI wait ended without a verdict (_pr_ci_wait_deferred: the caller must not
+# hold), 2 when that already held it as ci_not_reported (no second hold).
 _pr_gate_fix() {
   local gate="$1" pr_num="$2" run_dir="$3" worktree="$4" branch="$5" base_ref="$6" sha="$7" findings="$8" attempt="$9"
   GATE_NEW_SHA=""
   GATE_PR_GONE=0
+  GATE_CI_DEFERRED=0
   GATE_WHY=""
   GATE_KIND="agent_ran"
 
@@ -2880,10 +3011,24 @@ _pr_gate_fix() {
     GATE_WHY="korjauksen push epäonnistui"
     return 1
   fi
-  if ! pr_wait_ci_green "$pr_num" "$head_after"; then
-    GATE_WHY="CI ei vihreytynyt korjauksen jälkeen"
-    return 1
-  fi
+  local wrc=0
+  pr_wait_ci_green "$pr_num" "$head_after" "$sha" || wrc=$?
+  case "$wrc" in
+    0) ;;
+    2|3)
+      # Not red (issue #525): defer. A new head has no gate record, so the next
+      # tick reviews it as usual.
+      GATE_WHY="CI ei raportoinut korjauksen jälkeen"
+      if _pr_ci_wait_deferred "$pr_num" "$run_dir" "$wrc" "$head_after" "$gate"; then
+        GATE_CI_DEFERRED=1
+      else
+        GATE_CI_DEFERRED=2
+      fi
+      return 1 ;;
+    *)
+      GATE_WHY="CI on punainen korjauksen jälkeen"
+      return 1 ;;
+  esac
   _pw_state_event "$run_dir" "merge_gate_fix_pushed" "gate=$gate" "pr=$pr_num" "sha=$head_after"
   GATE_NEW_SHA="$head_after"
   return 0

@@ -363,13 +363,25 @@ pr_ci_state() {
 #     <had-checks> is 1: the PR had checks before the push, so the repo has CI
 #     and an empty rollup only means GitHub has not registered them yet. It
 #     stays PENDING for good, and a wait that runs out hands to a human.
+#   - <prior-head> (optional 6th argument) is the PR's head BEFORE the push. A
+#     non-empty head that is neither the pushed SHA nor <prior-head> means
+#     someone else pushed on top meanwhile: HEAD_CHANGED, so the caller stops
+#     waiting for a head that will never report (issue #525). <prior-head>
+#     itself is still PENDING — GitHub shows the old head for a few seconds
+#     after the push (#354). Without <prior-head> every other head is PENDING,
+#     as before. A false HEAD_CHANGED only costs one tick, never a hold or a
+#     merge.
 # A non-empty rollup on the right SHA delegates to pr_ci_state, so "green" keeps
 # a single definition (CLAUDE.md §7). The timing lives HERE, not in pr_decide:
 # the merge classifier stays a pure function of the PR snapshot.
 pr_ci_wait_state() {
-  local json="$1" expected_sha="$2" elapsed="${3:-0}" grace="${4:-0}" had_checks="${5:-0}"
+  local json="$1" expected_sha="$2" elapsed="${3:-0}" grace="${4:-0}" had_checks="${5:-0}" prior_head="${6:-}"
   local head count
   head=$(jq -r '.headRefOid // ""' <<<"$json" 2>/dev/null) || head=""
+  if [ -n "$expected_sha" ] && [ -n "$prior_head" ] && [ -n "$head" ] \
+     && [ "$head" != "$expected_sha" ] && [ "$head" != "$prior_head" ]; then
+    echo "HEAD_CHANGED"; return 0
+  fi
   if [ -z "$expected_sha" ] || [ "$head" != "$expected_sha" ]; then
     echo "PENDING"; return 0
   fi
@@ -413,7 +425,8 @@ pr_last_decision() {
 # pr_watch_handover <status> <blocked-reason> — rc 0 for a run the watcher
 # handed to a human with the needs-human hold: a CI-repair handover
 # (blocked/ci_repair_failed*), a merge-gate hold (blocked/*_gate_failed*), a
-# repeated merge refusal (blocked/merge_failed*) or a conflict handover
+# repeated merge refusal (blocked/merge_failed*), CI that never reported on the
+# watcher's pushed head (blocked/ci_not_reported*) or a conflict handover
 # (pr_conflicted/ci_red_after_resolution* | rebase_conflict*). The ONE list:
 # the watcher's scan re-emits exactly these finalised runs, its hold gate holds
 # them while needs-human is on an open PR, and the poller's critical-deploy
@@ -422,7 +435,7 @@ pr_last_decision() {
 pr_watch_handover() {
   case "${1-}" in
     blocked)
-      case "${2-}" in ci_repair_failed*|*_gate_failed*|merge_failed*) return 0 ;; esac ;;
+      case "${2-}" in ci_repair_failed*|*_gate_failed*|merge_failed*|ci_not_reported*) return 0 ;; esac ;;
     pr_conflicted)
       case "${2-}" in ci_red_after_resolution*|rebase_conflict*) return 0 ;; esac ;;
   esac
@@ -478,6 +491,32 @@ pr_merge_failures() {
           if $e.event == "pr_merge_held" then 0
           elif $e.event == "pr_watch_skipped" and ($e.data.reason // "") == "merge_failed"
                and ($e.data.head // "") == $h then . + 1
+          else . end)' 2>/dev/null) || n=0
+  case "$n" in ''|*[!0-9]*) n=0 ;; esac
+  printf '%s' "$n"
+}
+
+# PR_CI_NO_REPORT_TAIL_LINES — the tail window pr_ci_no_report_rounds reads
+# (CLAUDE.md §5.3). A lost event fails SAFE: one more round before the hold.
+PR_CI_NO_REPORT_TAIL_LINES="${PR_CI_NO_REPORT_TAIL_LINES:-1000}"
+
+# pr_ci_no_report_rounds <state-jsonl> <head-sha> — how many rounds the CI of
+# this head has gone without a verdict after the watcher pushed it: the
+# pr_ci_wait_timeout events on this head since its last ci_not_reported hold
+# (pr_held reason=ci_not_reported on the same head), which a human releases by
+# removing needs-human. The first such event is the watcher's own post-push wait
+# running out; later ones are WAIT_CI ticks that still saw it pending. Prints 0
+# for an empty head or a missing file. Lines are parsed one by one (fromjson?)
+# so one torn line does not zero the count. Modelled on pr_merge_failures.
+pr_ci_no_report_rounds() {
+  local jsonl="$1" head="$2" n
+  if [ -z "$head" ] || [ ! -f "$jsonl" ]; then printf '0'; return 0; fi
+  n=$(tail -n "$PR_CI_NO_REPORT_TAIL_LINES" "$jsonl" 2>/dev/null \
+    | jq -Rrn --arg h "$head" '
+        reduce (inputs | fromjson?) as $e (0;
+          if ($e.data.head // "") != $h then .
+          elif $e.event == "pr_held" and ($e.data.reason // "") == "ci_not_reported" then 0
+          elif $e.event == "pr_ci_wait_timeout" then . + 1
           else . end)' 2>/dev/null) || n=0
   case "$n" in ''|*[!0-9]*) n=0 ;; esac
   printf '%s' "$n"
