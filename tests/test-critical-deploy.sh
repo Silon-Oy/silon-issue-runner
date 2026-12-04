@@ -16,12 +16,13 @@
 #   viii production commit command fails / times out / prints garbage
 #                                   -> huomio ehto=tuotannon_commit
 #   ix   all conditions hold        -> vienti_onnistui + PR comment
-#   x    deploy fails / times out   -> vienti_epaonnistui, no retry
+#   x    deploy fails / times out   -> vienti_epaonnistui huomio, no retry
 #   xi   health never answers       -> vienti_epaonnistui
 #   xiv  production after the deploy is not the judged head, or unreadable
 #                                   -> vienti_epaonnistui ehto=tuotannon_commit
 #   xii  the same merge twice       -> one deploy command run
-#   xiii epic child                 -> the event also reaches the epic log
+#   xiii epic child                 -> the event also reaches the epic log;
+#        a failed deploy is a huomio: notified (#509), no runner anomaly (#510)
 #   xv   merge commit unreadable / marker not creatable
 #                                   -> huomio ehto=mergen_commit / merkki
 # plus the pr-watch triggers: a PR found MERGED (SKIP_CLOSED) and the watcher's
@@ -269,27 +270,27 @@ if grep -q 'repos/o/r/pulls/10' "$FIX/gh-calls.log"; then ok "ix   merge commit 
 
 # --- x: deploy fails / times out -------------------------------------------
 setup; echo 2 > "$FIX/deploy-rc"; run_deploy
-expect "x    deploy command fails" vienti_epaonnistui runnerin_poikkeama vienti 1
+expect "x    deploy command fails" vienti_epaonnistui huomio vienti 1
 run_deploy
-expect "x    failed deploy is not retried" vienti_epaonnistui runnerin_poikkeama vienti 1
+expect "x    failed deploy is not retried" vienti_epaonnistui huomio vienti 1
 if [ "$(grep -c -- '--END--' "$FIX/comments.log")" = 1 ] && grep -q 'ei yritetä uudelleen' "$FIX/comments.log"; then
   ok "x    one failure comment, hands over to a human"; else bad "x    failure comment count/wording"; fi
 setup; touch "$FIX/deploy-sleep"; export RUN_ISSUES_DEPLOY_TIMEOUT=1; run_deploy; unset RUN_ISSUES_DEPLOY_TIMEOUT
-expect "x    deploy command times out" vienti_epaonnistui runnerin_poikkeama vienti 1
+expect "x    deploy command times out" vienti_epaonnistui huomio vienti 1
 
 # --- xi: health -------------------------------------------------------------
 setup; echo 7 > "$FIX/curl-rc"; export RUN_ISSUES_DEPLOY_HEALTH_TIMEOUT=2; run_deploy
-expect "xi   health never answers" vienti_epaonnistui runnerin_poikkeama terveys 1
+expect "xi   health never answers" vienti_epaonnistui huomio terveys 1
 
 # --- xiv: production read back after the deploy ------------------------------
 # The default branch moved between the judgement and the deploy: the command
 # shipped a newer, unjudged tip.
 setup; echo "$C2" > "$FIX/deploy-ships"; run_deploy
-expect "xiv  production holds an unjudged commit after the deploy" vienti_epaonnistui runnerin_poikkeama tuotannon_commit 1
+expect "xiv  production holds an unjudged commit after the deploy" vienti_epaonnistui huomio tuotannon_commit 1
 if grep -q 'Kriittisen korjauksen vienti tuotantoon epäonnistui' "$FIX/comments.log" 2>/dev/null; then
   ok "xiv  PR commented as a failure"; else bad "xiv  no failure comment"; fi
 setup; echo "not a sha" > "$FIX/deploy-ships"; run_deploy
-expect "xiv  production unreadable after the deploy -> failure" vienti_epaonnistui runnerin_poikkeama tuotannon_commit 1
+expect "xiv  production unreadable after the deploy -> failure" vienti_epaonnistui huomio tuotannon_commit 1
 setup; echo "${M1:0:8}" > "$FIX/deploy-ships"; run_deploy
 expect "xiv  short form of the judged head -> deployed" vienti_onnistui eteneminen "" 1
 
@@ -314,6 +315,43 @@ run_deploy
 ef="$FIX/logs/epic-events/o__r__99.jsonl"
 if [ -f "$ef" ] && [ "$(tail -n 1 "$ef" | jq -r '"\(.laji)/\(.lapsi)/\(.luokka)"')" = "vienti_onnistui/5/eteneminen" ]; then
   ok "xiii epic child -> event in the epic log"; else bad "xiii epic log: $(cat "$ef" 2>/dev/null)"; fi
+# A failed deploy of an epic child is the target repo's fault: a huomio that the
+# epic notifier (#509) announces, never a runnerin_poikkeama the epic report
+# (#510) would file as a runner-anomaly issue in the runner's own repo (#529).
+setup
+echo '{"number":99,"repository_url":"https://api.github.com/repos/o/r","labels":[{"name":"epic"}]}' > "$FIX/parent-5.json"
+mkdir -p "$FIX/home"
+sent="$FIX/notify-sent.jsonl"
+cat > "$FIX/notify.sh" <<SH
+#!/usr/bin/env bash
+cat >> "$sent"
+SH
+chmod +x "$FIX/notify.sh"
+(
+  set +e
+  export HOME="$FIX/home"
+  . "$ROOT/lib/epic-notify.sh"
+  RUN_ISSUES_EPIC_NOTIFY_CMD="$FIX/notify.sh"; export RUN_ISSUES_EPIC_NOTIFY_CMD
+  epic_notify_tick >/dev/null 2>&1   # baseline: events after this are new
+) </dev/null || true
+sleep 1
+echo 2 > "$FIX/deploy-rc"; run_deploy
+ef="$FIX/logs/epic-events/o__r__99.jsonl"
+if [ -f "$ef" ] && [ "$(tail -n 1 "$ef" | jq -r '"\(.laji)/\(.lapsi)/\(.luokka)"')" = "vienti_epaonnistui/5/huomio" ]; then
+  ok "xiii failed deploy of an epic child -> huomio in the epic log"; else bad "xiii epic log: $(cat "$ef" 2>/dev/null)"; fi
+(
+  set +e
+  export HOME="$FIX/home"
+  . "$ROOT/lib/epic-notify.sh"
+  RUN_ISSUES_EPIC_NOTIFY_CMD="$FIX/notify.sh"; export RUN_ISSUES_EPIC_NOTIFY_CMD
+  epic_notify_tick >/dev/null 2>&1
+) </dev/null || true
+if [ "$( [ -f "$sent" ] && jq -sr '[.[] | select(.tyyppi == "huomio" and .tapahtuma.laji == "vienti_epaonnistui")] | length' "$sent")" = 1 ]; then
+  ok "xiii failed deploy -> one epic notification"; else bad "xiii notifications: $(cat "$sent" 2>/dev/null)"; fi
+anomalies=$( set +e; export HOME="$FIX/home"; . "$ROOT/lib/epic-report.sh"
+  epic_report_metrics "$ef" "2099-01-01T00:00:00Z" | jq -r '.anomalies | length' ) || true
+if [ "$anomalies" = 0 ]; then
+  ok "xiii failed deploy -> no runner anomaly in the epic report"; else bad "xiii epic report anomalies: $anomalies"; fi
 setup
 echo '{"number":98,"repository_url":"https://api.github.com/repos/o/r","labels":[{"name":"bug"}]}' > "$FIX/parent-5.json"
 run_deploy

@@ -360,11 +360,30 @@ _cd_epic_of() {
     <<<"$out" 2>/dev/null | awk -v d="$or" 'NF == 2 && $1 ~ /^[^\/]+\/[^\/]+$/ { print $1, $2; next } NF >= 1 { print d, $NF }'
 }
 
-# critical_deploy_record <owner/repo> <pr> <issue> <laji> <luokka> <ehto> <syy> <prod> <head>
+# critical_deploy_outcome_class <laji> — the event class of a deploy outcome.
+# The ONE place the class is chosen (single-rule); critical_deploy_record calls
+# it, so no call site can pick a class of its own.
+#
+# The boundary: the deploy command, the health URL and the production commit
+# command are all owned by the TARGET repo's configuration, so every way a
+# deploy fails or is skipped is the target repo's problem that needs a human —
+# `huomio`, which lib/epic-notify.sh announces. `runnerin_poikkeama` is reserved
+# for unexpected states of the runner's own machinery (#504); lib/epic-report.sh
+# files those as runner-anomaly issues in the runner's repo, so this module
+# never produces it. An unknown laji is `huomio` (fail-closed: a human hears).
+critical_deploy_outcome_class() {
+  case "${1-}" in
+    vienti_onnistui) echo eteneminen ;;
+    *) echo huomio ;;
+  esac
+}
+
+# critical_deploy_record <owner/repo> <pr> <issue> <laji> <ehto> <syy> <prod> <head>
 # Write the outcome to the repo log, the epic log (epic child) and the PR.
 critical_deploy_record() {
-  local or="$1" pr="$2" issue="$3" laji="$4" luokka="$5" ehto="$6" syy="$7" prod="$8" head="$9"
-  local taso line f epic body title
+  local or="$1" pr="$2" issue="$3" laji="$4" ehto="$5" syy="$6" prod="$7" head="$8"
+  local luokka taso line f epic body title
+  luokka=$(critical_deploy_outcome_class "$laji")
   case "$luokka" in eteneminen) taso=info ;; huomio) taso=warn ;; *) taso=error ;; esac
   f="${RUN_ISSUES_LOG_DIR:-$(default_log_dir)}/deploy/${or%%/*}__${or#*/}.jsonl"
   line=$(jq -nc --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg taso "$taso" --arg laji "$laji" \
@@ -440,7 +459,7 @@ critical_deploy_run() {
   # and a skip that is only logged would never be seen at all.
   case "$merge_sha" in ''|*[!0-9a-fA-F]*)
     _critical_deploy_log "PR #$pr: merge commit unknown — not deploying"
-    critical_deploy_record "$or" "$pr" "$issue" vienti_ohitettu huomio mergen_commit \
+    critical_deploy_record "$or" "$pr" "$issue" vienti_ohitettu mergen_commit \
       "mergen commitia ei saatu luettua GitHubista" "" ""
     return 0 ;;
   esac
@@ -449,13 +468,13 @@ critical_deploy_run() {
   if ! mkdir "$marker" 2>/dev/null; then
     [ -d "$marker" ] && return 0
     _critical_deploy_log "PR #$pr: idempotence marker could not be created — not deploying"
-    critical_deploy_record "$or" "$pr" "$issue" vienti_ohitettu huomio merkki \
+    critical_deploy_record "$or" "$pr" "$issue" vienti_ohitettu merkki \
       "viennin kertakäyttömerkkiä ei voitu luoda, joten vientiä ei tehty" "" "$merge_sha"
     return 0
   fi
 
   if [ -n "${CD_MISSING:-}" ]; then
-    critical_deploy_record "$or" "$pr" "$issue" vienti_ohitettu huomio asetukset \
+    critical_deploy_record "$or" "$pr" "$issue" vienti_ohitettu asetukset \
       "vientiasetukset vajaat: $CD_MISSING" "" ""
     return 0
   fi
@@ -466,7 +485,7 @@ critical_deploy_run() {
     res="${res#SKIP }"
     ehto="${res%% *}"; syy="${res#* }"
     _critical_deploy_log "PR #$pr: deploy skipped ($ehto): $syy"
-    critical_deploy_record "$or" "$pr" "$issue" vienti_ohitettu huomio "$ehto" "$syy" "" ""
+    critical_deploy_record "$or" "$pr" "$issue" vienti_ohitettu "$ehto" "$syy" "" ""
     return 0
   fi
   res="${res#OK }"; prod="${res%% *}"; head="${res#* }"
@@ -484,11 +503,11 @@ critical_deploy_run() {
     *) syy="vientikomento epäonnistui (rc $rc)" ;;
   esac
   if [ "$rc" -ne 0 ]; then
-    critical_deploy_record "$or" "$pr" "$issue" vienti_epaonnistui runnerin_poikkeama vienti "$syy" "$prod" "$head"
+    critical_deploy_record "$or" "$pr" "$issue" vienti_epaonnistui vienti "$syy" "$prod" "$head"
     return 0
   fi
   if ! _cd_health "$CD_HEALTH_URL"; then
-    critical_deploy_record "$or" "$pr" "$issue" vienti_epaonnistui runnerin_poikkeama terveys \
+    critical_deploy_record "$or" "$pr" "$issue" vienti_epaonnistui terveys \
       "terveysosoite ei vastannut onnistuneesti aikarajan sisällä" "$prod" "$head"
     return 0
   fi
@@ -498,16 +517,16 @@ critical_deploy_run() {
   # went out with it — read back, fail-closed.
   local after
   if ! after=$(critical_deploy_prod_sha "$repo"); then
-    critical_deploy_record "$or" "$pr" "$issue" vienti_epaonnistui runnerin_poikkeama tuotannon_commit \
+    critical_deploy_record "$or" "$pr" "$issue" vienti_epaonnistui tuotannon_commit \
       "viennin jälkeen tuotannon commitia ei voitu tarkistaa: $after" "$prod" "$head"
     return 0
   fi
   if ! _cd_sha_eq "$after" "$head"; then
-    critical_deploy_record "$or" "$pr" "$issue" vienti_epaonnistui runnerin_poikkeama tuotannon_commit \
+    critical_deploy_record "$or" "$pr" "$issue" vienti_epaonnistui tuotannon_commit \
       "tuotannossa on viennin jälkeen ${after}, tarkistettu commit oli ${head}: välissä on tarkistamattomia muutoksia" "$prod" "$head"
     return 0
   fi
-  critical_deploy_record "$or" "$pr" "$issue" vienti_onnistui eteneminen "" \
+  critical_deploy_record "$or" "$pr" "$issue" vienti_onnistui "" \
     "vienti, terveystarkistus ja tuotannon commitin tarkistus onnistuivat" "$prod" "$head"
   return 0
 }

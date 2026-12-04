@@ -441,8 +441,9 @@ ja runnerin login on sama, joten vienti ei lähde koskaan — erillinen runner-i
 on käyttöönoton edellytys.
 
 **Kirjaus:** `${RUN_ISSUES_LOG_DIR}/deploy/<owner>__<repo>.jsonl` (`laji` = `vienti_onnistui`,
-`vienti_epaonnistui` tai `vienti_ohitettu`; `luokka` = `eteneminen`, `runnerin_poikkeama` tai
-`huomio`), epicin lapsella lisäksi epicin tapahtumaloki, sekä PR-kommentti. Vientikomennon
+`vienti_epaonnistui` tai `vienti_ohitettu`; `luokka` = `eteneminen`, kun vienti onnistui, muuten
+`huomio`: viennin vika on kohderepon asetuksissa eikä runnerissa, joten epäonnistuminen tuottaa
+epicin ilmoituksen eikä koskaan `runner-anomaly`-issueta), epicin lapsella lisäksi epicin tapahtumaloki, sekä PR-kommentti. Vientikomennon
 tuloste menee vain vahdin omaan lokiin. Merkki
 `${RUN_ISSUES_LOG_DIR}/deploy/<owner>__<repo>/pr-<N>-<merge-sha>` luodaan ennen arviointia;
 epäonnistunutta vientiä ei yritetä uudelleen eikä peruta. Jos mergen commitia ei saada luettua
