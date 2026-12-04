@@ -6,6 +6,10 @@
 # Units:
 #   A  issue_parent_epic: epic parent, no parent (404), a parent that is not an
 #      epic, an unreadable parent, an unparseable answer
+#   T  issue_epic_of: a native parent wins; a task-list child of a `supervised`
+#      epic (the child set of list_epic_children); an epic with native children
+#      ignores its task-list; no epic body names the issue -> no per-epic read;
+#      an unreadable epic list -> rc 2
 #   B  epic_supervise_is_supervised: no label (no event read), a trusted human,
 #      a Bot, an unreadable event list; the verdict is cached per event
 #   C  the review gate's switch: heavy=0 + supervised -> on; heavy=0 alone ->
@@ -29,6 +33,8 @@
 #   E8 supervised, the epic's children unreadable on every tick -> a permanent
 #      trigger failure (rc 4, no review) that holds the PR for a human
 #      (needs-human + comment) once PR_WATCH_GATE_TRIGGER_FAIL_MAX repeat
+#   E9 no native parent, but a `supervised` epic lists the issue in its
+#      task-list -> reviewed against that epic's goal and held
 #
 # Plain bash, no network. Run: bash tests/test-epic-goal-review.sh
 
@@ -70,7 +76,11 @@ check() { if [ "$2" = "$3" ]; then pass "$1"; else fail "$1 (got '$2', want '$3'
 #                                EPIC_LABELS: the epic's labels (JSON array)
 #   api …/events…                GH_EVENTS (array); GH_EVENTS_FAIL=1 fails
 #   api …/collaborators/<l>/permission   GH_PERM_<l> (unset = failure)
-#   api --paginate …/sub_issues  SUB_ISSUES (array); SUB_ISSUES_FAIL=1 fails
+#   api --paginate …/sub_issues  SUB_ISSUES (array); SUB_ISSUES_FAIL=1 fails;
+#                                SUB_ISSUES_<epic> overrides it for one epic
+#   issue list --label epic …    TL_EPICS (array); TL_EPICS_FAIL=1 fails
+#   issue list (open set)        TL_OPEN (array of {number})
+#   issue view <n> --json body   TL_BODY (an epic body for list_epic_children)
 #   pr view / pr merge / pr comment / issue view — the watcher's own reads
 BIN="$ROOT/bin"; mkdir -p "$BIN"
 export GH_CALLS="$ROOT/gh-calls"
@@ -99,7 +109,15 @@ case "$*" in
     printf '%s\n' "${!var}"; exit 0 ;;
   *"/sub_issues"*)
     [ "${SUB_ISSUES_FAIL:-0}" = 1 ] && { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
-    printf '%s\n' "${SUB_ISSUES:-[]}"; exit 0 ;;
+    en=$(printf '%s' "$*" | sed -n 's|.*/issues/\([0-9]*\)/sub_issues.*|\1|p')
+    var="SUB_ISSUES_$en"
+    if [ -n "${!var+x}" ]; then printf '%s\n' "${!var}"; else printf '%s\n' "${SUB_ISSUES:-[]}"; fi
+    exit 0 ;;
+  "issue list "*"--label epic"*)
+    [ "${TL_EPICS_FAIL:-0}" = 1 ] && { echo "gh: Server Error (HTTP 502)" >&2; exit 1; }
+    printf '%s\n' "${TL_EPICS:-[]}"; exit 0 ;;
+  "issue list "*) printf '%s\n' "${TL_OPEN:-[]}"; exit 0 ;;
+  "issue view "*"--json body"*) printf '%s\n' "${TL_BODY:-}"; exit 0 ;;
 esac
 case "$1" in
   api) printf '%s\n' "$*" >> "$WORK/labels.log"; exit 0 ;;
@@ -167,6 +185,43 @@ PARENT_MODE=plain issue_parent_epic "$D" "" 5 "$TB" >/dev/null; check "A3 parent
 PARENT_MODE=fail issue_parent_epic "$D" "" 5 "$TB" >/dev/null; check "A4 unreadable parent rc" "$?" 2
 PARENT_MODE=junk issue_parent_epic "$D" "" 5 "$TB" >/dev/null; check "A5 unparseable parent rc" "$?" 2
 issue_parent_epic "$D" "" "x" "$TB" >/dev/null; check "A6 invalid issue number rc" "$?" 2
+
+# ===========================================================================
+echo "=== T: issue_epic_of ==="
+TL_BODY_200=$'Lapset:\n- [ ] #5 Tämä lapsi itse\n- [ ] #6 Sisar task-listalla\n- [x] #8 Valmis sisar'
+tl_epics() {  # tl_epics <body> — one open supervised epic #200 with <body>
+  TL_EPICS=$(jq -nc --arg b "$1" '[{number: 200, title: "Task-lista-epic",
+    body: ("EPIC-TL-MARK " + $b), labels: [{name: "epic"}, {name: "supervised"}],
+    url: "https://github.com/o/r/issues/200"}]')
+  export TL_EPICS
+}
+export TL_OPEN='[{"number":5},{"number":6}]' SUB_ISSUES_200='[]'
+tl_epics "$TL_BODY_200"
+out=$(PARENT_MODE=epic issue_epic_of "$D" o/r 5 "$TB" "$D/t1.json" supervised); rc=$?
+check "T1 native parent wins rc" "$rc" 0
+check "T1 native parent ref" "$out" "o/r 100"
+: > "$GH_CALLS"
+out=$(PARENT_MODE=none issue_epic_of "$D" o/r 5 "$TB" "$D/t2.json" supervised); rc=$?
+check "T2 task-list child rc" "$rc" 0
+check "T2 task-list epic ref" "$out" "o/r 200"
+check "T2 epic object stored" "$(jq -r '.title' "$D/t2.json" 2>/dev/null)" "Task-lista-epic"
+check "T2 stored labels" "$(jq -r '[.labels[].name] | join(",")' "$D/t2.json" 2>/dev/null)" "epic,supervised"
+grep -q -- '--label epic --label supervised' "$GH_CALLS" && pass "T2 only supervised epics listed" || fail "T2 label filter missing"
+out=$(PARENT_MODE=plain issue_epic_of "$D" o/r 5 "$TB" "" supervised); rc=$?
+check "T3 parent not an epic -> task-list epic rc" "$rc" 0
+SUB_ISSUES_200='[{"number":9,"state":"open","labels":[],"repository_url":"https://api.github.com/repos/o/r","title":"Natiivi"}]' \
+  PARENT_MODE=none issue_epic_of "$D" o/r 5 "$TB" "" supervised >/dev/null
+check "T4 native children win over the task-list rc" "$?" 1
+tl_epics $'- [ ] #55 Toinen issue\n- [ ] #500 Kolmas'
+: > "$GH_CALLS"
+PARENT_MODE=none issue_epic_of "$D" o/r 5 "$TB" "" supervised >/dev/null
+check "T5 no body names #5 rc" "$?" 1
+check "T5 no per-epic read" "$(calls_of /sub_issues)" 0
+TL_EPICS_FAIL=1 PARENT_MODE=none issue_epic_of "$D" o/r 5 "$TB" "" supervised >/dev/null
+check "T6 unreadable epic list rc" "$?" 2
+PARENT_MODE=fail issue_epic_of "$D" o/r 5 "$TB" "" supervised >/dev/null
+check "T7 unreadable parent rc" "$?" 2
+unset TL_EPICS SUB_ISSUES_200
 
 # ===========================================================================
 echo "=== B: epic_supervise_is_supervised ==="
@@ -442,6 +497,20 @@ check "E8 still no review" "$(reviews)" 0
 grep -q 'needs-human' "$WORK/labels.log" && pass "E8 needs-human added" || fail "E8 no needs-human"
 grep -q 'lapsi-issueita ei voitu lukea' "$WORK/comments.log" && pass "E8 hold comment says why" || fail "E8 comment"
 unset SUB_ISSUES_FAIL PR_WATCH_GATE_TRIGGER_FAIL_MAX
+
+echo "=== E9: task-list child of a supervised epic -> reviewed and held ==="
+setup E9
+export PARENT_MODE=none SUB_ISSUES_200='[]' TL_BODY="$TL_BODY_200"
+tl_epics "$TL_BODY_200"
+printf 'FINDING: high | high | tavoite | lapsi ei toteuta task-lista-epicin tavoitetta\nMERGE_GATE_RESULT: FINDINGS\n' > "$WORK/review.txt"
+run_watch
+check "E9 rc" "$RC" 10
+check "E9 not merged" "$(merged)" no
+check "E9 one review" "$(reviews)" 1
+grep -q 'EPIC-TL-MARK' "$RD/16-code-review.prompt" && pass "E9 prompt carries the task-list epic's body" || fail "E9 epic body missing"
+grep -q 'valvotun epicin o/r#200 lapsi' "$RD/16-code-review.prompt" && pass "E9 the gate names the epic" || fail "E9 reason missing"
+check "E9 one tavoite_pidatetty event" "$(f=$(epic_log_path o/r 200); [ -f "$f" ] && jq -c 'select(.laji == "tavoite_pidatetty")' "$f" | grep -c . || echo 0)" 1
+unset TL_EPICS TL_BODY SUB_ISSUES_200
 
 if [ "$FAIL" -ne 0 ]; then
   echo "FAILURES"

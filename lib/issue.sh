@@ -752,6 +752,8 @@ is_epic() {
 # issue_parent_epic <repo-dir> <owner/repo> <issue> [<timeout-bin>] [<json-out>]
 # The epic an issue is a native sub-issue of (issue #512) — the ONE parent read
 # (single-rule); a caller never queries `issues/<n>/parent` itself.
+# A caller that asks "is this issue an epic's child" uses issue_epic_of (below),
+# which adds the task-list children list_epic_children also counts.
 #   rc 0  stdout "<owner/repo> <N>": the parent carries the `epic` label (the
 #         parent's own owner/repo, from repository_url, so a cross-repo epic is
 #         addressed in its home repo)
@@ -797,6 +799,99 @@ issue_parent_epic() {
     */*" "[0-9]*) ;;
     *) return 2 ;;
   esac
+  if [ -n "$json_out" ]; then
+    local tmp
+    tmp=$(mktemp "$json_out.XXXXXX" 2>/dev/null) || return 2
+    if ! { printf '%s\n' "$out" > "$tmp" && mv -f "$tmp" "$json_out"; }; then
+      rm -f "$tmp"
+      return 2
+    fi
+  fi
+  printf '%s' "$res"
+  return 0
+}
+
+# issue_epic_of <repo-dir> <owner/repo> <issue> [<timeout-bin>] [<json-out>] [<label>]
+# The epic an issue is a child of, by the ONE child-set rule (list_epic_children,
+# docs/epic-orchestration.md §1.2): a native sub-issue parent first
+# (issue_parent_epic), then — only when there is no epic parent — the open epics
+# of the issue's own repo whose child set, resolved by list_epic_children,
+# contains the issue (a legacy task-list epic). A caller never decides epic
+# membership with a rule of its own (single-rule).
+#   <label>  an extra label the candidate epics must carry (e.g. `supervised`),
+#            so a caller that only cares about such epics pays one list call,
+#            not one per epic. Empty = every open `epic`.
+# Return codes and <json-out> as issue_parent_epic: rc 0 "<owner/repo> <N>"
+# (and the epic's issue object written to <json-out>), rc 1 not a child of any
+# such epic, rc 2 unreadable (fail-closed). Known limit: a task-list epic in
+# ANOTHER repo that lists this issue as `owner/repo#N` is not searched; a native
+# cross-repo parent is found by the first step.
+issue_epic_of() {
+  local repo="$1" or="${2:-}" n="$3" tb="${4:-}" json_out="${5:-}" label="${6:-}" ref rc=0
+  ref=$(issue_parent_epic "$repo" "$or" "$n" "$tb" "$json_out") || rc=$?
+  case "$rc" in
+    0) printf '%s' "$ref"; return 0 ;;
+    1) ;;
+    *) return 2 ;;
+  esac
+  local auth="" out
+  declare -F gha_with_token >/dev/null 2>&1 && auth="$_ISSUE_LIB_DIR/github-app-auth.sh"
+  # One bounded child shell (external-timeout) holds every call of the search.
+  # Child exit: 0 found (stdout = the epic object), 1 none, anything else unreadable.
+  local -a cmd=(bash -c '
+      cd "$2" || exit 2
+      . "$1/issue.sh"
+      set +e
+      runner=""
+      if [ -n "$6" ]; then . "$6"; runner=gha_with_token; fi
+      ghc=(gh); [ -n "$runner" ] && ghc=("$runner" gh)
+      or="$3"; n="$4"
+      # Empty <owner/repo> = gh infers the repo from the cwd, as everywhere else.
+      largs=(--state open --label epic); [ -n "$5" ] && largs+=(--label "$5")
+      [ -n "$or" ] && largs+=(--repo "$or")
+      epics=$("${ghc[@]}" issue list "${largs[@]}" \
+        --limit 200 --json number,title,body,labels,url) || exit 2
+      # Cheap pre-filter: a task-list child is written as #N, so an epic whose
+      # body never mentions #N cannot list it. list_epic_children decides.
+      cands=$(printf "%s" "$epics" | jq -c --arg n "$n" "
+          if type == \"array\" then .[] else error(\"not a list\") end
+          | select((.body // \"\") | test(\"#\" + \$n + \"([^0-9]|\$)\"))") || exit 2
+      while IFS= read -r e; do
+        [ -n "$e" ] || continue
+        en=$(printf "%s" "$e" | jq -r .number) || exit 2
+        body=$(printf "%s" "$e" | jq -r ".body // \"\"") || exit 2
+        if [ -n "$runner" ]; then
+          rows=$(list_epic_children . "$en" ${or:+"$or"} --gh-runner "$runner" --body "$body") || exit 2
+        else
+          rows=$(list_epic_children . "$en" ${or:+"$or"} --body "$body") || exit 2
+        fi
+        # The epic home repo, from its own URL (no extra call in origin mode).
+        eor=$(printf "%s" "$e" | jq -r "(.url // \"\") | capture(\"github.com/(?<r>[^/]+/[^/]+)/issues/\").r // empty") || exit 2
+        [ -n "$eor" ] || exit 2
+        if printf "%s\n" "$rows" | awk -F"\t" -v n="$n" -v or="$eor" \
+             "\$1 == n && (\$4 == or || \$4 == \"\") { f = 1 } END { exit !f }"; then
+          printf "%s" "$e" | jq -c --arg or "$eor" \
+            ". + {repository_url: (\"https://api.github.com/repos/\" + \$or)}" || exit 2
+          exit 0
+        fi
+      done <<EOF
+$cands
+EOF
+      exit 1' _ "$_ISSUE_LIB_DIR" "$repo" "$or" "$n" "$label" "$auth")
+  [ -n "$tb" ] && cmd=("$tb" --kill-after=5 60 "${cmd[@]}")
+  rc=0
+  out=$("${cmd[@]}" 2>/dev/null </dev/null) || rc=$?
+  case "$rc" in
+    0) ;;
+    1) return 1 ;;
+    *) return 2 ;;
+  esac
+  local res
+  res=$(printf '%s' "$out" | jq -r '
+      if type == "object" and (.number | type) == "number"
+      then "\(.repository_url | sub(".*/repos/"; "")) \(.number)" else empty end' 2>/dev/null) \
+    || return 2
+  case "$res" in */*" "[0-9]*) ;; *) return 2 ;; esac
   if [ -n "$json_out" ]; then
     local tmp
     tmp=$(mktemp "$json_out.XXXXXX" 2>/dev/null) || return 2

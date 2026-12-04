@@ -2995,8 +2995,10 @@ _pr_gate_hold_to_human() {
 
 # ----- Supervised epic child (issue #512) ----------------------------------
 # pr_epic_supervision <pr> <run-dir> <issue> — sets PR_EPIC_SUPERVISED (0/1)
-# and PR_EPIC_REF ("<owner/repo> <N>", the epic) for the merge gates. The parent
-# is read through lib/issue.sh's issue_parent_epic and the switch through
+# and PR_EPIC_REF ("<owner/repo> <N>", the epic) for the merge gates. The epic
+# is found through lib/issue.sh's issue_epic_of — a native parent, or a
+# `supervised` epic whose child set (list_epic_children, the one child-set rule)
+# lists the issue in its task-list — and the switch through
 # lib/epic-supervise.sh's epic_supervise_is_supervised — GitHub's state, never
 # the PR's content or this machine's supervision file (server-state-guard).
 # Read only here, at merge time, so the cost is per merging PR (CLAUDE.md §5.4).
@@ -3011,12 +3013,13 @@ pr_epic_supervision() {
   case "$issue" in ''|*[!0-9]*) return 0 ;; esac
   tb=$(preflight_timeout_bin)
   parent="$run_dir/epic-parent.json"
-  ref=$(issue_parent_epic "$REPO_ROOT" "$PR_OWNER_REPO" "$issue" "$tb" "$parent") || prc=$?
+  ref=$(issue_epic_of "$REPO_ROOT" "$PR_OWNER_REPO" "$issue" "$tb" "$parent" \
+    "$SUPERVISED_LABEL") || prc=$?
   case "$prc" in
     0) ;;
     1) rm -f "$parent"; return 0 ;;
     *)
-      log "PR #$pr_num: the parent of issue #$issue could not be read — not merging, retrying next poll"
+      log "PR #$pr_num: the epic of issue #$issue could not be read — not merging, retrying next poll"
       _pw_state_event "$run_dir" "pr_watch_skipped" "pr=$pr_num" "reason=epic_parent_unreadable"
       return 1
       ;;

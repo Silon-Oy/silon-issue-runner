@@ -561,7 +561,9 @@ toimi, vaikka label olisi paikallaan.
   epicin lapsi, PR-vahti ajaa koodikatselmuksen (merge-portti `review`) ajopolusta riippumatta.
   Katselmus saa epicin rungon ja sisarissueiden otsikot ja arvioi erikseen, toteuttaako muutos
   epicin tarkoitusta: lapsen kriteerit voivat täyttyä, vaikka epicin tavoite jää toteutumatta.
-  PR-vahti lukee vanhemman (`issue_parent_epic`) ja kytkimen (`epic_supervise_is_supervised`,
+  PR-vahti etsii epicin (`issue_epic_of`: natiivi vanhempi, tai valvottu epic, jonka
+  lapsijoukko `list_epic_children`in säännöllä sisältää issuen task-listalla) ja lukee kytkimen
+  (`epic_supervise_is_supervised`,
   sama sääntö kuin yllä mutta kirjoittamatta lokiin) suoraan GitHubista merge-hetkellä, joten
   tämä ei vaadi `RUN_ISSUES_EPIC_LOG=1`:tä. Watchlistin repomerkinnän `sample_data_command`
   ajetaan PR:n headissa aikarajalla ennen katselmusta, ja sen tuloste liitetään katselmukseen.
