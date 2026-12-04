@@ -567,6 +567,9 @@ toimi, vaikka label olisi paikallaan.
   sama sääntö kuin yllä mutta kirjoittamatta lokiin) suoraan GitHubista merge-hetkellä, joten
   tämä ei vaadi `RUN_ISSUES_EPIC_LOG=1`:tä. Watchlistin repomerkinnän `sample_data_command`
   ajetaan PR:n headissa aikarajalla ennen katselmusta, ja sen tuloste liitetään katselmukseen.
+  Komento ajetaan allowlist-ympäristössä (`env -i`, väliaikainen `HOME` ja gh-asetushakemisto,
+  lisäksi vain merkinnän `sample_data_env` nimeämät muuttujat), ja tuloste upotetaan aidan
+  sisään, jota tuloste ei voi sulkea (`lib/prompt-fence.sh`).
   Epäonnistunut ajo on deterministinen `high`-löydös. Tavoitetta tai esimerkkidataa koskeva
   pidätys kirjataan epicin lokiin kerran per head: `tavoite_pidatetty`, luokka `huomio`.
   Asetukset: `docs/env-reference.md`, `PR_WATCH_SAMPLE_DATA_*`.
