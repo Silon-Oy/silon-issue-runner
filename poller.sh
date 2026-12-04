@@ -938,10 +938,14 @@ _dispatch_audit_pass() {
 # The review runs detached in tmux like an audit: the tick never waits for the
 # agent, epic-review.sh sources the machine env file this poller never reads
 # (CLAUDE.md §8), and the session name starts with `run-issues-` so it counts
-# against GLOBAL_MAX. Once-only is the script's own marker check on GitHub; a
+# against GLOBAL_MAX. The tmux session inherits the tmux server's environment,
+# not this poller's, so the review's poller.env settings (event log, round cap,
+# …) are passed on the command line from the one list in lib/epic.sh
+# (epic_review_forward_env, issue #528) — the review and the poller then agree
+# on the round cap. Once-only is the script's own marker check on GitHub; a
 # launch failure (exit 5) writes nothing, so the epic is due again next tick.
 _dispatch_epic_review_pass() {
-  local epic session active close_arg=""
+  local epic session active close_arg="" fwd
   [ "${RUN_ISSUES_EPIC_AUTO_REVIEW:-0}" = "1" ] || return 0
   [ "${EPIC_REVIEWS_STARTED:-0}" -lt 1 ] || return 0
   epic="${EPIC_REVIEW_DUE%% *}"
@@ -959,8 +963,9 @@ _dispatch_epic_review_pass() {
   [ "${RUN_ISSUES_EPIC_AUTO_CLOSE_ON_MET:-0}" = "1" ] && close_arg=" --close-on-met"
   EPIC_REVIEWS_STARTED=$((EPIC_REVIEWS_STARTED + 1))
   echo "$(date -u +%FT%TZ) poller: reviewing epic $session for repo=$REPO_PATH epic=$epic remote=$REMOTE close_on_met=${RUN_ISSUES_EPIC_AUTO_CLOSE_ON_MET:-0}" >> "$LOG"
+  fwd="$(epic_review_forward_env)"
   tmux new-session -d -s "$session" \
-    "$ORCH_ENV '${RUN_ISSUES_HOME}/epic-review.sh' '$epic' --repo '$REPO_PATH' --remote '$REMOTE'${close_arg} 2>&1 | tee -a '$RUNS_LOG'"
+    "$ORCH_ENV${fwd} '${RUN_ISSUES_HOME}/epic-review.sh' '$epic' --repo '$REPO_PATH' --remote '$REMOTE'${close_arg} 2>&1 | tee -a '$RUNS_LOG'"
   return 0
 }
 

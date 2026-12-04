@@ -550,6 +550,31 @@ epic_review_max_rounds() {
   echo "$v"
 }
 
+# EPIC_REVIEW_FORWARD_VARS — the ONE list of settings the poller passes on to
+# the epic-review.sh it starts in tmux (issue #528). A tmux session inherits the
+# tmux SERVER's environment, not the poller's, and poller.env is sourced into
+# the poller without export — so without this list the automatic review ran
+# with RUN_ISSUES_EPIC_LOG off (no katselmus_tulos line in the event log) and
+# the default round cap instead of the one the poller decided "due" with.
+# An allowlist, not the poller's whole environment: nothing else in poller.env
+# (App credentials, other policy) reaches the session. The notify settings are
+# here because they steer the event log's notifications; epic-review.sh does
+# not run the notify command itself — the poller's epic_notify_tick sends from
+# the log lines the review writes.
+EPIC_REVIEW_FORWARD_VARS="RUN_ISSUES_EPIC_LOG RUN_ISSUES_EPIC_REVIEW_ROUNDS RUN_ISSUES_EPIC_REVIEW_MAX RUN_ISSUES_EPIC_REVIEW_TIMEOUT RUN_ISSUES_EPIC_NOTIFY_CMD RUN_ISSUES_EPIC_NOTIFY_TIMEOUT"
+
+# epic_review_forward_env — prints ` NAME=<%q value>` for every name in
+# EPIC_REVIEW_FORWARD_VARS that is SET in this process (an empty value counts as
+# set), ready to prefix a shell command line. An unset name is not printed, so
+# the review keeps its own default. Pure: reads only the environment.
+epic_review_forward_env() {
+  local n
+  for n in $EPIC_REVIEW_FORWARD_VARS; do
+    [ -n "${!n+x}" ] || continue
+    printf ' %s=%q' "$n" "${!n}"
+  done
+}
+
 # epic_review_marker <round> <result> <children-fp> — the marker line a review
 # round writes on the first line of its comment.
 epic_review_marker() {

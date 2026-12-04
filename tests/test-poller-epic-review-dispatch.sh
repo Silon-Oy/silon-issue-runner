@@ -32,6 +32,11 @@ bad() { echo "FAIL: $1"; FAIL=1; }
 # session_suffix lives in lib/git-remote.sh (function-only).
 # shellcheck source=../lib/git-remote.sh
 . "$HERE/../lib/git-remote.sh"
+# epic_review_forward_env (the settings passed on to the review, issue #528)
+# lives in lib/epic.sh, which sources with `set -e`.
+# shellcheck source=../lib/epic.sh
+RUN_ISSUES_ENV_FILE=/dev/null . "$HERE/../lib/epic.sh"
+set +e
 
 extract_fn() {
   awk -v fname="$1" '
