@@ -426,7 +426,9 @@ pr_last_decision() {
 # handed to a human with the needs-human hold: a CI-repair handover
 # (blocked/ci_repair_failed*), a merge-gate hold (blocked/*_gate_failed*), a
 # repeated merge refusal (blocked/merge_failed*), CI that never reported on the
-# watcher's pushed head (blocked/ci_not_reported*) or a conflict handover
+# watcher's pushed head (blocked/ci_not_reported*), a worktree that could not be
+# synced to the PR's remote head before a rebase or a CI repair
+# (blocked/worktree_diverged*, issue #524) or a conflict handover
 # (pr_conflicted/ci_red_after_resolution* | rebase_conflict*). The ONE list:
 # the watcher's scan re-emits exactly these finalised runs, its hold gate holds
 # them while needs-human is on an open PR, and the poller's critical-deploy
@@ -435,7 +437,7 @@ pr_last_decision() {
 pr_watch_handover() {
   case "${1-}" in
     blocked)
-      case "${2-}" in ci_repair_failed*|*_gate_failed*|merge_failed*|ci_not_reported*) return 0 ;; esac ;;
+      case "${2-}" in ci_repair_failed*|*_gate_failed*|merge_failed*|ci_not_reported*|worktree_diverged*) return 0 ;; esac ;;
     pr_conflicted)
       case "${2-}" in ci_red_after_resolution*|rebase_conflict*) return 0 ;; esac ;;
   esac

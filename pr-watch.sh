@@ -201,11 +201,15 @@
 #      refusals on the same head the PR is held for a human instead
 #      (needs-human label + comment, run blocked/merge_failed_pr_<n>)
 #   6  conflict needs a human (AI could not resolve / CI red — rebase aborted or
-#      left for inspection, PR commented, needs-human label added)
+#      left for inspection, PR commented, needs-human label added), or the
+#      worktree could not be synced to the PR's remote head before the rebase
+#      (held, nothing rebased or pushed, run blocked/worktree_diverged_pr_<n>)
 #   7  post-merge migration failed
 #   8  red CI needs a human (AI could not repair / CI stayed red / attempt cap
 #      reached — PR commented, needs-human label added), or CI on the watcher's
-#      pushed head never reported within PR_WATCH_CI_NO_REPORT_MAX rounds
+#      pushed head never reported within PR_WATCH_CI_NO_REPORT_MAX rounds, or the
+#      worktree could not be synced to the PR's remote head before the repair
+#      (held, nothing repaired or pushed, run blocked/worktree_diverged_pr_<n>)
 #   9  gh is missing or unauthenticated (checked once per run before the first PR
 #      call, same lib/preflight.sh mechanism as the orchestrator's S0 gate) — a
 #      durable condition, not the transient "retry next poll" of code 4
@@ -1278,14 +1282,24 @@ pr_resolve() {
   # single-remote case).
   log "rebasing PR #$pr_num branch '$branch' onto $PR_ROUTE_REMOTE/$base_ref in worktree $worktree"
 
-  # Fetch first so a network/auth failure is distinguishable from a conflict
-  # (transient — retry next poll, do not claim a conflict or comment).
-  if ! _pr_fetch "$worktree" "$base_ref"; then
-    log "git fetch $PR_ROUTE_REMOTE $base_ref failed for PR #$pr_num — retrying next poll"
+  # Fetch the base AND the PR branch, and bring the worktree to the PR's remote
+  # head before rebasing (issue #524): rebasing a stale head either fails the
+  # push on every tick or overwrites what someone else pushed. A fetch failure is
+  # distinguishable from a conflict (transient — retry next poll, no comment); a
+  # worktree that cannot be synced is held, with nothing rebased or pushed.
+  local src=0 synced_sha
+  _pr_sync_worktree_to_remote "$worktree" "$branch" "$base_ref" || src=$?
+  if [ "$src" -eq 1 ]; then
+    log "git fetch $PR_ROUTE_REMOTE $base_ref $branch failed for PR #$pr_num — retrying next poll"
     [ -n "$run_dir" ] && [ -d "$run_dir" ] && \
       _pw_state_event "$run_dir" "pr_watch_skipped" "pr=$pr_num" "reason=fetch_failed"
     return 4
   fi
+  if [ "$src" -ne 0 ]; then
+    _pr_worktree_diverged_hold "$pr_num" "$run_dir" "$worktree" "$branch" rebase || return 4
+    return 6
+  fi
+  synced_sha="$PR_SYNC_HEAD"
 
   # Attempt the rebase INSIDE the feature worktree, never on the base branch.
   local rebase_rc=0
@@ -1293,7 +1307,7 @@ pr_resolve() {
 
   if [ "$rebase_rc" -eq 0 ]; then
     # Conflict-free rebase. Publish it and revalidate CI.
-    _pr_publish_and_revalidate "$pr_num" "$rid" "$run_dir" "$worktree" "$branch" "$base_ref" "$prior_head"
+    _pr_publish_and_revalidate "$pr_num" "$rid" "$run_dir" "$worktree" "$branch" "$base_ref" "$prior_head" "$synced_sha"
     return $?
   fi
 
@@ -1306,7 +1320,7 @@ pr_resolve() {
     log "AI resolved conflicts for PR #$pr_num — rebase complete, publishing + revalidating CI"
     [ -n "$run_dir" ] && [ -d "$run_dir" ] && \
       _pw_state_event "$run_dir" "pr_conflict_resolved" "pr=$pr_num"
-    _pr_publish_and_revalidate "$pr_num" "$rid" "$run_dir" "$worktree" "$branch" "$base_ref" "$prior_head"
+    _pr_publish_and_revalidate "$pr_num" "$rid" "$run_dir" "$worktree" "$branch" "$base_ref" "$prior_head" "$synced_sha"
     return $?
   fi
 
@@ -1420,6 +1434,9 @@ _pr_mark_needs_human() {
 #                              within PR_WATCH_CI_NO_REPORT_MAX rounds
 #   rebase_conflict          — the AI could not resolve the rebase conflict
 #   ci_repair_failed         — the CI-repair agent could not turn CI green
+#   worktree_diverged        — the run's worktree could not be synced to the PR's
+#                              remote head before a rebase or a CI repair
+#                              (diverged, ahead, dirty or no remote branch)
 #   <gate>_gate_failed       — a merge gate held the PR (e.g. security_gate_failed)
 # An empty or non-hex head becomes `unknown`. The caller keeps its own state_finalize and
 # path-specific event (their states and reasons differ, and scan_candidates
@@ -1477,18 +1494,21 @@ _pr_merge_failed() {
   _pr_hold "$pr_num" merge_failed "$head" "$body" "$run_dir"
 }
 
-# _pr_publish_and_revalidate <pr-number> <run-id> <run-dir> <worktree> <branch> [base-ref] [prior-head]
+# _pr_publish_and_revalidate <pr-number> <run-id> <run-dir> <worktree> <branch> [base-ref] [prior-head] [synced-sha]
 # Force-pushes the rebased branch and revalidates CI. Shared by the clean-rebase
 # and AI-resolved paths so the CI gate is identical on both.
 # <prior-head> is the PR's head before the push (pr_wait_ci_green).
+# <synced-sha> is the remote head the worktree was synced to before the rebase
+# (_pr_sync_worktree_to_remote): the push's explicit lease. Empty => the push is
+# refused (fail-closed) and the path returns 6 like any failed push.
 # Returns 0 (CI green, caller proceeds to merge), 6 (push failed / CI red /
 # CI never reported within PR_WATCH_CI_NO_REPORT_MAX rounds) or 4 (the wait
 # timed out or the head moved on — re-decided next tick, issue #525).
 _pr_publish_and_revalidate() {
-  local pr_num="$1" rid="$2" run_dir="$3" worktree="$4" branch="$5" base_ref="${6:-main}" prior_head="${7:-}"
+  local pr_num="$1" rid="$2" run_dir="$3" worktree="$4" branch="$5" base_ref="${6:-main}" prior_head="${7:-}" synced_sha="${8:-}"
 
-  log "rebase landed — force-pushing $branch (--force-with-lease) and revalidating CI"
-  if _pr_force_push "$worktree" "$branch"; then
+  log "rebase landed — force-pushing $branch (--force-with-lease=…:${synced_sha:-?}) and revalidating CI"
+  if _pr_force_push "$worktree" "$branch" "$synced_sha"; then
     :
   else
     log "force-push failed for PR #$pr_num after rebase"
@@ -1730,28 +1750,120 @@ _pr_fetch() {
   return "$ok"
 }
 
-# _pr_force_push <worktree> <branch> — push the branch with --force-with-lease,
-# using the App token via http.extraheader when App mode is on (same pattern as
-# the orchestrator's push; the header is captured to a local and never echoed).
-# --force-with-lease is safe for BOTH a rewritten (rebased) branch and a plain
-# fast-forward (a new CI-fix commit): it only refuses if the remote ref moved
-# unexpectedly. Pushes to the PR's OWN remote (PR_ROUTE_REMOTE, issue #33), not a
-# hardcoded origin — "origin" in the common single-remote case. Returns 0 on
+# _pr_sync_worktree_to_remote <worktree> <branch> <ref>... — the ONE rule for
+# bringing the run's worktree to the PR's remote head before anything writes to
+# it (issue #524, single-rule): the merge gate, the rebase path (pr_resolve) and
+# the CI-repair path (pr_fix_ci) all call it before they touch the worktree.
+# Fetches <ref>... AND <branch> from the PR's own remote (_pr_fetch), then
+# requires HEAD == <remote>/<branch>. A worktree BEHIND the remote (someone else
+# pushed) is fast-forwarded, but only when it is clean. Everything else is not
+# ours to reconcile and is reported as rc 2:
+#   - diverged (a human rebase / force-push on either side),
+#   - dirty (a fix agent's leftovers),
+#   - AHEAD of the remote: --ff-only succeeds as a no-op there, hence the HEAD
+#     check after it. Local commits nobody pushed are not published silently —
+#     _pr_ci_repair_park resets the branch precisely so a rejected repair is not
+#     sent by the next push of this worktree,
+#   - no remote branch at all.
+# Rebasing or repairing a stale head instead would either fail the push on every
+# tick (stale lease) or, with a fresh tracking ref, overwrite the other commits.
+# Sets PR_SYNC_HEAD (worktree head) and PR_SYNC_REMOTE_SHA (remote head); on rc 0
+# they are equal, and that sha is the lease the caller's _pr_force_push uses.
+# Returns 0 synced, 1 fetch failed (transient — retry next poll), 2 diverged,
+# dirty, ahead or no remote head (durable — the caller holds).
+_pr_sync_worktree_to_remote() {
+  local worktree="$1" branch="$2"; shift 2
+  PR_SYNC_HEAD=""
+  PR_SYNC_REMOTE_SHA=""
+  _pr_fetch "$worktree" "$@" "$branch" || return 1
+  local sha remote_sha
+  sha=$( cd "$worktree" && git rev-parse HEAD 2>/dev/null || true )
+  remote_sha=$( cd "$worktree" && git rev-parse --verify -q "$PR_ROUTE_REMOTE/$branch" 2>/dev/null || true )
+  if [ -z "$sha" ] || [ "$sha" != "$remote_sha" ]; then
+    if [ -n "$sha" ] && [ -n "$remote_sha" ] \
+       && ! ( cd "$worktree" && git status --porcelain 2>/dev/null | grep -q . ) \
+       && ( cd "$worktree" && git merge --ff-only -q "$remote_sha" >/dev/null 2>&1 ) \
+       && [ "$( cd "$worktree" && git rev-parse HEAD 2>/dev/null )" = "$remote_sha" ]; then
+      sha="$remote_sha"
+    else
+      PR_SYNC_HEAD="${sha:-}"
+      PR_SYNC_REMOTE_SHA="${remote_sha:-}"
+      return 2
+    fi
+  fi
+  PR_SYNC_HEAD="$sha"
+  PR_SYNC_REMOTE_SHA="$remote_sha"
+  return 0
+}
+
+# _pr_force_push <worktree> <branch> <expected-sha> — push the branch with an
+# EXPLICIT lease, --force-with-lease=refs/heads/<branch>:<expected-sha>, using the
+# App token via http.extraheader when App mode is on (same pattern as the
+# orchestrator's push; the header is captured to a local and never echoed).
+# <expected-sha> is the remote head the caller synced to
+# (_pr_sync_worktree_to_remote): the push is a compare-and-swap against the
+# SERVER's ref, so a push that landed in between is refused, not overwritten. A
+# bare --force-with-lease would compare against the local tracking ref, which any
+# fetch (the merge gate's included) refreshes without moving HEAD — and then a
+# rebase of the stale head overwrites the other commits (issue #524). An empty
+# <expected-sha> is refused without a push (fail-closed, no fallback to the bare
+# lease). Safe for both a rewritten (rebased) branch and a plain fast-forward.
+# Pushes to the PR's OWN remote (PR_ROUTE_REMOTE, issue #33). Returns 0 on
 # success, 1 on failure.
 _pr_force_push() {
-  local worktree="$1" branch="$2"
+  local worktree="$1" branch="$2" expected="${3:-}"
   local remote="${PR_ROUTE_REMOTE:-origin}"
+  if [ -z "$expected" ]; then
+    log "refusing to push '$branch': no expected remote head for the lease (fail-closed)"
+    return 1
+  fi
+  local lease="--force-with-lease=refs/heads/$branch:$expected"
   local _hdr="" _h=""
   if _h=$(gha_git_push_header 2>/dev/null); then _hdr="$_h"; fi
   _h=""
   local ok=1
   if [ -n "$_hdr" ]; then
-    ( cd "$worktree" && git -c "http.extraheader=$_hdr" push --force-with-lease "$remote" "$branch" ) && ok=0
+    ( cd "$worktree" && git -c "http.extraheader=$_hdr" push "$lease" "$remote" "$branch" ) && ok=0
   else
-    ( cd "$worktree" && git push --force-with-lease "$remote" "$branch" ) && ok=0
+    ( cd "$worktree" && git push "$lease" "$remote" "$branch" ) && ok=0
   fi
   _hdr=""
   return "$ok"
+}
+
+# _pr_worktree_diverged_hold <pr> <run-dir> <worktree> <branch> <path> — hold a
+# PR whose worktree could not be synced to the remote head
+# (_pr_sync_worktree_to_remote rc 2) on the rebase or CI-repair <path>. Nothing
+# was rebased, repaired or pushed. A merged or closed PR is never held: rc 1, no
+# write. Otherwise the run is finalised blocked/worktree_diverged_pr_<n> (which
+# pr_watch_handover re-arms when the label is removed) and the PR held via
+# _pr_hold with a comment naming both heads; rc 0. Reads PR_SYNC_HEAD and
+# PR_SYNC_REMOTE_SHA.
+_pr_worktree_diverged_hold() {
+  local pr_num="$1" run_dir="$2" worktree="$3" branch="$4" path="$5"
+  if _pr_is_gone "$pr_num"; then
+    log "PR #$pr_num is $PR_GONE_STATE — not holding the diverged worktree ($path)"
+    return 1
+  fi
+  local head="${PR_SYNC_HEAD:-}" remote_head="${PR_SYNC_REMOTE_SHA:-}"
+  log "PR #$pr_num: worktree head '${head:-?}' is not the PR head '${remote_head:-?}' and cannot be fast-forwarded — no $path, holding for a human"
+  if [ -n "$run_dir" ] && [ -d "$run_dir" ]; then
+    state_finalize "$run_dir" "blocked" "worktree_diverged_pr_$pr_num"
+    _pw_state_event "$run_dir" "pr_watch_skipped" "pr=$pr_num" "reason=worktree_diverged" \
+      "path=$path" "head=${head:-}" "remote_head=${remote_head:-}"
+  fi
+  local action
+  case "$path" in
+    rebase) action="rebasea" ;;
+    *) action="CI-korjausta" ;;
+  esac
+  local body
+  body=$(printf '%s\n\n%s\n\n%s\n' \
+    "PR-valvoja ei voinut aloittaa ${action}, koska ajon worktreen \`$worktree\` head (\`${head:-?}\`) ei ole PR:n etähead (\`${remote_head:-?}\`) haaralla \`$PR_ROUTE_REMOTE/$branch\`, eikä worktreetä voitu siirtää siihen: haara on erkaantunut, worktree on etähaaraa edellä tai likainen, tai etähaaraa ei löydy." \
+    "Mitään **ei rebasettu, korjattu eikä pushattu**: vanhan headin päälle tehty työ olisi ylikirjoittanut haaraan pushatut commitit." \
+    "Synkkaa worktree PR:n etäheadiin (tai siirrä paikalliset muutokset sivuun) ja poista sitten \`needs-human\`-label: valvoja käsittelee PR:n uudelleen.")
+  _pr_hold "$pr_num" worktree_diverged "$remote_head" "$body" "$run_dir"
+  return 0
 }
 
 # pr_ci_repair_preflight — is the claude CLI usable for a CI-repair call?
@@ -1874,6 +1986,26 @@ pr_fix_ci() {
     return 4
   fi
 
+  local base_ref
+  base_ref=$(jq -r '.baseRefName // "main"' <<<"$pr_json")
+
+  # The repair runs on the PR's remote head, not on whatever the worktree last
+  # saw (issue #524): fetch the base and the branch and fast-forward a clean
+  # worktree. Done BEFORE the attempt is recorded, so an unsynced attempt never
+  # spends the cap. A fetch failure is transient (retry next poll); a worktree
+  # that cannot be synced is held with nothing repaired or pushed.
+  local src=0
+  _pr_sync_worktree_to_remote "$worktree" "$branch" "$base_ref" || src=$?
+  if [ "$src" -eq 1 ]; then
+    log "git fetch $PR_ROUTE_REMOTE $base_ref $branch failed for PR #$pr_num — retrying next poll"
+    _pw_state_event "$run_dir" "pr_watch_skipped" "pr=$pr_num" "reason=fetch_failed"
+    return 4
+  fi
+  if [ "$src" -ne 0 ]; then
+    _pr_worktree_diverged_hold "$pr_num" "$run_dir" "$worktree" "$branch" ci_repair || return 4
+    return 8
+  fi
+
   # Attempt cap from the durable event log (pr_ci_repair_attempted). grep -c
   # prints a count but exits 1 on zero matches; `|| true` keeps that from
   # tripping `set -e`, and the default handles a missing file.
@@ -1890,9 +2022,6 @@ pr_fix_ci() {
     return 8
   fi
 
-  local base_ref
-  base_ref=$(jq -r '.baseRefName // "main"' <<<"$pr_json")
-
   # Best-effort failed-CI log excerpt (bounded). The agent's most reliable source
   # is the worktree itself (it reproduces the failure locally), so an empty log
   # here is not fatal — it just means the prompt leans on the check names + local
@@ -1906,8 +2035,7 @@ pr_fix_ci() {
   _pw_state_event "$run_dir" "pr_ci_repair_attempted" "pr=$pr_num" "attempt=$((attempts + 1))"
   _pw_state_event "$run_dir" "pr_ci_repair_started" "pr=$pr_num"
 
-  local head_before
-  head_before=$( cd "$worktree" && git rev-parse HEAD 2>/dev/null || echo "" )
+  local head_before="$PR_SYNC_HEAD"
 
   # The issue's acceptance criteria are locked (#482): the agent gets them so a
   # red test that contradicts a criterion is fixed in the test, not in the
@@ -2013,7 +2141,7 @@ pr_fix_ci() {
   fi
 
   # Publish + mandatory CI revalidation. CI is the real gate.
-  if ! _pr_force_push "$worktree" "$branch"; then
+  if ! _pr_force_push "$worktree" "$branch" "$head_before"; then
     log "force-push failed after CI-repair for PR #$pr_num"
     _pw_state_event "$run_dir" "pr_watch_skipped" "pr=$pr_num" "reason=push_failed"
     _pr_ci_handover_to_human "$pr_num" "$run_dir" "$worktree" "$failed_checks" \
@@ -2416,33 +2544,25 @@ pr_run_merge_gate() {
   fi
 
   # Review exactly what GitHub would merge: the remote head. A worktree behind it
-  # is fast-forwarded; one that diverges is not ours to reconcile. The HEAD check
-  # after the merge matters: --ff-only succeeds as a no-op on a worktree AHEAD of
-  # the remote, which would leave unreviewed local commits under the review.
-  if ! _pr_fetch "$worktree" "$base_ref" "$branch"; then
+  # is fast-forwarded; one that diverges is not ours to reconcile
+  # (_pr_sync_worktree_to_remote, shared with the rebase and CI-repair paths).
+  local sha src=0
+  _pr_sync_worktree_to_remote "$worktree" "$branch" "$base_ref" || src=$?
+  if [ "$src" -eq 1 ]; then
     log "merge gate '$gate': git fetch failed for PR #$pr_num — retrying next poll"
     _pw_state_event "$run_dir" "pr_watch_skipped" "pr=$pr_num" "reason=fetch_failed"
     return 4
   fi
-  local sha remote_sha
-  sha=$( cd "$worktree" && git rev-parse HEAD 2>/dev/null || true )
-  remote_sha=$( cd "$worktree" && git rev-parse --verify -q "$PR_ROUTE_REMOTE/$branch" 2>/dev/null || true )
-  if [ -z "$sha" ] || [ "$sha" != "$remote_sha" ]; then
-    if [ -n "$sha" ] && [ -n "$remote_sha" ] \
-       && ! ( cd "$worktree" && git status --porcelain 2>/dev/null | grep -q . ) \
-       && ( cd "$worktree" && git merge --ff-only -q "$remote_sha" >/dev/null 2>&1 ) \
-       && [ "$( cd "$worktree" && git rev-parse HEAD 2>/dev/null )" = "$remote_sha" ]; then
-      sha="$remote_sha"
-    else
-      # Durable too: a diverged or dirty worktree (a human rebase / force-push,
-      # or a fix agent's leftovers) does not reconcile itself on a later tick.
-      log "merge gate '$gate': worktree head '${sha:-?}' is not the PR head '${remote_sha:-?}' for PR #$pr_num — not reviewing a head GitHub would not merge"
-      _pw_state_event "$run_dir" "pr_watch_skipped" "pr=$pr_num" "reason=gate_head_mismatch"
-      _pr_gate_hold_to_human "$gate" "$pr_num" "$run_dir" "$worktree" "${remote_sha:-?}" \
-        "worktreen head (\`${sha:-?}\`) ei ole PR:n head eikä sitä voitu siirtää siihen (haara on erkaantunut tai worktree on likainen)" "" launch_failed || return 4
-      return 10
-    fi
+  if [ "$src" -ne 0 ]; then
+    # Durable too: a diverged or dirty worktree (a human rebase / force-push,
+    # or a fix agent's leftovers) does not reconcile itself on a later tick.
+    log "merge gate '$gate': worktree head '${PR_SYNC_HEAD:-?}' is not the PR head '${PR_SYNC_REMOTE_SHA:-?}' for PR #$pr_num — not reviewing a head GitHub would not merge"
+    _pw_state_event "$run_dir" "pr_watch_skipped" "pr=$pr_num" "reason=gate_head_mismatch"
+    _pr_gate_hold_to_human "$gate" "$pr_num" "$run_dir" "$worktree" "${PR_SYNC_REMOTE_SHA:-?}" \
+      "worktreen head (\`${PR_SYNC_HEAD:-?}\`) ei ole PR:n head eikä sitä voitu siirtää siihen (haara on erkaantunut tai worktree on likainen)" "" launch_failed || return 4
+    return 10
   fi
+  sha="$PR_SYNC_HEAD"
   PR_GATE_START_SHA="$sha"
 
   # A verdict that depends on the base is recorded against it too: a head found
@@ -3011,7 +3131,7 @@ _pr_gate_fix() {
     GATE_WHY="PR mergettiin tai suljettiin korjauksen aikana"
     return 1
   fi
-  if ! _pr_force_push "$worktree" "$branch"; then
+  if ! _pr_force_push "$worktree" "$branch" "$sha"; then
     GATE_WHY="korjauksen push epäonnistui"
     return 1
   fi
