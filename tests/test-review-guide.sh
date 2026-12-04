@@ -87,6 +87,7 @@ SH
   mkdir -p "$WORK/created"
   cat > "$BIN/gh" <<SH
 #!/usr/bin/env bash
+case "\$*" in "api repos/"*"/parent") echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;; esac  # no epic parent (#512)
 printf '%s\n' "\$*" >> "$WORK/gh.log"
 if [ "\$1" = pr ] && [ "\$2" = list ]; then cat "$WORK/prs.json"; exit 0; fi
 [ "\$1" = api ] || exit 0

@@ -253,6 +253,7 @@ BIN="$WORK/bin"; mkdir -p "$BIN"
 COMMENT_BODY="$WORK/comment_body.txt"
 cat > "$BIN/gh" <<SH
 #!/usr/bin/env bash
+case "\$*" in "api repos/"*"/parent") echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;; esac  # no epic parent (#512)
 case "\$1 \$2" in
   "pr view")
     cat <<'JSON'

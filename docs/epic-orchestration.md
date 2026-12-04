@@ -557,6 +557,17 @@ toimi, vaikka label olisi paikallaan.
   havainnolla. Muihin `blocked`-syihin ei kosketa, koska ne ovat ihmisen vastattavia.
   `timed_out`- ja `usage_limited`-ajot poller käynnistää jo itse. Epäonnistunut toimi kirjataan
   kerran (`valvonta_toimi_epaonnistui`) ja yritetään uudelleen seuraavalla tikillä.
+- **Lapsen PR katselmoidaan epicin tavoitetta vasten** (#512). Kun PR:n issue on valvotun
+  epicin lapsi, PR-vahti ajaa koodikatselmuksen (merge-portti `review`) ajopolusta riippumatta.
+  Katselmus saa epicin rungon ja sisarissueiden otsikot ja arvioi erikseen, toteuttaako muutos
+  epicin tarkoitusta: lapsen kriteerit voivat täyttyä, vaikka epicin tavoite jää toteutumatta.
+  PR-vahti lukee vanhemman (`issue_parent_epic`) ja kytkimen (`epic_supervise_is_supervised`,
+  sama sääntö kuin yllä mutta kirjoittamatta lokiin) suoraan GitHubista merge-hetkellä, joten
+  tämä ei vaadi `RUN_ISSUES_EPIC_LOG=1`:tä. Watchlistin repomerkinnän `sample_data_command`
+  ajetaan PR:n headissa aikarajalla ennen katselmusta, ja sen tuloste liitetään katselmukseen.
+  Epäonnistunut ajo on deterministinen `high`-löydös. Tavoitetta tai esimerkkidataa koskeva
+  pidätys kirjataan epicin lokiin kerran per head: `tavoite_pidatetty`, luokka `huomio`.
+  Asetukset: `docs/env-reference.md`, `PR_WATCH_SAMPLE_DATA_*`.
 - **Valvomaton epic on ennallaan.** Ilman labelia valvonta ei lue mitään, ei kirjoita tiedostoa
   eikä tee kutsuja, ja lokin tila on tavu tavulta sama kuin ilman valvontaa
   (`tests/test-epic-supervise.sh`).

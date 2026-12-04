@@ -54,6 +54,14 @@
       "deploy_health_url": "https://<production-host>/health",
       "deploy_production_commit_command": "<command printing the deployed commit sha>",
       "deploy_immediate_label": "<critical-label>"
+    },
+    {
+      "_comment": "Sample-data form (issue #512): when a PR's issue is a child of a SUPERVISED epic, the PR watcher runs this command in the PR's head before the code review and attaches its output (capped, PR_WATCH_SAMPLE_DATA_MAX_BYTES) to the review, which also judges the change against the epic's goal. The command comes from this machine's watchlist, never from the PR, so a PR cannot choose its own check. `sample_data_timeout_seconds` is optional (default PR_WATCH_SAMPLE_DATA_TIMEOUT, 600). A non-zero exit, the time limit or a command that changes tracked files is a high finding that holds the PR. Without the key nothing runs.",
+      "path": "/Users/<you>/Projects/<sample-data-repo>",
+      "labels": ["auto-run"],
+      "remotes": ["origin"],
+      "sample_data_command": "<command that runs the app on sample data and prints the result>",
+      "sample_data_timeout_seconds": 300
     }
   ]
 }

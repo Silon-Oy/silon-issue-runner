@@ -86,6 +86,7 @@ setup() {
   echo OPEN > "$WORK/pr-state"
   cat > "$BIN/gh" <<SH
 #!/usr/bin/env bash
+case "\$*" in "api repos/"*"/parent") echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;; esac  # no epic parent (#512)
 case "\$1" in
   api) printf '%s\n' "\$*" >> "$WORK/labels.log"; exit 0 ;;
   auth) exit 0 ;;

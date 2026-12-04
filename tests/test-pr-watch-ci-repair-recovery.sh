@@ -127,6 +127,7 @@ LABELS_LOG="$WORK_E/labels.log"; : > "$LABELS_LOG"
 COMMENT_FLAG="$WORK_E/comment_called"
 cat > "$BIN/gh" <<SH
 #!/usr/bin/env bash
+case "\$*" in "api repos/"*"/parent") echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;; esac  # no epic parent (#512)
 case "\$1" in
   api) printf '%s\n' "\$*" >> "$LABELS_LOG"; exit 0 ;;
 esac
@@ -183,6 +184,7 @@ LABELS_LOG="$WORK_F/labels.log"; : > "$LABELS_LOG"
 COMMENT_FILE="$WORK_F/comment.md"; : > "$COMMENT_FILE"
 cat > "$BIN/gh" <<SH
 #!/usr/bin/env bash
+case "\$*" in "api repos/"*"/parent") echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;; esac  # no epic parent (#512)
 case "\$1" in
   api) printf '%s\n' "\$*" >> "$LABELS_LOG"; exit 0 ;;
 esac
@@ -253,6 +255,7 @@ LABELS_LOG="$WORK_G/labels.log"; : > "$LABELS_LOG"
 COMMENT_FLAG="$WORK_G/comment_called"
 cat > "$BIN/gh" <<SH
 #!/usr/bin/env bash
+case "\$*" in "api repos/"*"/parent") echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;; esac  # no epic parent (#512)
 case "\$1" in
   api) printf '%s\n' "\$*" >> "$LABELS_LOG"; exit 0 ;;
 esac
@@ -355,6 +358,7 @@ BIN="$WORK_H/bin"; mkdir -p "$BIN"
 MERGE_FLAG="$WORK_H/merge_called"
 cat > "$BIN/gh" <<SH
 #!/usr/bin/env bash
+case "\$*" in "api repos/"*"/parent") echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;; esac  # no epic parent (#512)
 case "\$1" in
   api) exit 0 ;;
 esac
@@ -406,6 +410,7 @@ seed_run "$REPO" "$WT" "20260601-1901-issue-56" "56" "552" "blocked" "env_bootst
 BIN="$WORK_I/bin"; mkdir -p "$BIN"
 cat > "$BIN/gh" <<SH
 #!/usr/bin/env bash
+case "\$*" in "api repos/"*"/parent") echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;; esac  # no epic parent (#512)
 case "\$1" in
   api) exit 0 ;;
 esac

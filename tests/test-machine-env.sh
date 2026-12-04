@@ -217,6 +217,7 @@ git -C "$WORK" init -q wt
 BIN="$WORK/bin"; mkdir -p "$BIN"
 cat > "$BIN/gh" <<'SH'
 #!/usr/bin/env bash
+case "$*" in "api repos/"*"/parent") echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;; esac  # no epic parent (#512)
 exit 0
 SH
 chmod +x "$BIN/gh"

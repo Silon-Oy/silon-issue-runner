@@ -113,6 +113,7 @@ new_case() {
   # the merge file; `api` (label writes) and `pr comment` are recorded.
   cat > "$BIN/gh" <<SH
 #!/usr/bin/env bash
+case "\$*" in "api repos/"*"/parent") echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;; esac  # no epic parent (#512)
 echo "gh \$*" >> "$CALLS"
 S="$STATE_DIR"
 case "\$1" in

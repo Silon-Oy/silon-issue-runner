@@ -111,6 +111,7 @@ run_case() {
   # recorded so we can assert on it.
   cat > "$BIN/gh" <<SH
 #!/usr/bin/env bash
+case "\$*" in "api repos/"*"/parent") echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;; esac  # no epic parent (#512)
 echo "gh \$*" >> "$CALL_LOG"
 expr=""; prev=""
 for a in "\$@"; do case "\$prev" in --jq) expr="\$a";; esac; prev="\$a"; done

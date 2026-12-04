@@ -253,6 +253,7 @@ run_unknown_case() {
   # `pr merge` is recorded so we can assert it never fires. Everything else 0.
   cat > "$BIN/gh" <<SH
 #!/usr/bin/env bash
+case "\$*" in "api repos/"*"/parent") echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;; esac  # no epic parent (#512)
 echo "gh \$*" >> "$CALL_LOG"
 case "\$1 \$2" in
   "pr view")  printf '%s' '$payload' ;;
