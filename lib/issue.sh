@@ -876,11 +876,18 @@ issue_epic_of() {
         # origin mode).
         eor=$(printf "%s" "$e" | jq -r "(.repository_url // \"\") | sub(\".*/repos/\"; \"\")") || exit 2
         case "$eor" in */*) ;; *) exit 2 ;; esac
-        if printf "%s\n" "$rows" | awk -F"\t" -v n="$n" -v or="$eor" \
-             "\$1 == n && (\$4 == or || \$4 == \"\") { f = 1 } END { exit !f }"; then
-          printf "%s\n" "$e"
-          exit 0
-        fi
+        # Membership in jq, not awk: a failed check must read as unreadable
+        # (exit 2), never as "not a child", and jq is portable where awk
+        # dialects differ (gawk reserves names such as `or`).
+        hit=$(printf "%s\n" "$rows" | jq -R -s -r --arg n "$n" --arg r "$eor" "
+            [split(\"\\n\")[] | select(length > 0) | split(\"\\t\")
+             | select(.[0] == \$n and ((.[3] // \"\") == \$r or (.[3] // \"\") == \"\"))]
+            | length > 0") || exit 2
+        case "$hit" in
+          true) printf "%s\n" "$e"; exit 0 ;;
+          false) ;;
+          *) exit 2 ;;
+        esac
       done <<EOF
 $cands
 EOF

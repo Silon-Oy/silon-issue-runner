@@ -9,7 +9,8 @@
 #   T  issue_epic_of: a native parent wins; a task-list child of a `supervised`
 #      epic (the child set of list_epic_children); an epic with native children
 #      ignores its task-list; no epic body names the issue -> no per-epic read;
-#      an unreadable epic list -> rc 2
+#      an unreadable epic list or child set -> rc 2; no awk dialect in the
+#      membership check (run under gawk when it is installed)
 #   B  epic_supervise_is_supervised: no label (no event read), a trusted human,
 #      a Bot, an unreadable event list; the verdict is cached per event
 #   C  the review gate's switch: heavy=0 + supervised -> on; heavy=0 alone ->
@@ -224,6 +225,19 @@ TL_EPICS_FAIL=1 PARENT_MODE=none issue_epic_of "$D" o/r 5 "$TB" "" supervised >/
 check "T6 unreadable epic list rc" "$?" 2
 PARENT_MODE=fail issue_epic_of "$D" o/r 5 "$TB" "" supervised >/dev/null
 check "T7 unreadable parent rc" "$?" 2
+tl_epics "$TL_BODY_200"
+SUB_ISSUES_FAIL=1 PARENT_MODE=none issue_epic_of "$D" o/r 5 "$TB" "" supervised >/dev/null
+check "T8 unreadable child set of a candidate epic rc (fail-closed)" "$?" 2
+# T9: the membership check must not depend on an awk dialect. gawk reserves
+# names such as `or`/`and`/`xor`, and a crashing awk inside an `if` reads as
+# "no match" (fail-open), so issue_epic_of keeps awk out of it entirely.
+body=$(sed -n '/^issue_epic_of()/,/^}/p' "$HERE/../lib/issue.sh")
+if printf '%s' "$body" | grep -qE '(^|[|;($]) *awk '; then fail "T9 issue_epic_of calls awk"; else pass "T9 no awk in issue_epic_of"; fi
+if command -v gawk >/dev/null 2>&1; then
+  mkdir -p "$ROOT/gawkbin"; ln -sf "$(command -v gawk)" "$ROOT/gawkbin/awk"
+  out=$(PATH="$ROOT/gawkbin:$PATH" PARENT_MODE=none issue_epic_of "$D" o/r 5 "$TB" "" supervised); rc=$?
+  check "T9 under gawk: task-list child found" "$rc/$out" "0/o/r 200"
+fi
 unset TL_EPICS SUB_ISSUES_200
 
 # ===========================================================================
