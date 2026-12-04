@@ -184,11 +184,16 @@ check "B2 unchanged PR => no repeat" "$(lines)" "2"
 doc "$(child 1 open)" "$(run 1 pr_in_flight pr_open_waiting completed https://github.com/o/r/pull/7 OPEN MERGE)"
 tick
 check "D1 merge_odottaa not on the first tick" "$(count_kind merge_odottaa)" "0"
+check "D1 pr_mergevalmis logs the merge-ready start at once (issue #510)" "$(count_kind pr_mergevalmis)" "1"
+check "D1 pr_mergevalmis is eteneminen with the PR url" \
+  "$(jq -r 'select(.laji == "pr_mergevalmis") | .luokka + " " + .tiedot.pr_url' "$LOG")" \
+  "eteneminen https://github.com/o/r/pull/7"
 tick
 check "D2 merge_odottaa on the second consecutive tick" "$(count_kind merge_odottaa)" "1"
 check "D2 luokka huomio, taso warn" "$(last_field '.luokka + "/" + .taso')" "huomio/warn"
 tick
 check "D3 merge_odottaa once per entry" "$(count_kind merge_odottaa)" "1"
+check "D3 pr_mergevalmis once per merge-ready period" "$(count_kind pr_mergevalmis)" "1"
 
 # merged while the issue is still open: pr_mergetty now, anomaly after two ticks.
 doc "$(child 1 open)" "$(run 1 cleanup pr_not_open merged https://github.com/o/r/pull/7 NOT_OPEN '')"

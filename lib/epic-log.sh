@@ -37,7 +37,10 @@
 #   - a derived condition (ajo_jumissa, merge_odottaa, mergetty_issue_auki) is
 #     logged only when it held on two consecutive ticks, once per entry;
 #   - epic_valmis only when the child set was READ (source sub_issues/task_list),
-#     is non-empty and every child is closed; once until it stops holding.
+#     is non-empty and every child is closed; once until it stops holding;
+#   - pr_mergevalmis when a child's PR enters a merge-ready period (verdict
+#     MERGE), once per period — the start merge_odottaa cannot show, which the
+#     epic report (lib/epic-report.sh) pairs with pr_mergetty.
 # The first snapshot of an epic is a baseline: no transition events.
 #
 # Write order: event lines first, then the state file (mktemp + mv -f). An
@@ -49,7 +52,11 @@
 # when a rate limit ended the sweep before reaching it, or when its best-effort
 # epic fetch quietly failed. Missing therefore means "unknown" until proven:
 #   - its repo is in repos_failed            → read failure (haku_epaonnistui);
-#   - GitHub confirms it closed or no longer
+#   - GitHub confirms it CLOSED              → marked absent + closed, nothing
+#                                              logged; a supervised epic is
+#                                              queued for its report (`report:
+#                                              "pending"`, issue #510);
+#   - GitHub confirms it open but no longer
 #     carrying the `epic` label              → marked absent, nothing logged;
 #   - anything else (still an open epic, the
 #     lookup failed, or the per-tick lookup
@@ -286,6 +293,16 @@ def stuck: .state == "open" and .run != null
       ] as $transitions
     | (reduce ($snap.children[] | select(.state == "open" and .run.verdict == "MERGE")) as $c
          ({}; .[$c | ckey] = (($p.merge_ready_since // {})[$c | ckey] // $now))) as $mrs
+    # pr_mergevalmis: the START of a merge-ready period, logged when it starts
+    # (merge_odottaa only fires after the wait threshold). The epic report pairs
+    # it with pr_mergetty to measure the wait from merge-ready to merge.
+    | (if $baseline then [] else
+         [ $snap.children[] as $c | ($c | ckey) as $k
+           | select($mrs[$k] != null and (($p.merge_ready_since // {})[$k] == null))
+           | ev("pr_mergevalmis"; "eteneminen"; $c.number;
+                "Lapsen #\($c.number) PR on mergevalmis";
+                {lapsi_repo: $c.repo, pr_url: $c.run.pr_url}) ]
+       end) as $ready
     | [ $snap.children[] as $c | ($c | ckey) as $k | {lapsi_repo: $c.repo} as $base
         | (if ($c | stuck) then
              {k: "ajo_jumissa|\($k)",
@@ -316,7 +333,7 @@ def stuck: .state == "open" and .run != null
              "Kaikki epicin \($snap.children | length) lasta on suljettu";
              {lapsia: ($snap.children | length)})]
        else [] end) as $valmis
-    | {events: ($recovered + $transitions + $derived + $valmis),
+    | {events: ($recovered + $transitions + $ready + $derived + $valmis),
        state: {v: 1, owner_repo: $or, epic: $epic, fetch_failed: false, absent: false,
                done: $complete, children: $snap.children, pending: $pending,
                emitted: $emitted, merge_ready_since: $mrs}}
@@ -428,19 +445,25 @@ EOF
 }
 
 # _epic_log_confirm_gone <owner/repo> <epic> <timeout-bin> — rc 0 when GitHub
-# confirms the epic closed or no longer labelled `epic`; rc 1 when it is still
-# an open epic, or the lookup failed or timed out (unknown is never "gone").
+# confirms the epic CLOSED (its closedAt, possibly empty, on stdout); rc 2 when
+# it is open but no longer labelled `epic`; rc 1 when it is still an open epic,
+# or the lookup failed or timed out (unknown is never "gone"). Only rc 0 is a
+# close: the epic report (lib/epic-report.sh) is bound to it, never to a label
+# removal (server-state-guard).
 _epic_log_confirm_gone() {
   local or="$1" n="$2" tb="$3" ans
   # external-timeout: bounded like the merge lookup; the App identity when set.
   ans="$("$tb" --kill-after=5 15 bash -c '
       declare -F gha_with_token >/dev/null 2>&1 || . "$1/github-app-auth.sh"
-      gha_with_token gh issue view "$3" --repo "$2" --json state,labels \
-        --jq "[.state, ([.labels[].name] | index(\"epic\") != null)] | @tsv"' \
+      gha_with_token gh issue view "$3" --repo "$2" --json state,labels,closedAt \
+        --jq "[.state, ([.labels[].name] | index(\"epic\") != null), (.closedAt // \"\")] | @tsv"' \
       _ "$_EPIC_LOG_LIB_DIR" "$or" "$n" 2>/dev/null </dev/null)" || return 1
   case "$ans" in
-    CLOSED*) return 0 ;;
-    $'OPEN\tfalse') return 0 ;;
+    CLOSED*)
+      ans="$(printf '%s' "$ans" | cut -f3)"
+      case "$ans" in [0-9][0-9][0-9][0-9]-*) printf '%s' "$ans" ;; esac
+      return 0 ;;
+    $'OPEN\tfalse'*) return 2 ;;
     *) return 1 ;;
   esac
 }
@@ -525,6 +548,63 @@ _epic_log_supervise() {
   epic_supervise_after "$or" "$n" "$snap" "$tb" || true
 }
 
+# _epic_log_report_lib — load lib/epic-report.sh on demand (an epic closing is
+# rare; the tick of an epic that never closes never loads it).
+_epic_log_report_lib() {
+  declare -F epic_report_on_close >/dev/null 2>&1 && return 0
+  # shellcheck source=lib/epic-report.sh
+  . "$_EPIC_LOG_LIB_DIR/epic-report.sh"
+}
+
+# _epic_log_mark_closed <owner/repo> <epic> <state-file> <closed-at|"">
+# GitHub confirmed the epic CLOSED: mark it absent + closed. A supervised epic
+# (epic_report_is_supervised: its supervision state file exists, which outlives
+# the label) is also queued for its report (`report: "pending"`); an
+# unsupervised one never is. closed_at falls back to now when GitHub gave none.
+_epic_log_mark_closed() {
+  local or="$1" n="$2" sf="$3" closed_at="$4" patch
+  [ -n "$closed_at" ] || closed_at="$(date -u +%FT%TZ)"
+  patch='{"absent": true, "closed": true}'
+  if _epic_log_report_lib && epic_report_is_supervised "$or" "$n"; then
+    patch="$(jq -nc --arg c "$closed_at" '{absent: true, closed: true, closed_at: $c, report: "pending"}')"
+  fi
+  _epic_log_write_state "$sf" "$(jq -c --argjson p "$patch" '. + $p' "$sf")" || true
+}
+
+# _epic_log_reports <timeout-bin> — write the report of every closed supervised
+# epic still `report: "pending"`, at most _EPIC_LOG_REPORTS_PER_TICK per tick.
+# Success => `report: "done"` (never retried); failure => the state stays
+# pending and `report_defers` grows, so the next tick retries. After
+# EPIC_REPORT_MAX_DEFERS failed tries the report may be published with the
+# unidentified actors counted apart (see lib/epic-report.sh) — a read failure
+# still never publishes. RUN_ISSUES_RUNNER_DEFECT_REPO (poller.env) is read here,
+# at the poller's entry, and handed to the report as an argument.
+_EPIC_LOG_REPORTS_PER_TICK=2
+_epic_log_reports() {
+  local tb="$1" sf line or n defers partial left="$_EPIC_LOG_REPORTS_PER_TICK" msg
+  for sf in "$(epic_log_dir)"/*.state.json; do
+    [ -f "$sf" ] || continue
+    line="$(jq -r 'select(.absent == true and .closed == true and .report == "pending")
+      | "\(.owner_repo // "")\t\(.epic // "")\t\(.report_defers // 0)"' "$sf" 2>/dev/null)"
+    [ -n "$line" ] || continue
+    [ "$left" -gt 0 ] || break
+    left=$((left - 1))
+    IFS=$'\t' read -r or n defers <<<"$line"
+    case "$defers" in ''|*[!0-9]*) defers=0 ;; esac
+    _epic_log_report_lib || return 0
+    partial=0
+    [ "$defers" -ge "$EPIC_REPORT_MAX_DEFERS" ] && partial=1
+    if msg="$(epic_report_on_close "$or" "$n" "$tb" "$partial" "${RUN_ISSUES_RUNNER_DEFECT_REPO:-}")"; then
+      _epic_log_write_state "$sf" "$(jq -c '.report = "done" | del(.report_defers)' "$sf")" || true
+      echo "$(date -u +%FT%TZ) epic-report: $or#$n ${msg:-done}"
+    else
+      _epic_log_write_state "$sf" "$(jq -c '.report_defers = ((.report_defers // 0) + 1)' "$sf")" || true
+      echo "$(date -u +%FT%TZ) epic-report: $or#$n deferred — ${msg:-failed}"
+    fi
+  done
+  return 0
+}
+
 # epic_log_tick [<watchlist>] — the poller's per-tick entry. Reads ONE
 # `status.sh --github --json` (shared TTL cache with the status page) under an
 # explicit timeout that bounds every gh call inside it, and logs every open epic
@@ -533,6 +613,7 @@ _epic_log_supervise() {
 # Test injection: RUN_ISSUES_EPIC_LOG_STATUS_CMD replaces status.sh.
 epic_log_tick() {
   local watchlist="${1:-}" tb tmo cmd out rc reason="" snaps line or n cnt total=0 epics=0 sf
+  local closed_at gone
   local stamp; stamp="$(date -u +%FT%TZ)"
   if rate_limit_active "$(rate_limit_state_file)"; then
     echo "$stamp epic-log: skipped — GitHub rate limit backoff in force"
@@ -614,7 +695,14 @@ EOF
     esac
     if [ "$_EPIC_LOG_MERGE_LOOKUPS_LEFT" -gt 0 ]; then
       _EPIC_LOG_MERGE_LOOKUPS_LEFT=$((_EPIC_LOG_MERGE_LOOKUPS_LEFT - 1))
-      if _epic_log_confirm_gone "$or" "$n" "$tb"; then
+      gone=0
+      closed_at="$(_epic_log_confirm_gone "$or" "$n" "$tb")" || gone=$?
+      if [ "$gone" = 0 ]; then
+        # Closed: a supervised epic is queued for its report (lib/epic-report.sh,
+        # issue #510). Bound to the CLOSED state, not to whoever closed it.
+        _epic_log_mark_closed "$or" "$n" "$sf" "$closed_at"
+        continue
+      elif [ "$gone" = 2 ]; then
         _epic_log_write_state "$sf" "$(jq -c '. + {absent: true}' "$sf")" || true
         continue
       fi
@@ -623,6 +711,7 @@ EOF
     total=$((total + ${cnt:-0})); epics=$((epics + 1))
     _epic_log_supervise "$or" "$n" null "$tb"
   done
+  _epic_log_reports "$tb"
   echo "$stamp epic-log: $epics epic(s), $total event(s)"
   return 0
 }
