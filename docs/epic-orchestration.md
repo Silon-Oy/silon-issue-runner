@@ -546,9 +546,12 @@ toimi, vaikka label olisi paikallaan.
   pois.
 - **Lukko.** Epiciä kohden on yksi `mkdir`-lukko koneen lukkojuuressa. Se vapautuu passin
   lopussa, tai kun omistajaprosessi on kuollut samalla koneella (muuten `RUN_ISSUES_LOCK_STALE_SECS`).
-  **Rajoitus:** lukkojuuri on koneen paikallinen, joten kahden koneen pollerit samassa epicissä
-  eivät sulje toisiaan pois. Tehtyjen toimien merkinnät pitävät toimet silti kertaluontoisina
-  kummankin koneen omassa tilassa.
+  **Sääntö: yhtä repoa valvoo vain yksi kone.** Lukkojuuri ja tehtyjen toimien merkinnät ovat
+  koneen paikallisia, joten kahden koneen pollerit samassa epicissä eivät sulje toisiaan pois.
+  Merkinnät pitävät toimen kertaluontoisena vain koneen itsensä sisällä: kaksi konetta samassa
+  repossa voi tehdä saman toimen kahdesti (esimerkiksi sulkea lapsen tai käynnistää ajon
+  uudelleen). Siksi yhden repon valvonta on yhden koneen watchlistin vastuulla, eikä samaa repoa
+  listata kahden valvovan koneen watchlistiin. Koneiden yhteistä lukkoa ei ole (#532).
 - **Toimitaulukko** (`_EPIC_SUPERVISE_ACTIONS`). Jokaisella rivillä on peruttavuusluokka, ja
   jokainen tehty toimi kirjataan lokiin lajina `valvonta_<toimi>` kentällä `tiedot.peruttavuus`:
 
@@ -596,7 +599,9 @@ toimi, vaikka label olisi paikallaan.
   omalla `gh`-tunnuksella (ei App-reititystä), jotta luottamustarkistus hyväksyy sen. Ikkuna lukee
   tilatiedoston nimetyt kentät ja lokin `epic-log.sh --since`-luvulla session lukukohdasta, joka
   tallennetaan epiciä kohden tiedostoon `$XDG_STATE_HOME/run-issues/watch-epic/` (vain kasvaa,
-  `mktemp` + `mv -f`). Lokihakemistoon ikkuna ei kirjoita, joten useampi ikkuna on sallittu.
+  `mktemp` + `mv -f`). Lokihakemistoon ikkuna ei kirjoita, joten useampi samanaikainen ikkuna on sallittu **saman
+  koneen sisällä**. Toisella koneella `--enable` ja pollerin toimet kuuluvat yhä sille koneelle,
+  jonka watchlist valvoo repoa (ks. Lukko yllä).
 
 ### 4.6 Ilmoitukset huomiota vaativista tapahtumista (`lib/epic-notify.sh`, #509)
 

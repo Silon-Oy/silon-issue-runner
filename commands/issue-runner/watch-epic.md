@@ -13,7 +13,8 @@ keskustelun ja ottaa kiinni kaiken, mitä session poissaollessa tapahtui.
 **Rajaus:** komento ei tee valvontatoimia itse. Se ei sulje issueita, ei käynnistä ajoja
 uudelleen, ei mergeä eikä kirjoita epicin tapahtumalokiin. Ainoa kirjoitus on valvonnan
 kytkeminen päälle (label) ja session oma lukukohta. Useampi samanaikainen ikkuna samaan epiciin
-on sallittu, koska ikkuna vain lukee ja toimet tekee poller lukon alla.
+on turvallinen vain **saman koneen sisällä**: ikkuna vain lukee, ja toimet tekee poller lukon
+alla, mutta lukko on koneen paikallinen. Yhtä repoa valvoo vain yksi kone (§4.5, Lukko).
 
 ## Shell-lohkot ajetaan bashilla
 

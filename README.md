@@ -425,13 +425,12 @@ Ohje: [`docs/usage-reference.md`](docs/usage-reference.md#claude-tilausprofiilit
 Oletuspolku `$HOME/.config/run-issues/watchlist.json`. Skeema ja multi-remote-esimerkki:
 [`examples/run-issues-watchlist.example.json`](examples/run-issues-watchlist.example.json).
 
-Huomaa: jos asetat `RUN_ISSUES_WATCHLIST`-muuttujan, se on **ainoa** ehdokas — osumaton
-override on virhe, ei fallback vanhaan polkuun.
+`RUN_ISSUES_WATCHLIST` asetettuna on **ainoa** ehdokas: osumaton override on virhe.
+Yhtä repoa valvoo vain yksi kone ([§4.5](docs/epic-orchestration.md#45-valvonta-supervised-505)).
 
 **Molemmat pollerit lukevat saman watchlistin ja kunnioittavat repo-kohtaista `remotes`-taulukkoa**
-(oletus `["origin"]`). `poller.sh` poimii issueita ja `pr-watch-poller.sh` valvoo PR:iä kustakin
-listatusta remotesta erikseen, reitittäen `gh`-kutsut oikeaan GitHub-orgiin. Jos issuet ja PR:t
-elävät muussa kuin `origin`-remotessa, lisää sen nimi `remotes`-taulukkoon — muuten PR-vahti
+(oletus `["origin"]`): kustakin listatusta remotesta erikseen, `gh`-kutsut oikeaan orgiin. Jos
+issuet ja PR:t elävät muussa kuin `origin`issa, lisää remote taulukkoon — muuten PR-vahti
 katsoisi `origin`ia eikä mergeisi mitään.
 
 ### Kohderepon opt-in-konfiguraatio
