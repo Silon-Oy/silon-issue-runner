@@ -623,7 +623,10 @@ toimi, vaikka label olisi paikallaan.
     peruttavuutta, koska se ei ole toimi.
   - **Kustannus.** Kierros ajetaan pollerin tikin lopussa synkronisesti aikarajan alla (pisin
     `PR_WATCH_*_FIX_TIMEOUT`/`PR_WATCH_CI_REPAIR_TIMEOUT` + 300 s), joten korjaus viivästyttää
-    seuraavaa tikkiä. Katto rajaa viiveen. Pidätys, jonka GitHub-luku hylkää (esim. ihminen
+    seuraavaa tikkiä. Katto rajaa viiveen PR:ää kohden, ja **tikkiä kohden ajetaan enintään yksi
+    kierros** kaikkien valvottujen epicien yli: muut pidätetyt PR:t odottavat seuraavaa tikkiä
+    kirjaamatta mitään, joten yksi tikki viivästyy enintään yhden kierroksen aikarajan verran.
+    Kierros, joka ei löytänyt korjattavaa (pelkkä luku), ei kuluta tikin kierrosta. Pidätys, jonka GitHub-luku hylkää (esim. ihminen
     pushasi uuden headin mutta jätti labelin), maksaa yhden PR-luvun tikissä, kunnes PR-vahti
     pidättää sen uudelleen tai label poistetaan.
   - **Rajaus.** Valvomaton epic ja tavallinen issue eivät saa tätä korjausta: niillä runnerin

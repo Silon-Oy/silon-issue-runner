@@ -478,6 +478,12 @@ _epic_supervise_fix_held_pr() {
     printf 'repo puuttuu tältä koneelta: %s' "$path"
     return 1
   fi
+  # Per-tick budget (_EPIC_SUPERVISE_FIX_LEFT): a round already spent this tick
+  # defers this one to the next tick — neither done nor failed (rc 2).
+  if [ -n "${_EPIC_SUPERVISE_FIX_SPENT:-}" ] && [ -s "$_EPIC_SUPERVISE_FIX_SPENT" ]; then
+    _epic_supervise_say "korjaa_pidatetty_pr: PR #$pr — deferred, this tick's fix round is spent"
+    return 2
+  fi
   cmd="${RUN_ISSUES_EPIC_SUPERVISE_FIX_CMD:-$_EPIC_SUPERVISE_LIB_DIR/../pr-watch.sh}"
   # external-timeout: the longest fix budget pr-watch may spend, plus the reads,
   # the sync and the push around it.
@@ -493,6 +499,10 @@ _epic_supervise_fix_held_pr() {
   out="$("$tb" --kill-after=30 "$secs" "$cmd" --supervise-fix --run "$rid" --head "$head" \
     --round "$k" --cap "$c" "$path" "$pr" 2>>"$errlog" </dev/null)"
   rc=$?
+  # Only a round that found nothing to fix (rc 11, reads only) leaves the budget.
+  if [ "$rc" -ne 11 ] && [ -n "${_EPIC_SUPERVISE_FIX_SPENT:-}" ]; then
+    printf 'spent\n' > "$_EPIC_SUPERVISE_FIX_SPENT" 2>/dev/null || true
+  fi
   res="$(printf '%s\n' "$out" | sed -n 's/^SUPERVISE_FIX_RESULT: //p' | tail -n 1)"
   jq -e 'type == "object"' >/dev/null 2>&1 <<<"$res" || res='{}'
   case "$rc" in
@@ -759,7 +769,27 @@ epic_supervise_after() {
       ctx="$(jq -nc --argjson l "$ls" --argjson s "$snap" --argjson g "$gate" \
         --argjson f "$(_epic_supervise_fix_pending "$snap")" --argjson c "$(_epic_supervise_fix_rounds)" \
         '{log: $l, snap: $s, gate: $g, fix: $f, fix_cap: $c}')"
-      ss="$(_epic_supervise_run_actions "$or" "$n" "$ctx" "$ss" "$tb")"
+      # Per-tick fix budget: the fix round runs synchronously in the poller's
+      # tick (up to the fix timeout + 300 s), so the rounds per PR alone would
+      # let N held PRs hold the tick N times as long. epic_log_tick sets
+      # _EPIC_SUPERVISE_FIX_LEFT to 1 each tick; the round that spends it marks
+      # _EPIC_SUPERVISE_FIX_SPENT (it runs in a command substitution, so a file
+      # carries the mark back) and every later held PR waits for a later tick.
+      # Unset (a direct caller, not a tick) = no budget.
+      local spent="" fb_before=""
+      if [ -n "${_EPIC_SUPERVISE_FIX_LEFT:-}" ]; then
+        spent="$(mktemp "${TMPDIR:-/tmp}/epic-supervise-fix.XXXXXX" 2>/dev/null)" || spent=""
+        if [ -n "$spent" ] && [ "$_EPIC_SUPERVISE_FIX_LEFT" -le 0 ] 2>/dev/null; then
+          printf 'spent\n' > "$spent"; fb_before=spent
+        fi
+      fi
+      ss="$(_EPIC_SUPERVISE_FIX_SPENT="$spent" _epic_supervise_run_actions "$or" "$n" "$ctx" "$ss" "$tb")"
+      if [ -n "$spent" ]; then
+        if [ -z "$fb_before" ] && [ -s "$spent" ]; then
+          _EPIC_SUPERVISE_FIX_LEFT=$((_EPIC_SUPERVISE_FIX_LEFT - 1))
+        fi
+        rm -f "$spent"
+      fi
       if jq -e '.log.fetch_failed == false' >/dev/null 2>&1 <<<"$ctx"; then
         ss="$(_epic_supervise_note_fix_cap "$or" "$n" "$ctx" "$ss")"
       fi

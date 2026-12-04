@@ -626,6 +626,9 @@ epic_log_tick() {
     return 0
   fi
   tmo="${RUN_ISSUES_EPIC_LOG_TIMEOUT:-60}"
+  # One supervised fix round (korjaa_pidatetty_pr) per tick across every epic:
+  # each round may hold the tick for its whole timeout (lib/epic-supervise.sh).
+  _EPIC_SUPERVISE_FIX_LEFT=1
   case "$tmo" in ''|*[!0-9]*) tmo=60 ;; esac
   cmd="${RUN_ISSUES_EPIC_LOG_STATUS_CMD:-$_EPIC_LOG_LIB_DIR/../status.sh}"
   out="$(mktemp "${TMPDIR:-/tmp}/epic-log-status.XXXXXX" 2>/dev/null)" || {

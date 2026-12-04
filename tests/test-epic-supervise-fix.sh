@@ -293,6 +293,48 @@ check "S5 succeeds on retry, still round 1" \
   "$(ev_field valvonta_korjaa_pidatetty_pr '.tiedot.kierros')" "1"
 
 # ===========================================================================
+echo "== S6: one fix round per poller tick"
+reset
+doc "$(child 1)
+$(child 2)
+$(child 3)" "$(run 1 blocked review_gate_failed_pr_11 11)
+$(run 2 blocked review_gate_failed_pr_12 12)
+$(run 3 blocked ci_repair_failed_pr_13 13)"
+held run-1 11 review_gate_failed aaa1
+held run-2 12 review_gate_failed aaa2
+held run-3 13 ci_repair_failed aaa3
+tick
+check "S6 three held PRs => one round in the first tick" "$(wc -l < "$FIX_CALLS" | tr -d ' ')" "1"
+check "S6 the deferred PRs are not logged as failed" "$(count_kind valvonta_toimi_epaonnistui)" "0"
+tick
+check "S6 the second tick => the second round" "$(wc -l < "$FIX_CALLS" | tr -d ' ')" "2"
+tick
+check "S6 every held PR gets its round" "$(( $(fixes 11) + $(fixes 12) + $(fixes 13) ))" "3"
+check "S6 each round logged once" "$(count_kind valvonta_korjaa_pidatetty_pr)" "3"
+reset
+# A round that finds nothing to fix (rc 11, a PR a human already handled) does
+# not spend the budget: it must not starve the other held PRs.
+cat > "$BIN/fix-stub-11" <<'EOS'
+#!/usr/bin/env bash
+pr="${11}"
+if [ "$pr" = 11 ]; then
+  echo "$*" >> "$FIX_CALLS"
+  echo 'SUPERVISE_FIX_RESULT: {"tulos":"ei_kelpaa","selitys":"ei labelia"}'; exit 11
+fi
+FIX_RC=0 exec "$(dirname "$0")/fix-stub" "$@"
+EOS
+chmod +x "$BIN/fix-stub-11"
+RUN_ISSUES_EPIC_SUPERVISE_FIX_CMD="$BIN/fix-stub-11"
+doc "$(child 1)
+$(child 2)" "$(run 1 blocked review_gate_failed_pr_11 11)
+$(run 2 blocked review_gate_failed_pr_12 12)"
+held run-1 11 review_gate_failed aaa1
+held run-2 12 review_gate_failed aaa2
+tick
+check "S6 nothing-to-fix does not spend the tick's round" "$(fixes 12)" "1"
+RUN_ISSUES_EPIC_SUPERVISE_FIX_CMD="$BIN/fix-stub"
+
+# ===========================================================================
 # pr-watch.sh --supervise-fix against a real origin.
 PRWATCH="$HERE/../pr-watch.sh"
 PBIN="$WORK/pbin"; mkdir -p "$PBIN"
