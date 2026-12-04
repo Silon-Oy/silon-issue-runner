@@ -453,6 +453,63 @@ pr_watch_revisits() {
   pr_watch_handover "${1-}" "${2-}"
 }
 
+# PR_SUPERVISE_FIXABLE_REASONS — THE allowlist of hold reasons (_pr_hold's
+# closed set) a supervised epic's supervisor may fix in the PR's branch
+# (issue #541, action korjaa_pidatetty_pr): findings a fix agent can address
+# in code. Everything else — the security gate, the data-migration hold (which
+# is not a _pr_hold at all), a refused merge, a diverged worktree, a rebase
+# conflict, CI that never reported, and a needs-human label a human added
+# without a hold marker — stays with a human. Read only through
+# pr_supervise_fixable_reason (single-rule); lib/epic-supervise.sh and
+# pr-watch.sh --supervise-fix both ask it.
+PR_SUPERVISE_FIXABLE_REASONS="review_gate_failed semantic_gate_failed ci_repair_failed ci_red_after_resolution"
+
+# pr_supervise_fixable_reason <hold-reason> — rc 0 when the reason is on the
+# allowlist; rc 1 for anything else, the empty string included (fail-closed).
+pr_supervise_fixable_reason() {
+  local r="${1-}" a
+  [ -n "$r" ] || return 1
+  for a in $PR_SUPERVISE_FIXABLE_REASONS; do
+    [ "$r" = "$a" ] && return 0
+  done
+  return 1
+}
+
+# pr_supervise_reason_from_blocked <blocked-reason> — the hold reason inside a
+# run's finalised blocked_reason: `review_gate_failed_pr_12` →
+# `review_gate_failed`. A reason without the `_pr_<n>` suffix is printed as is.
+pr_supervise_reason_from_blocked() {
+  printf '%s' "${1-}" | sed -E 's/_pr_[0-9]+$//'
+}
+
+# pr_supervise_fix_marker <run-dir> <head> — the per-head marker the supervised
+# fix writes BEFORE its agent call (idempotent-retry): a head that has one was
+# already tried, also by a fix that crashed or was killed half-way.
+pr_supervise_fix_marker() {
+  printf '%s/supervise-fix.%s' "$1" "$2"
+}
+
+# pr_supervise_pending_hold <run-dir> <pr-number> [<tail-lines>] — the newest
+# pr_held event of <pr> in the tail of the run's state.jsonl (CLAUDE.md §5.3),
+# printed as "<reason> <head>", rc 0, when its reason is fixable, its head is a
+# real sha and that head carries no supervised-fix marker. rc 1 otherwise. A
+# LOCAL read only: whether the hold is still in force on GitHub is decided by
+# pr-watch.sh --supervise-fix, which reads the PR itself.
+pr_supervise_pending_hold() {
+  local rd="$1" pr="$2" n="${3:-1000}" line reason head
+  [ -f "$rd/state.jsonl" ] || return 1
+  case "$n" in ''|*[!0-9]*|0) n=1000 ;; esac
+  line=$(tail -n "$n" "$rd/state.jsonl" 2>/dev/null \
+    | jq -r --arg p "$pr" 'select(.event == "pr_held" and ((.data.pr // "") | tostring) == $p)
+                           | "\(.data.reason // "") \(.data.head // "")"' 2>/dev/null \
+    | tail -n 1) || return 1
+  read -r reason head <<<"$line"
+  pr_supervise_fixable_reason "$reason" || return 1
+  case "$head" in ''|*[!0-9a-f]*) return 1 ;; esac
+  [ -e "$(pr_supervise_fix_marker "$rd" "$head")" ] && return 1
+  printf '%s %s' "$reason" "$head"
+}
+
 # pr_skip_is_repeat <state-jsonl> <reason> <head-sha> — rc 0 when the LAST line
 # of state.jsonl is a pr_watch_skipped event with this reason on this head, i.e.
 # this tick would only write down again what the previous tick already wrote.

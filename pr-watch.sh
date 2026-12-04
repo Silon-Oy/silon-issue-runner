@@ -9,6 +9,8 @@
 # Usage:
 #   pr-watch.sh <repo-root> <pr-number>   # watch one named PR
 #   pr-watch.sh <repo-root> scan          # iterate completed runs on this host
+#   pr-watch.sh --supervise-fix --run <run-id> --head <sha> --round <n> --cap <N> \
+#               <repo-root> <pr-number>   # one supervised-epic fix round (#541)
 #
 # Env:
 #   PR_WATCH_TICK_LOG                    default ${RUN_ISSUES_LOG_DIR}/pr-watch-ticks.jsonl
@@ -218,6 +220,16 @@
 #      run — PR commented with the findings, needs-human label added), or the
 #      data-migration hold found a data-destroying statement or could not scan
 #      (manual-merge label + one marker comment, issue #409)
+#   11 --supervise-fix only: nothing to fix — the PR is not open, carries no
+#      needs-human, its newest hold marker is missing, not on the fixable list
+#      (pr_supervise_fixable_reason) or not on the current head, the head was
+#      already tried, or the run has no usable worktree. Nothing was written.
+#   12 --supervise-fix only: the round was spent without a fix (no commit, a
+#      dirty worktree, a reverted implementation line, a failed push, the PR
+#      merged or closed meanwhile) — nothing pushed, needs-human stays, the PR
+#      commented
+#   13 --supervise-fix only: the worktree could not be synced to the PR's
+#      remote head — held (blocked/worktree_diverged_pr_<n>), nothing pushed
 
 set -euo pipefail
 
@@ -394,6 +406,7 @@ MERGE_GATES="review security semantic"
 
 usage() {
   echo "usage: pr-watch.sh [--remote <name>] <repo-root> <pr-number|scan>" >&2
+  echo "       pr-watch.sh --supervise-fix --run <run-id> --head <sha> --round <n> --cap <N> <repo-root> <pr-number>" >&2
   exit 1
 }
 
@@ -406,10 +419,20 @@ usage() {
 # `--remote <name>` and `--remote=<name>` shapes are accepted (mirrors
 # orchestrate.sh).
 REMOTE_FILTER=""
+# The supervised fix (issue #541): `--supervise-fix --run <run-id> --head <sha>
+# --round <n> --cap <N> <repo-root> <pr>` is lib/epic-supervise.sh's
+# korjaa_pidatetty_pr action. Not a scan or a watch: one fix round on one held
+# PR, see supervise_fix_one.
+SUPERVISE_FIX=0 SF_RUN_ID="" SF_HEAD="" SF_ROUND="" SF_CAP=""
 while :; do
   case "${1:-}" in
     --remote)   REMOTE_FILTER="${2:-}"; shift 2 || true ;;
     --remote=*) REMOTE_FILTER="${1#*=}"; shift ;;
+    --supervise-fix) SUPERVISE_FIX=1; shift ;;
+    --run)      SF_RUN_ID="${2:-}"; shift 2 || true ;;
+    --head)     SF_HEAD="${2:-}"; shift 2 || true ;;
+    --round)    SF_ROUND="${2:-}"; shift 2 || true ;;
+    --cap)      SF_CAP="${2:-}"; shift 2 || true ;;
     *) break ;;
   esac
 done
@@ -417,6 +440,13 @@ done
 [ "$#" -eq 2 ] || usage
 REPO_ROOT="$1"
 TARGET="$2"
+if [ "$SUPERVISE_FIX" = 1 ]; then
+  case "$TARGET" in ''|*[!0-9]*) usage ;; esac
+  case "$SF_ROUND" in ''|*[!0-9]*) usage ;; esac
+  case "$SF_CAP" in ''|*[!0-9]*) usage ;; esac
+  case "$SF_HEAD" in ''|*[!0-9a-f]*) usage ;; esac
+  case "$SF_RUN_ID" in ''|*/*|.*) usage ;; esac
+fi
 is_git_repo_root "$REPO_ROOT" || { echo "pr-watch: not a git repo: $REPO_ROOT" >&2; exit 1; }
 
 RUNS_DIR="$REPO_ROOT/.claude/run-issues"
@@ -653,6 +683,20 @@ _pw_critical_deploy() {
   critical_deploy_maybe "$REPO_ROOT" "$or" "$1" "${2:-}" "" || true
 }
 
+# _pr_route_run <run-id> <remote> — set PR_ROUTE_REMOTE and PR_OWNER_REPO from
+# the run's own record (issues #33/#53): the recorded .owner_repo, resolved from
+# the clone for a non-origin run whose run.json predates the field; origin stays
+# empty on purpose (gh's cwd inference). Shared by watch_one and the supervised
+# fix (issue #541), so both address the PR the same way.
+_pr_route_run() {
+  local rid="$1" run_remote="${2:-origin}"
+  PR_ROUTE_REMOTE="$run_remote"
+  PR_OWNER_REPO=$(run_field "$rid" '.owner_repo')
+  if [ -z "$PR_OWNER_REPO" ] && [ "$run_remote" != "origin" ]; then
+    PR_OWNER_REPO=$(resolve_remote_to_owner_repo "$REPO_ROOT" "$run_remote" 2>/dev/null || true)
+  fi
+}
+
 # ----- watch_one: P2..P9 for a single PR ----------------------------------
 # Args: <pr-number> [<run-id>]
 watch_one() {
@@ -694,11 +738,7 @@ watch_one() {
   # the recorded .owner_repo; resolve it from the clone as a fallback for a
   # non-origin run whose run.json predates the field. Origin stays empty on
   # purpose (legacy cwd inference). Reset per call for scan mode's PR loop.
-  PR_ROUTE_REMOTE="$run_remote"
-  PR_OWNER_REPO=$(run_field "$rid" '.owner_repo')
-  if [ -z "$PR_OWNER_REPO" ] && [ "$run_remote" != "origin" ]; then
-    PR_OWNER_REPO=$(resolve_remote_to_owner_repo "$REPO_ROOT" "$run_remote" 2>/dev/null || true)
-  fi
+  _pr_route_run "$rid" "$run_remote"
 
   # ----- P2: Lock (reuse per-issue lock; PR work and orchestration share it)
   local locked=0
@@ -1865,6 +1905,7 @@ _pr_worktree_diverged_hold() {
   local action
   case "$path" in
     rebase) action="rebasea" ;;
+    supervised_fix) action="epicin valvonnan korjausta" ;;
     *) action="CI-korjausta" ;;
   esac
   local body
@@ -3651,6 +3692,282 @@ pr_watch_gh_gate() {
 }
 pr_watch_gh_gate
 
+# ----- Supervised fix of a held PR (issue #541) ---------------------------
+# A supervised epic's supervisor (lib/epic-supervise.sh, action
+# korjaa_pidatetty_pr) delegates ONE fix round of a held child PR here, because
+# every primitive the round needs — the PR lock, the worktree sync (#524), the
+# agent call, the leased push, the late-write check — lives in this script and is
+# not copied anywhere else. The round:
+#   1. local checks first (run-dir, host, worktree, the head not already tried),
+#      so a round with nothing to do costs no GitHub call;
+#   2. the issue lock (the watcher and the orchestrator share it);
+#   3. the PR read from GitHub (server-state guard): OPEN, needs-human on it,
+#      its NEWEST hold marker fixable (pr_supervise_fixable_reason) and on the
+#      PR's current head, which is the head the supervisor asked about;
+#   4. the worktree synced to that head (_pr_sync_worktree_to_remote); one that
+#      cannot be is held as worktree_diverged with nothing pushed;
+#   5. the per-head marker written atomically BEFORE the agent call, so a
+#      crashed or killed round is never repeated on the same head;
+#   6. the reason's own fix prompt (17-code-review-fix, 11-semantic-fix,
+#      05-ci-repair) with the hold's findings and the issue's acceptance
+#      criteria; the agent's report is not trusted — a new commit on a clean
+#      worktree is verified, and for a CI reason the #482 revert gate applies;
+#   7. the leased push, needs-human removed, one Finnish comment. The merge
+#      gates review the new head on the watcher's next pass as usual: nothing is
+#      merged here.
+# A failed round parks the rejected commit (_pr_ci_repair_park), leaves
+# needs-human in place and comments. The result goes to stdout as ONE line
+#   SUPERVISE_FIX_RESULT: {tulos, syy, kierros, katto, vanha_head, uusi_head, …}
+# built from named fields only (allowlist-output); exit codes 0/3/4/11/12/13.
+
+# _sf_result <tulos> <selitys> [<uusi-head>] [<label-poistettu>]
+_sf_result() {
+  printf 'SUPERVISE_FIX_RESULT: %s\n' "$(jq -nc --arg t "$1" --arg s "$2" \
+    --arg syy "${SF_REASON:-}" --arg vh "${SF_HEAD:-}" --arg uh "${3:-}" \
+    --arg lp "${4:-}" --argjson k "${SF_ROUND:-0}" --argjson c "${SF_CAP:-0}" '
+    {tulos: $t, selitys: $s, syy: $syy, kierros: $k, katto: $c, vanha_head: $vh}
+    + (if $uh != "" then {uusi_head: $uh} else {} end)
+    + (if $lp != "" then {label_poistettu: ($lp == "1")} else {} end)')"
+}
+
+# _sf_fail_round <pr> <run-dir> <worktree> <head-after> <why> — a spent round:
+# the branch back on the synced head (a new commit parked under a non-branch
+# ref), needs-human untouched, one comment, rc 12. A PR merged or closed
+# meanwhile gets no comment.
+_sf_fail_round() {
+  local pr_num="$1" run_dir="$2" wt="$3" after="$4" why="$5" park=""
+  if [ -n "$after" ] && [ "$after" != "$SF_HEAD" ]; then
+    park=$(_pr_ci_repair_park "$wt" "$pr_num" "$SF_HEAD" "$after")
+  else
+    ( cd "$wt" && git reset -q --hard "$SF_HEAD" ) >/dev/null 2>&1 || true
+  fi
+  _pw_state_event "$run_dir" "supervise_fix_failed" "pr=$pr_num" "round=$SF_ROUND" \
+    "head=$SF_HEAD" "reason=$SF_REASON" "why=$why"
+  log "supervised fix round $SF_ROUND/$SF_CAP for PR #$pr_num: no fix — $why"
+  if ! _pr_is_gone "$pr_num"; then
+    local body
+    body=$(printf '%s\n\n%s\n' \
+      "Epicin valvonnan korjauskierros $SF_ROUND/$SF_CAP (pidätyksen syy \`$SF_REASON\`, head \`$SF_HEAD\`) ei tuottanut pushattavaa korjausta: $why. Mitään ei pushattu, ja \`needs-human\`-label jää paikalleen." \
+      "${park:+$park }Samaa headia valvonta ei yritä uudelleen. Korjaa käsin ja poista label, tai pushaa uusi head: jos merge-portti pidättää sen, valvonta yrittää korjausta uudelleen kierroskaton puitteissa.")
+    printf '%s' "$body" | gh_route pr comment "$pr_num" --body-file - >/dev/null \
+      || log "failed to post the supervised-fix failure comment on PR #$pr_num"
+  fi
+  _sf_result ei_korjattu "$why"
+  return 12
+}
+
+# supervise_fix_one <pr> — one supervised fix round; see the section comment.
+supervise_fix_one() {
+  local pr_num="$1" rid="$SF_RUN_ID" run_dir worktree branch issue_num
+  local run_remote run_slug host
+  SF_REASON=""
+  run_dir="$RUNS_DIR/$rid"
+  if [ ! -f "$run_dir/run.json" ]; then
+    _sf_result ei_kelpaa "ajoa $rid ei löydy"; return 11
+  fi
+  if [ "$(pr_number_from_url "$(run_field "$rid" '.pr_url')")" != "$pr_num" ]; then
+    _sf_result ei_kelpaa "ajon PR ei ole #$pr_num"; return 11
+  fi
+  host=$(run_field "$rid" '.host')
+  if [ -n "$host" ] && [ "$host" != "$THIS_HOST" ]; then
+    _sf_result ei_kelpaa "ajo on toisen koneen ($host)"; return 11
+  fi
+  if [ -e "$(pr_supervise_fix_marker "$run_dir" "$SF_HEAD")" ]; then
+    _sf_result ei_kelpaa "head on jo yritetty"; return 11
+  fi
+  worktree=$(run_field "$rid" '.worktree_path')
+  branch=$(run_field "$rid" '.branch')
+  if [ -z "$worktree" ] || [ ! -d "$worktree" ] || [ -z "$branch" ]; then
+    _sf_result ei_kelpaa "ajolla ei ole käytettävää worktreetä"; return 11
+  fi
+  issue_num=$(run_field "$rid" '.issue_number')
+  run_remote=$(run_field "$rid" '.remote'); [ -n "$run_remote" ] || run_remote="origin"
+  run_slug=$(run_field "$rid" '.repo_slug')
+  _pr_route_run "$rid" "$run_remote"
+  TICK_PRS=$((TICK_PRS + 1))
+
+  local locked=0
+  if [ -n "$issue_num" ]; then
+    if ! lock_issue "$issue_num" "$run_remote" "$run_slug"; then
+      log "lock held for issue #$issue_num — not fixing PR #$pr_num this tick"
+      _sf_result ohimenava "issuen lukko on varattu"; return 3
+    fi
+    locked=1
+  fi
+  local rc=0
+  _supervise_fix_locked "$pr_num" "$rid" "$run_dir" "$worktree" "$branch" || rc=$?
+  [ "$locked" = 1 ] && { unlock_issue "$issue_num" "$run_remote" "$run_slug" || true; }
+  return "$rc"
+}
+
+_supervise_fix_locked() {
+  local pr_num="$1" rid="$2" run_dir="$3" worktree="$4" branch="$5"
+  local pr_json head hold reason held_head base_ref
+  if ! pr_json=$(gh_route pr view "$pr_num" \
+        --json state,headRefOid,baseRefName,labels,statusCheckRollup,comments); then
+    TICK_ERRORS=$((TICK_ERRORS + 1))
+    _sf_result ohimenava "PR:n luku epäonnistui"; return 4
+  fi
+  head=$(jq -r '.headRefOid // empty' <<<"$pr_json" 2>/dev/null || true)
+  if [ "$(jq -r '.state // empty' <<<"$pr_json" 2>/dev/null)" != OPEN ]; then
+    _sf_result ei_kelpaa "PR ei ole auki"; return 11
+  fi
+  if ! pr_has_label "$pr_json" needs-human; then
+    _sf_result ei_kelpaa "PR:llä ei ole needs-human-labelia"; return 11
+  fi
+  # A cut comment list could hide a newer hold (or a newer non-hold): fail-closed.
+  if [ "$(jq -r '(.comments // []) | length' <<<"$pr_json" 2>/dev/null || echo 100)" -ge 100 ]; then
+    _sf_result ei_kelpaa "PR:n kommenttilista voi olla katkaistu"; return 11
+  fi
+  hold=$(jq -c '[(.comments // [])[] | {created_at: (.createdAt // ""), body: (.body // "")}]' \
+           <<<"$pr_json" 2>/dev/null | status_github_pick_hold || true)
+  reason=$(jq -r '.reason // empty' <<<"${hold:-null}" 2>/dev/null || true)
+  held_head=$(jq -r '.head // empty' <<<"${hold:-null}" 2>/dev/null || true)
+  SF_REASON="$reason"
+  if [ -z "$hold" ]; then
+    _sf_result ei_kelpaa "PR:llä ei ole pidätysmerkkiä (label lisätty käsin)"; return 11
+  fi
+  if ! pr_supervise_fixable_reason "$reason"; then
+    _sf_result ei_kelpaa "pidätyksen syy ei ole korjattavien listalla"; return 11
+  fi
+  if [ -z "$head" ] || [ "$held_head" != "$head" ] || [ "$head" != "$SF_HEAD" ]; then
+    _sf_result ei_kelpaa "pidätysmerkin head ei ole PR:n nykyinen head"; return 11
+  fi
+  if ! pr_ci_repair_preflight "supervised fix"; then
+    _sf_result ohimenava "claude-CLI ei ole käytettävissä"; return 4
+  fi
+
+  base_ref=$(jq -r '.baseRefName // "main"' <<<"$pr_json")
+  local src=0
+  _pr_sync_worktree_to_remote "$worktree" "$branch" "$base_ref" || src=$?
+  if [ "$src" -eq 1 ]; then
+    _sf_result ohimenava "git fetch epäonnistui"; return 4
+  fi
+  if [ "$src" -ne 0 ]; then
+    if _pr_worktree_diverged_hold "$pr_num" "$run_dir" "$worktree" "$branch" supervised_fix; then
+      _sf_result pidatetty_erkaantunut "worktreetä ei voitu synkata PR:n etäheadiin"
+      return 13
+    fi
+    _sf_result ei_kelpaa "PR mergettiin tai suljettiin"; return 11
+  fi
+  if [ "$PR_SYNC_REMOTE_SHA" != "$head" ]; then
+    _sf_result ohimenava "PR:n head liikkui luennan jälkeen"; return 4
+  fi
+
+  # idempotent-retry: the head is marked tried BEFORE the agent runs.
+  if ! _pr_write_atomic "$(pr_supervise_fix_marker "$run_dir" "$head")" \
+        "round=$SF_ROUND cap=$SF_CAP reason=$reason ts=$(date -u +%FT%TZ)"; then
+    _sf_result ohimenava "kierrosmerkkiä ei voitu kirjoittaa"; return 4
+  fi
+  _pw_state_event "$run_dir" "supervise_fix_attempted" "pr=$pr_num" "round=$SF_ROUND" \
+    "cap=$SF_CAP" "head=$head" "reason=$reason"
+
+  local issue_ac=""
+  if jq -e 'type == "object"' "$run_dir/issue.json" >/dev/null 2>&1; then
+    issue_ac=$(issue_acceptance_criteria "$(jq -r '.body // ""' "$run_dir/issue.json")")
+  fi
+  local step timeout prompt_file ci=0
+  case "$reason" in
+    review_gate_failed|semantic_gate_failed)
+      local gate="${reason%_gate_failed}" findings
+      _merge_gate_spec "$gate"
+      step="$GATE_FIX_STEP"; timeout="$GATE_FIX_TIMEOUT"
+      findings=$(cat "$(_merge_gate_findings_file "$run_dir" "$gate" "$head")" 2>/dev/null || true)
+      prompt_file="$run_dir/supervise-fix-$SF_ROUND.prompt"
+      render_prompt "$SCRIPT_DIR/prompts/$step.md" "$prompt_file" \
+        PR_NUMBER="$pr_num" BRANCH="$branch" BASE_REF="$base_ref" \
+        HEAD_SHA="$head" REMOTE="$PR_ROUTE_REMOTE" \
+        FINDINGS="$(if [ -n "$findings" ]; then printf '%s\n' "$findings" | sed 's/|/ | /g'
+                    else printf '（headin löydöstiedosto puuttuu: lue löydökset PR:n uusimmasta pidätyskommentista, gh pr view %s --comments）' "$pr_num"; fi)" \
+        GATE_CONTEXT="$(printf '%s\n\n%s\n\n%s' \
+          "Tämä on valvotun epicin valvonnan korjauskierros $SF_ROUND/$SF_CAP: merge-portti pidätti PR:n, ja korjauksen jälkeen portit katselmoivat uuden headin normaalisti." \
+          "### Issuen hyväksyntäkriteerit" \
+          "${issue_ac:-（issuessa ei ole tunnistettavaa hyväksymiskriteeriosiota）}")"
+      ;;
+    *)
+      ci=1
+      step="05-ci-repair"; timeout="$PR_WATCH_CI_REPAIR_TIMEOUT"
+      local failed_checks ci_log
+      failed_checks=$(pr_failed_checks "$pr_json")
+      ci_log=$(_pr_collect_ci_log "$branch")
+      prompt_file="$run_dir/supervise-fix-$SF_ROUND.prompt"
+      render_prompt "$SCRIPT_DIR/prompts/05-ci-repair.md" "$prompt_file" \
+        PR_NUMBER="$pr_num" BRANCH="$branch" BASE_REF="$base_ref" \
+        FAILED_CHECKS="${failed_checks:-（ei listattavissa — tarkista PR:n checkit）}" \
+        CI_LOG="${ci_log:-（ei saatavilla — toista virhe worktreessä ajamalla epäonnistunut check）}" \
+        ISSUE_ACCEPTANCE="${issue_ac:-（issuessa ei ole tunnistettavaa hyväksymiskriteeriosiota）}"
+      ;;
+  esac
+
+  local step_id="supervise-fix-$SF_ROUND-$step" arc=0
+  _pr_call_agent "$run_dir" "$worktree" "$step_id" "$prompt_file" "$timeout" || arc=$?
+  log "supervised fix round $SF_ROUND/$SF_CAP for PR #$pr_num ($reason): agent rc=$arc"
+  local after
+  after=$( cd "$worktree" && git rev-parse HEAD 2>/dev/null || true )
+  if [ "$arc" -eq 127 ]; then
+    # Never launched: not a spent round. The marker goes so the head is retried.
+    rm -f "$(pr_supervise_fix_marker "$run_dir" "$head")"
+    ( cd "$worktree" && git reset -q --hard "$head" ) >/dev/null 2>&1 || true
+    _sf_result ohimenava "korjausagenttia ei voitu käynnistää (rc=127)"; return 4
+  fi
+  if [ "$ci" = 1 ]; then
+    local acc
+    if acc=$(_pr_ci_repair_ac_conflict "$run_dir/$step_id.out"); then
+      _sf_fail_round "$pr_num" "$run_dir" "$worktree" "$after" \
+        "agentti tunnisti ristiriidan issuen hyväksymiskriteerien kanssa${acc:+: $acc}"
+      return $?
+    fi
+  fi
+  if [ -z "$after" ] || [ "$after" = "$head" ]; then
+    _sf_fail_round "$pr_num" "$run_dir" "$worktree" "$after" "korjausagentti ei tuottanut korjaavaa committia"
+    return $?
+  fi
+  if ( cd "$worktree" && git status --porcelain 2>/dev/null | grep -q . ); then
+    ( cd "$worktree" && git reset -q --hard "$after" ) >/dev/null 2>&1 || true
+    _sf_fail_round "$pr_num" "$run_dir" "$worktree" "$after" \
+      "korjausagentti jätti työpuun likaiseksi (committaamattomia muutoksia)"
+    return $?
+  fi
+  if [ "$ci" = 1 ]; then
+    local rrc=0
+    _pr_ci_repair_reverts_impl "$worktree" "${PR_ROUTE_REMOTE:-origin}/$base_ref" "$head" "$after" \
+      >/dev/null || rrc=$?
+    if [ "$rrc" -ne 0 ]; then
+      _sf_fail_round "$pr_num" "$run_dir" "$worktree" "$after" \
+        "korjaus kumosi ajon oman toteutuksen tuotantokoodia tai tarkistusta ei voitu tehdä"
+      return $?
+    fi
+  fi
+  if _pr_is_gone "$pr_num"; then
+    _sf_fail_round "$pr_num" "$run_dir" "$worktree" "$after" "PR mergettiin tai suljettiin korjauksen aikana"
+    return $?
+  fi
+  if ! _pr_force_push "$worktree" "$branch" "$head"; then
+    _sf_fail_round "$pr_num" "$run_dir" "$worktree" "$after" "korjauksen push epäonnistui"
+    return $?
+  fi
+  _pw_state_event "$run_dir" "supervise_fix_pushed" "pr=$pr_num" "round=$SF_ROUND" \
+    "head=$after" "previous_head=$head" "reason=$reason"
+  local removed=1
+  if ! ( cd "$REPO_ROOT" && labels_remove "$PR_OWNER_REPO" "$pr_num" needs-human ); then
+    removed=0
+    log "could not remove needs-human from PR #$pr_num after the supervised fix"
+  fi
+  local body
+  body=$(printf '%s\n\n%s\n' \
+    "Epicin valvonta korjasi merge-portin pidätyksen (kierros $SF_ROUND/$SF_CAP, pidätyksen syy \`$reason\`): uusi head \`$after\` (oli \`$head\`)." \
+    "$(if [ "$removed" = 1 ]; then
+         printf '%s' "\`needs-human\`-label on poistettu, ja merge-portit katselmoivat uuden headin normaalisti ennen mergeä. Toimi on peruttava: valvonta ei mergennyt mitään."
+       else
+         printf '%s' "\`needs-human\`-labelia **ei saatu poistettua**: poista se käsin, niin merge-portit katselmoivat uuden headin."
+       fi)")
+  printf '%s' "$body" | gh_route pr comment "$pr_num" --body-file - >/dev/null \
+    || log "failed to post the supervised-fix comment on PR #$pr_num"
+  log "supervised fix round $SF_ROUND/$SF_CAP for PR #$pr_num: pushed $after"
+  _sf_result korjattu "korjaus pushattu" "$after" "$removed"
+  return 0
+}
+
 # ----- main ---------------------------------------------------------------
 if [ "$TARGET" = "scan" ]; then
   # Collect candidates once so we can log HOW MANY were examined for this
@@ -3691,6 +4008,12 @@ EOF
 
   [ "$found" = "1" ] || { log "scan: no candidate PRs"; exit 2; }
   exit "$rc_final"
+fi
+
+if [ "$SUPERVISE_FIX" = 1 ]; then
+  rc=0
+  supervise_fix_one "$TARGET" || rc=$?
+  exit "$rc"
 fi
 
 # Named-PR mode.

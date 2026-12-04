@@ -8,7 +8,9 @@
 # the epic once every child is closed — needed an open session. Supervision makes
 # them an epic property: a human adds the `supervised` label (SUPERVISED_LABEL in
 # lib/status-github.sh) and the poller does them itself, after the log, in the
-# same tick.
+# same tick. Issue #541 added the fix of a held child PR (korjaa_pidatetty_pr):
+# the findings of a merge-gate or CI hold are fixed in the PR's branch through
+# pr-watch.sh --supervise-fix, within RUN_ISSUES_SUPERVISE_FIX_ROUNDS rounds per PR.
 #
 # Pieces:
 #   epic_supervise_after <owner/repo> <epic> <snapshot|null> <timeout-bin>
@@ -64,6 +66,9 @@ _EPIC_SUPERVISE_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 declare -F epic_log_append >/dev/null 2>&1 || . "$_EPIC_SUPERVISE_LIB_DIR/epic-log.sh"
 declare -F runner_host >/dev/null 2>&1 || . "$_EPIC_SUPERVISE_LIB_DIR/host.sh"
 [ -n "${SUPERVISED_LABEL:-}" ] || . "$_EPIC_SUPERVISE_LIB_DIR/status-github.sh"
+# pr_supervise_fixable_reason & co (issue #541): the ONE allowlist of fixable
+# hold reasons, shared with pr-watch.sh --supervise-fix. Functions only.
+declare -F pr_supervise_fixable_reason >/dev/null 2>&1 || . "$_EPIC_SUPERVISE_LIB_DIR/pr-watch-lib.sh"
 
 # Pages of issue events read for the label check; a full last page means the
 # list may be cut, which fails closed.
@@ -72,14 +77,28 @@ _EPIC_SUPERVISE_EVENT_PAGES=10
 # after this many fresh starts is left for a human.
 _EPIC_SUPERVISE_MAX_RESTARTS=2
 
+# _epic_supervise_fix_rounds — fix rounds per held PR (korjaa_pidatetty_pr,
+# issue #541): RUN_ISSUES_SUPERVISE_FIX_ROUNDS, default 3, read at call time so
+# poller.env sourced after this library still counts. Non-numeric => 3.
+_epic_supervise_fix_rounds() {
+  local r="${RUN_ISSUES_SUPERVISE_FIX_ROUNDS:-3}"
+  case "$r" in ''|*[!0-9]*) r=3 ;; esac
+  printf '%s' "$r"
+}
+
 # toimi <TAB> peruttavuus <TAB> condition <TAB> action. A condition reads the
-# context object {log, snap, sup, gate} on stdin and prints one target object per line:
-# {key, lapsi?, viesti, tiedot, ...action args}. An action gets
-# <owner/repo> <epic> <target-json> <timeout-bin>, returns 0 when done and
-# prints the reason when it fails. `-` in both: triggered elsewhere, never by the
-# driver (see the header).
+# context object {log, snap, sup, gate, fix, fix_cap} on stdin and prints one
+# target object per line: {key, lapsi?, viesti, tiedot, ...action args}. An
+# action gets <owner/repo> <epic> <target-json> <timeout-bin> and returns
+#   0 done — it may print a JSON object {luokka?, viesti?, tiedot?} that refines
+#     the logged event (tiedot merged, luokka / viesti replaced);
+#   1 failed — it prints the reason; logged once, retried next tick;
+#   2 nothing to do after all (a fresh read found no work) — not done, not
+#     failed, nothing logged.
+# `-` in both: triggered elsewhere, never by the driver (see the header).
 _EPIC_SUPERVISE_ACTIONS="sulje_lapsi	peruttava	_epic_supervise_when_close_child	_epic_supervise_close_child
 kaynnista_uudelleen	peruttava	_epic_supervise_when_restart	_epic_supervise_restart
+korjaa_pidatetty_pr	peruttava	_epic_supervise_when_fix_held_pr	_epic_supervise_fix_held_pr
 sulje_epic	peruuttamaton	_epic_supervise_when_close_epic	_epic_supervise_close_epic
 vie_tuotantoon	peruuttamaton	-	-"
 
@@ -375,6 +394,162 @@ _epic_supervise_restart() {
   return 1
 }
 
+# korjaa_pidatetty_pr (issue #541) — a merge gate or the CI path held an open
+# child's runner PR for a reason a fix agent can address
+# (pr_supervise_fixable_reason, the allowlist; everything else stays with a
+# human). The supervisor fixes the hold's findings in the PR's branch, pushes a
+# new head and removes needs-human; the merge gates review the new head as
+# usual, so nothing is merged here and the action is reversible.
+#
+# Which holds wait (`.fix` of the context, _epic_supervise_fix_pending): a run of
+# THIS machine whose finalised blocked_reason is fixable and whose state.jsonl
+# tail names a pr_held event with a fixable reason on a head that carries no
+# supervised-fix marker yet. That is a LOCAL read; whether the hold is still in
+# force (PR open, needs-human on it, the newest hold marker fixable and on the
+# current head) is read from GitHub by pr-watch.sh --supervise-fix before
+# anything is written (server-state guard).
+#
+# Rounds: at most _epic_supervise_fix_rounds per PR, counted from the done keys
+# `korjaa_pidatetty_pr|<repo>#<n>|pr<P>|<head>` — per PR, not per head, because
+# every new head of epic #501's children brought a new finding. The head in the
+# key means a head is never fixed twice (idempotent-retry; pr-watch's marker
+# covers a round that crashed before the key was written). A spent round (no
+# fix, a diverged worktree) is still a round. When the rounds are spent and a
+# fresh hold waits, _epic_supervise_note_fix_cap logs ONE huomio per PR and
+# needs-human stays.
+
+# _epic_supervise_fix_pending <snapshot-json> — print {"<repo>#<n>": {pr, pr_url,
+# reason, head, run_id, repo_path}} for the open children with a waiting
+# fixable hold (see above). Reads only the local run-dirs of those children.
+_epic_supervise_fix_pending() {
+  local snap="$1" rows k url rid rp br reason pr hold rd out='{}'
+  rows="$(jq -r '. as $s | ($s.supervise_runs // {}) as $ext
+    | ($s.children // [])[] | "\(.repo)#\(.number)" as $k | $ext[$k] as $x
+    | select(.state == "open" and (.run.pr_url // "") != "" and $x != null
+             and $x.is_local == true and ($x.run_id // "") != ""
+             and ($x.repo_path // "") != "" and ($x.blocked_reason // "") != "")
+    | [$k, .run.pr_url, $x.run_id, $x.repo_path, $x.blocked_reason] | @tsv' <<<"$snap" 2>/dev/null)"
+  while IFS=$'\t' read -r k url rid rp br; do
+    [ -n "$k" ] || continue
+    case "$rid" in */*|.*) continue ;; esac
+    reason="$(pr_supervise_reason_from_blocked "$br")"
+    pr_supervise_fixable_reason "$reason" || continue
+    pr="$(printf '%s' "$url" | sed -nE 's#^https?://[^/]+/[^/]+/[^/]+/pull/([0-9]+)([/?#].*)?$#\1#p')"
+    [ -n "$pr" ] || continue
+    rd="$rp/.claude/run-issues/$rid"
+    hold="$(pr_supervise_pending_hold "$rd" "$pr")" || continue
+    out="$(jq -c --arg k "$k" --argjson pr "$pr" --arg url "$url" --arg r "${hold%% *}" \
+      --arg h "${hold#* }" --arg rid "$rid" --arg rp "$rp" \
+      '.[$k] = {pr: $pr, pr_url: $url, reason: $r, head: $h, run_id: $rid, repo_path: $rp}' <<<"$out")"
+  done <<EOF
+$rows
+EOF
+  printf '%s' "$out"
+}
+
+_epic_supervise_when_fix_held_pr() {
+  jq -c '.log as $l | (.fix // {}) as $fix | (.fix_cap // 0) as $cap
+    | ((.sup.done // {}) | keys) as $done
+    | select($l.fetch_failed == false)
+    | ($l.children // [])[] | "\(.repo)#\(.number)" as $k | $fix[$k] as $f
+    | select(.state == "open" and $f != null)
+    | "korjaa_pidatetty_pr|\($k)|pr\($f.pr)|" as $pfx
+    | ([$done[] | select(startswith($pfx))] | length) as $prior
+    | select($prior < $cap)
+    | {key: "\($pfx)\($f.head)", lapsi: .number, repo: .repo, repo_path: $f.repo_path,
+       run_id: $f.run_id, pr: $f.pr, head: $f.head, kierros: ($prior + 1), katto: $cap,
+       viesti: "Valvonta korjasi lapsen #\(.number) pidätetyn PR:n (kierros \($prior + 1)/\($cap), \($f.reason))",
+       tiedot: {lapsi_repo: .repo, pr_url: $f.pr_url, syy: $f.reason,
+                kierros: ($prior + 1), katto: $cap, vanha_head: $f.head}}' 2>/dev/null
+}
+
+# The round itself is pr-watch.sh --supervise-fix, which owns every primitive it
+# needs; it prints one `SUPERVISE_FIX_RESULT: {…}` line. Its exit code decides:
+# 0 fixed and pushed; 12 a spent round / 13 held on a diverged worktree (done:
+# the round counts, logged as huomio); 11 nothing to fix after all (rc 2); any
+# other (lock race, a transient read, the timeout) is a failure retried next
+# tick. Test injection: RUN_ISSUES_EPIC_SUPERVISE_FIX_CMD.
+_epic_supervise_fix_held_pr() {
+  local t="$3" tb="$4" path rid pr head k c n cmd secs rc out res rd errlog x
+  path="$(jq -r '.repo_path' <<<"$t")"; rid="$(jq -r '.run_id' <<<"$t")"
+  pr="$(jq -r '.pr' <<<"$t")"; head="$(jq -r '.head' <<<"$t")"
+  k="$(jq -r '.kierros' <<<"$t")"; c="$(jq -r '.katto' <<<"$t")"; n="$(jq -r '.lapsi' <<<"$t")"
+  if [ ! -d "$path" ]; then
+    printf 'repo puuttuu tältä koneelta: %s' "$path"
+    return 1
+  fi
+  cmd="${RUN_ISSUES_EPIC_SUPERVISE_FIX_CMD:-$_EPIC_SUPERVISE_LIB_DIR/../pr-watch.sh}"
+  # external-timeout: the longest fix budget pr-watch may spend, plus the reads,
+  # the sync and the push around it.
+  secs=0
+  for x in "${PR_WATCH_REVIEW_FIX_TIMEOUT:-1800}" "${PR_WATCH_SEMANTIC_FIX_TIMEOUT:-1800}" \
+           "${PR_WATCH_CI_REPAIR_TIMEOUT:-1800}"; do
+    case "$x" in ''|*[!0-9]*) x=1800 ;; esac
+    [ "$x" -gt "$secs" ] && secs="$x"
+  done
+  secs=$((secs + 300))
+  rd="$path/.claude/run-issues/$rid"
+  errlog="$rd/supervise-fix.log"; [ -d "$rd" ] || errlog=/dev/null
+  out="$("$tb" --kill-after=30 "$secs" "$cmd" --supervise-fix --run "$rid" --head "$head" \
+    --round "$k" --cap "$c" "$path" "$pr" 2>>"$errlog" </dev/null)"
+  rc=$?
+  res="$(printf '%s\n' "$out" | sed -n 's/^SUPERVISE_FIX_RESULT: //p' | tail -n 1)"
+  jq -e 'type == "object"' >/dev/null 2>&1 <<<"$res" || res='{}'
+  case "$rc" in
+    0)
+      jq -c '{luokka: (if .label_poistettu == false then "huomio" else "eteneminen" end),
+              tiedot: ({tulos: "korjattu"} + (if .uusi_head then {uusi_head} else {} end)
+                       + (if .label_poistettu == false then {label_poistettu: false} else {} end))}' <<<"$res"
+      return 0 ;;
+    12|13)
+      jq -c --arg n "$n" --arg k "$k" --arg c "$c" --argjson rc "$rc" '
+        (if $rc == 13 then "pidatetty_erkaantunut" else "ei_korjattu" end) as $t
+        | {luokka: "huomio",
+           viesti: "Valvonnan korjauskierros \($k)/\($c) ei korjannut lapsen #\($n) PR:ää: \(.selitys // "syy ei tiedossa"); needs-human jää",
+           tiedot: {tulos: $t, selitys: (.selitys // "")}}' <<<"$res"
+      return 0 ;;
+    11)
+      _epic_supervise_say "korjaa_pidatetty_pr: PR #$pr — ei korjattavaa: $(jq -r '.selitys // ""' <<<"$res")"
+      return 2 ;;
+  esac
+  printf 'pr-watch --supervise-fix päättyi koodiin %s%s' "$rc" \
+    "$(jq -r 'if .selitys then ": \(.selitys)" else "" end' <<<"$res")"
+  return 1
+}
+
+# _epic_supervise_note_fix_cap <owner/repo> <epic> <ctx-json> <state-json> — for
+# each waiting fixable hold whose PR has spent every round, log ONE huomio
+# (valvonta_korjauskatto_taynna, remembered per PR in `fix_cap_noted`) and print
+# the updated state. A head the driver just fixed this tick is not a waiting
+# hold. The event names no peruttavuus: it is a note, not an action, so the
+# epic report does not count it among the actions.
+_epic_supervise_note_fix_cap() {
+  local or="$1" n="$2" ctx="$3" ss="$4" evs ev nk
+  evs="$(jq -c --argjson s "$ss" '(.fix // {}) as $fix | (.fix_cap // 0) as $cap
+    | (($s.done // {}) | keys) as $done | ($s.fix_cap_noted // {}) as $noted
+    | $fix | to_entries[] | .key as $k | .value as $f
+    | "korjaa_pidatetty_pr|\($k)|pr\($f.pr)|" as $pfx
+    | ([$done[] | select(startswith($pfx))] | length) as $prior
+    | select($prior >= $cap and (($done | index(["\($pfx)\($f.head)"])) == null)
+             and ($noted["\($k)|pr\($f.pr)"] != true))
+    | ($k | split("#")) as $kk
+    | {nk: "\($k)|pr\($f.pr)",
+       ev: {laji: "valvonta_korjauskatto_taynna", luokka: "huomio", lapsi: ($kk[1] | tonumber),
+            viesti: "Lapsen #\($kk[1]) PR on pidätetty taas (\($f.reason)), mutta valvonnan korjauskierrokset (\($prior)/\($cap)) on käytetty: needs-human jää ihmiselle",
+            tiedot: {lapsi_repo: $kk[0], pr_url: $f.pr_url, syy: $f.reason,
+                     kierroksia: $prior, katto: $cap}}}' <<<"$ctx" 2>/dev/null)"
+  while IFS= read -r ev; do
+    [ -n "$ev" ] || continue
+    nk="$(jq -r '.nk' <<<"$ev")"
+    epic_log_append "$or" "$n" "$(jq -c '.ev' <<<"$ev")" || true
+    ss="$(jq -c --arg k "$nk" '.fix_cap_noted[$k] = true' <<<"$ss")"
+    _epic_supervise_say "$or#$n fix rounds spent: $nk"
+  done <<EOF
+$evs
+EOF
+  printf '%s' "$ss"
+}
+
 # sulje_epic — irreversible, so it needs two consecutive successful reads with
 # every child closed (done_streak), not the log's first-sight epic_valmis, AND
 # the close gate (`.gate`, filled by epic_supervise_after) saying `ready`.
@@ -492,7 +667,7 @@ _epic_supervise_close_issue() {
 # Iterate the table; print the updated state.
 _epic_supervise_run_actions() {
   local or="$1" n="$2" ctx="$3" ss="$4" tb="$5"
-  local toimi pr when act targets t key out ev
+  local toimi pr when act targets t key out ev arc
   while IFS=$'\t' read -r toimi pr when act; do
     [ -n "$toimi" ] || continue
     [ "$when" = "-" ] && continue
@@ -502,10 +677,17 @@ _epic_supervise_run_actions() {
       [ -n "$t" ] || continue
       key="$(jq -r '.key' <<<"$t")"
       [ "$(jq -r --arg k "$key" '(.done // {})[$k] // false' <<<"$ss")" = "true" ] && continue
-      if out="$("$act" "$or" "$n" "$t" "$tb")"; then
-        ev="$(jq -c --arg toimi "$toimi" --arg pr "$pr" '
-          {laji: "valvonta_\($toimi)", luokka: "eteneminen", viesti: .viesti,
-           tiedot: ((.tiedot // {}) + {toimi: $toimi, peruttavuus: $pr})}
+      arc=0
+      out="$("$act" "$or" "$n" "$t" "$tb")" || arc=$?
+      if [ "$arc" -eq 2 ]; then
+        continue
+      elif [ "$arc" -eq 0 ]; then
+        # The action's own JSON object (if any) refines the event.
+        ev="$(jq -c --arg toimi "$toimi" --arg pr "$pr" --arg out "$out" '
+          (($out | try fromjson catch null) | if type == "object" then . else {} end) as $o
+          | {laji: "valvonta_\($toimi)", luokka: ($o.luokka // "eteneminen"),
+             viesti: ($o.viesti // .viesti),
+             tiedot: ((.tiedot // {}) + ($o.tiedot // {}) + {toimi: $toimi, peruttavuus: $pr})}
           + (if (.lapsi | type) == "number" then {lapsi: .lapsi} else {} end)' <<<"$t")"
         epic_log_append "$or" "$n" "$ev" || true
         ss="$(jq -c --arg k "$key" '.done[$k] = true | del(.failed[$k])' <<<"$ss")"
@@ -574,8 +756,13 @@ epic_supervise_after() {
         gate="$(_epic_supervise_close_gate "$or" "$n" "$ls" "$tb")"
         ss="$(_epic_supervise_note_wait "$or" "$n" "$gate" "$ss")"
       fi
-      ctx="$(jq -nc --argjson l "$ls" --argjson s "$snap" --argjson g "$gate" '{log: $l, snap: $s, gate: $g}')"
+      ctx="$(jq -nc --argjson l "$ls" --argjson s "$snap" --argjson g "$gate" \
+        --argjson f "$(_epic_supervise_fix_pending "$snap")" --argjson c "$(_epic_supervise_fix_rounds)" \
+        '{log: $l, snap: $s, gate: $g, fix: $f, fix_cap: $c}')"
       ss="$(_epic_supervise_run_actions "$or" "$n" "$ctx" "$ss" "$tb")"
+      if jq -e '.log.fetch_failed == false' >/dev/null 2>&1 <<<"$ctx"; then
+        ss="$(_epic_supervise_note_fix_cap "$or" "$n" "$ctx" "$ss")"
+      fi
     fi
   else
     [ -n "$new" ] && ss="$new"
