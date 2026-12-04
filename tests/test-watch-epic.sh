@@ -173,8 +173,13 @@ W 7 > "$WORK/p2" 2>&1 & p2=$!
 wait "$p1"; r1=$?; wait "$p2"; r2=$?
 check "F parallel rc" "$r1$r2" 00
 check "F parallel windows see the same events" "$(grep -c '^#[0-9]' "$WORK/p1")$(grep -c '^#[0-9]' "$WORK/p2")" 33
-W 7 --mark 3 >/dev/null & W 7 --mark 2 >/dev/null & wait
-check "F parallel marks keep the maximum" "$(cat "$CUR")" 3
+for round in 1 2 3 4 5; do
+  rm -f "$CUR"
+  W 7 --mark 3 >/dev/null & W 7 --mark 2 >/dev/null & W 7 --mark 1 >/dev/null & wait
+  [ "$(cat "$CUR")" = 3 ] || { fail "F parallel marks keep the maximum (round $round: $(cat "$CUR"))"; break; }
+  [ "$round" = 5 ] && pass "F parallel marks keep the maximum (5 rounds)"
+done
+check "F no lock left behind" "$([ -e "$CUR.lock" ] && echo yes || echo no)" no
 
 # ---------------------------------------------------------------- G
 out="$(W 8)"; rc=$?

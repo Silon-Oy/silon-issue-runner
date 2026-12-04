@@ -79,19 +79,36 @@ watch_cursor_read() {
 # watch_cursor_write <owner/repo> <epic> <seq> — store max(current, seq) with
 # mktemp + mv -f in the same directory (atomic-write): the cursor only grows, so
 # a repeated or out-of-order mark never shows an event twice (idempotent-retry).
+# The read-compare-write runs under a short mkdir lock next to the cursor, so two
+# windows marking at once cannot let the lower value land last. A holder keeps it
+# for one read and one rename; ~5 s of waiting means it died, and it is taken over.
 watch_cursor_write() {
-  local or="$1" n="$2" seq="$3" f cur tmp
+  local or="$1" n="$2" seq="$3" f cur tmp lock i=0 rc=1
   case "$seq" in ''|*[!0-9]*) return 1 ;; esac
   f="$(watch_cursor_path "$or" "$n")" || return 1
-  cur="$(watch_cursor_read "$or" "$n")"
-  [ "$((10#$seq))" -gt "$cur" ] || return 0
   mkdir -p "$(dirname "$f")" 2>/dev/null || return 1
-  tmp="$(mktemp "$f.XXXXXX" 2>/dev/null)" || return 1
-  if printf '%s\n' "$((10#$seq))" >"$tmp" && mv -f "$tmp" "$f"; then
-    return 0
+  lock="$f.lock"
+  until mkdir "$lock" 2>/dev/null; do
+    i=$((i + 1))
+    if [ "$i" -ge 50 ]; then
+      rm -rf "$lock" 2>/dev/null
+      mkdir "$lock" 2>/dev/null || return 1
+      break
+    fi
+    sleep 0.1
+  done
+  cur="$(watch_cursor_read "$or" "$n")"
+  if [ "$((10#$seq))" -le "$cur" ]; then
+    rc=0
+  elif tmp="$(mktemp "$f.XXXXXX" 2>/dev/null)"; then
+    if printf '%s\n' "$((10#$seq))" >"$tmp" && mv -f "$tmp" "$f"; then
+      rc=0
+    else
+      rm -f "$tmp" 2>/dev/null
+    fi
   fi
-  rm -f "$tmp" 2>/dev/null
-  return 1
+  rmdir "$lock" 2>/dev/null
+  return "$rc"
 }
 
 # _watch_gh <args…> — gh bounded by a timeout when one is available
