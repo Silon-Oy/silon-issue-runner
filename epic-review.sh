@@ -212,11 +212,11 @@ case "$ROUND_KIND" in
       echo "epic-review: epic #$EPIC — review already recorded on the epic and the round cap ($MAX_ROUNDS) is noted; nothing to do."
     else
       echo "epic-review: epic #$EPIC — review already recorded on the epic (round $ROUND); nothing to do."
-      echo "epic-review: a new round runs once every child is closed and the child set changed, or epic-attention is removed."
+      echo "epic-review: a new round runs once every child is closed and the child set changed (after findings or met criteria), or epic-attention is removed after findings."
     fi
     exit 0 ;;
 esac
-# A re-review (or its cap note) follows a findings round: it needs every child
+# A re-review (or its cap note) follows an earlier round: it needs every child
 # closed again. Round 1 keeps its pre-#507 terms (a hand-run review of an epic
 # with open children is allowed).
 if [ "$ROUND_KIND" != "none" ] && cut -f2 "$CHILDREN_FILE" | grep -qvx 'closed'; then
@@ -259,14 +259,22 @@ if [ "$ROUND_KIND" = "cap" ]; then
     epic_review_cap_marker "$ROUND"; echo
     echo "## /run-issues — Epicin katselmus: kierrosten enimmäismäärä täyttyi"
     echo
-    echo "Katselmuskierrosten enimmäismäärä ($MAX_ROUNDS) täyttyi, ja viimeisimmän kierroksen löydökset jäävät ihmiselle. Runner **ei katselmoi epiciä uudelleen** eikä sulje sitä."
+    if [ "$(epic_review_last_result "$EPIC_JSON")" = "criteria_met" ]; then
+      echo "Alaissuejoukko muuttui sen jälkeen, kun kierros $ROUND totesi hyväksyntäkriteerit täyttyneiksi, mutta katselmuskierrosten enimmäismäärä ($MAX_ROUNDS) on täynnä, joten uutta kierrosta ei voi ajaa. Epicin sulku jää ihmiselle. Runner **ei katselmoi epiciä uudelleen** eikä sulje sitä."
+    else
+      echo "Katselmuskierrosten enimmäismäärä ($MAX_ROUNDS) täyttyi, ja viimeisimmän kierroksen löydökset jäävät ihmiselle. Runner **ei katselmoi epiciä uudelleen** eikä sulje sitä."
+    fi
     echo
     echo "_Rajaa voi nostaa koneen asetuksella \`RUN_ISSUES_EPIC_REVIEW_ROUNDS\`._"
   } > "$CAP_FILE"
   echo
   if _epic_post_attention "$REPO_ROOT" "$EPIC" "$OWNER_REPO" "$REMOTE_EFF" "$CAP_FILE" 1; then
     echo "epic-review: noted the round cap on epic #$EPIC — comment + epic-attention."
-    _review_log round_cap huomio "Katselmus: kierrosten enimmäismäärä ($MAX_ROUNDS) täyttyi, löydökset jäävät ihmiselle"
+    if [ "$(epic_review_last_result "$EPIC_JSON")" = "criteria_met" ]; then
+      _review_log round_cap huomio "Katselmus: alaissuejoukko muuttui kriteerit täyttäneen kierroksen jälkeen, mutta kierrosten enimmäismäärä ($MAX_ROUNDS) täyttyi: sulku jää ihmiselle"
+    else
+      _review_log round_cap huomio "Katselmus: kierrosten enimmäismäärä ($MAX_ROUNDS) täyttyi, löydökset jäävät ihmiselle"
+    fi
     exit 9
   fi
   echo "epic-review: a GitHub write failed on epic #$EPIC while noting the round cap — the comment and/or the epic-attention label may be missing." >&2

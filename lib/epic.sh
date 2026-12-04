@@ -602,7 +602,13 @@ epic_review_cap_marker() {
 # [{round, result, fp}]. A legacy un-numbered marker is round 1 with an empty
 # fp, its result read from the heading. epic_review_round_state and
 # epic_review_close_ready both read the markers through it.
+#
+# `covers_set($fp)` (#540) is THE fingerprint comparison "does this round prove
+# the current child set": a non-empty recorded fp equal to the current one. The
+# close gate's `stale` and the round state's criteria_met trigger are both its
+# negation, so the gate can never wait on a review the round state calls done.
 _EPIC_REVIEW_ROUNDS_JQ='
+def covers_set($fp): ((.fp // "") != "") and .fp == $fp;
 def review_rounds($legacy; $heading):
   [ .comments[]? | (.body // "") as $b
     | if ($b | test("<!-- run-issues:epic-review round=[0-9]+ ")) then
@@ -619,10 +625,10 @@ def review_rounds($legacy; $heading):
 # local file. Prints `<state> <round>`:
 #
 #   none <1>       no review marker — round 1 is due (on the callers' terms)
-#   done <N>       the last round N met the criteria, or found gaps but no
-#                  trigger fired since — nothing to do
-#   due <N+1>      the last round N had findings, a trigger fired, and N is
-#                  below the cap — round N+1 is due
+#   done <N>       the last round N met the criteria for the current child
+#                  set, or found gaps but no trigger fired since — nothing to do
+#   due <N+1>      a trigger fired after the last round N and N is below the
+#                  cap — round N+1 is due
 #   cap <N>        as `due`, but N rounds already ran — the cap note for round
 #                  N is due (once)
 #   cap_noted <N>  the cap note for round N is already on the epic
@@ -630,7 +636,11 @@ def review_rounds($legacy; $heading):
 # Triggers after a findings round: the child set differs from the one the
 # round recorded (a legacy marker records none, so only the label can trigger
 # it), or epic-attention is no longer on the epic (a human cleared the
-# findings). "Every child closed" is the callers' condition. The highest round
+# findings). Trigger after a criteria_met round (#540): the round does not
+# cover the current child set (`covers_set`, the same comparison the close gate
+# epic_review_close_ready uses) — a child was added or removed since, or a
+# legacy marker names no set. An empty current fingerprint never triggers
+# (fail-closed). "Every child closed" is the callers' condition. The highest round
 # wins. An unreadable epic JSON prints `done 0`: fail-closed, no re-review.
 epic_review_round_state() {
   local epic_json="$1" children_fp="${2:-}" max out
@@ -645,9 +655,12 @@ epic_review_round_state() {
     | any(.labels[]?; .name == "epic-attention") as $held
     | if ($rounds | length) == 0 then "none 1"
       else ($rounds | max_by(.round)) as $last
-      | if $last.result != "findings" then "done \($last.round)"
-        elif ((($last.fp != "") and ($fp != "") and ($last.fp != $fp)) or ($held | not)) | not
-          then "done \($last.round)"
+      | (if $last.result == "criteria_met" then
+           ($fp != "") and ($last | covers_set($fp) | not)
+         elif $last.result == "findings" then
+           (($last.fp != "") and ($fp != "") and ($last.fp != $fp)) or ($held | not)
+         else false end) as $trig
+      | if ($trig | not) then "done \($last.round)"
         elif $last.round < $max then "due \($last.round + 1)"
         elif any($caps[]; . == $last.round) then "cap_noted \($last.round)"
         else "cap \($last.round)" end
@@ -656,6 +669,16 @@ epic_review_round_state() {
     "none "*|"done "*|"due "*|"cap "*|"cap_noted "*) printf '%s\n' "$out" ;;
     *) echo "done 0" ;;
   esac
+}
+
+# epic_review_last_result <epic-json-file> — the result of the highest review
+# round (`findings` / `criteria_met`), read through the same marker parser.
+# Prints nothing when there is no marker or the JSON is unreadable.
+epic_review_last_result() {
+  jq -r --arg legacy "$EPIC_REVIEW_MARKER" --arg heading "$EPIC_REVIEW_FINDINGS_HEADING" \
+      "$_EPIC_REVIEW_ROUNDS_JQ"'
+    review_rounds($legacy; $heading) | if length == 0 then empty else max_by(.round).result end' \
+    "$1" 2>/dev/null || true
 }
 
 # epic_review_close_ready <epic-json-file> <children-fp> — THE close gate (#527,
@@ -686,7 +709,7 @@ epic_review_close_ready() {
     | if ($rounds | length) == 0 then "missing 0"
       else ($rounds | max_by(.round)) as $last
       | if $last.result != "criteria_met" then "findings \($last.round)"
-        elif $last.fp == "" or $last.fp != $fp then "stale \($last.round)"
+        elif ($last | covers_set($fp) | not) then "stale \($last.round)"
         elif $held then "held \($last.round)"
         else "ready \($last.round)" end
       end' "$epic_json" 2>/dev/null)" || out=""

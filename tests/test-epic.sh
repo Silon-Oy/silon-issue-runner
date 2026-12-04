@@ -494,12 +494,21 @@ RUN_ISSUES_EPIC_AUTO_REVIEW=1 epic_process_one "$REPO" 610 "auto-run" "" origin
 [ "$(comments_for 610)" = 0 ] && pass "auto-review #446 (b): naming the epic writes nothing" \
   || fail "auto-review #446 (b): comments on 610: $(comments_for 610)"
 
-# (c) the review marker present → not due (the review happens once).
+# (c) a legacy un-numbered criteria-met marker names no child set, so it does
+# not prove the current one (#540): a new round is due, not a permanent stale.
 jq -cn '{body:"<!-- run-issues:epic-review -->\n## old review"}' >> "$STATE/comments/610.jsonl"
 EPIC_REVIEW_DUE=""
 RUN_ISSUES_EPIC_AUTO_REVIEW=1 epic_process_one "$REPO" 610 "auto-run" "" origin
-[ -z "$EPIC_REVIEW_DUE" ] && pass "auto-review #446 (c): reviewed epic (marker) is not due again" \
-  || fail "auto-review #446 (c): EPIC_REVIEW_DUE='$EPIC_REVIEW_DUE'"
+[ "$EPIC_REVIEW_DUE" = "610" ] && pass "auto-review #540 (c): legacy met marker (no set) => re-review due" \
+  || fail "auto-review #540 (c): EPIC_REVIEW_DUE='$EPIC_REVIEW_DUE'"
+# (c2) a met marker for the current child set → not due (the review happens once).
+fp610=$(printf 'silon-oy/demo#611\n' | epic_review_fp_from_refs)
+jq -cn --arg b "<!-- run-issues:epic-review round=2 result=criteria_met children=$fp610 -->" '{body:$b}' \
+  >> "$STATE/comments/610.jsonl"
+EPIC_REVIEW_DUE=""
+RUN_ISSUES_EPIC_AUTO_REVIEW=1 epic_process_one "$REPO" 610 "auto-run" "" origin
+[ -z "$EPIC_REVIEW_DUE" ] && pass "auto-review #446 (c2): reviewed epic (marker for this set) is not due again" \
+  || fail "auto-review #446 (c2): EPIC_REVIEW_DUE='$EPIC_REVIEW_DUE'"
 
 # (d) completion announced in the same call → due at once, and two due epics
 # accumulate in order (the poller takes the first).
@@ -553,7 +562,7 @@ m() { echo "<!-- run-issues:epic-review round=$1 result=$2 children=$3 -->"; }
 rs_epic "epic" ;                                        rs_is "no marker => none" "none 1"
 rs_epic "epic,epic-attention" "$LEG_FIND";              rs_is "(a) legacy findings + label => done" "done 1"
 rs_epic "epic" "$LEG_FIND";                             rs_is "(b) legacy findings, label removed => due" "due 2"
-rs_epic "epic" "$LEG_MET";                              rs_is "(c) legacy criteria met => done" "done 1"
+rs_epic "epic" "$LEG_MET";                              rs_is "(c) legacy criteria met (no set) => due (#540)" "due 2"
 rs_epic "epic,epic-attention" "$LEG_FIND";              rs_is "(a2) legacy: unknown child set never triggers" "done 1" "bbbbbbbbbbbb"
 rs_epic "epic,epic-attention" "$(m 1 findings aaaaaaaaaaaa)"; rs_is "(d) changed child set => due" "due 2" "bbbbbbbbbbbb"
 rs_epic "epic,epic-attention" "$(m 1 findings aaaaaaaaaaaa)"; rs_is "(e) same set + label => done" "done 1" "aaaaaaaaaaaa"
@@ -567,8 +576,41 @@ got="$(RUN_ISSUES_EPIC_REVIEW_ROUNDS=5 epic_review_round_state "$RS" a)"
 [ "$got" = "due 4" ] && pass "rounds #507 (h) ROUNDS=5 => due 4" || fail "rounds #507 (h): '$got'"
 got="$(RUN_ISSUES_EPIC_REVIEW_ROUNDS=bogus epic_review_max_rounds) $(RUN_ISSUES_EPIC_REVIEW_ROUNDS=0 epic_review_max_rounds)"
 [ "$got" = "3 3" ] && pass "rounds #507: bad/zero cap falls back to 3" || fail "rounds #507: cap fallback '$got'"
-rs_epic "epic,epic-attention" "$(m 2 criteria_met a)" "$(m 1 findings a)" "$LEG_FIND"; rs_is "(i) highest round wins" "done 2"
+rs_epic "epic,epic-attention" "$(m 2 criteria_met a)" "$(m 1 findings a)" "$LEG_FIND"; rs_is "(i) highest round wins" "done 2" "a"
 echo 'not json' > "$RS";                                rs_is "unreadable JSON => fail-closed done" "done 0"
+
+# A criteria_met round re-reviews when it does not cover the current child set
+# (#540): same covers_set comparison as the close gate.
+rs_epic "epic" "$(m 1 criteria_met aaaaaaaaaaaa)";      rs_is "#540 (a) met for set A, now B => due" "due 2" "bbbbbbbbbbbb"
+rs_epic "epic" "$(m 1 criteria_met aaaaaaaaaaaa)"
+got="$(RUN_ISSUES_EPIC_REVIEW_ROUNDS=1 epic_review_round_state "$RS" bbbbbbbbbbbb)"
+[ "$got" = "cap 1" ] && pass "rounds #540 (b) met, set changed, cap full => cap 1" || fail "rounds #540 (b): '$got'"
+rs_epic "epic" "$(m 1 criteria_met aaaaaaaaaaaa)" "<!-- run-issues:epic-review-cap round=1 -->"
+got="$(RUN_ISSUES_EPIC_REVIEW_ROUNDS=1 epic_review_round_state "$RS" bbbbbbbbbbbb)"
+[ "$got" = "cap_noted 1" ] && pass "rounds #540 (b2) cap note present => cap_noted 1" || fail "rounds #540 (b2): '$got'"
+rs_epic "epic" "$LEG_MET";                              rs_is "#540 (c) legacy met + set known => due" "due 2" "bbbbbbbbbbbb"
+rs_epic "epic" "$(m 1 criteria_met aaaaaaaaaaaa)"
+got="$(epic_review_round_state "$RS" "")"
+[ "$got" = "done 1" ] && pass "rounds #540 (d) empty caller fp => done (fail-closed)" || fail "rounds #540 (d): '$got'"
+rs_epic "epic" "$(m 1 criteria_met aaaaaaaaaaaa)";      rs_is "#540 (e) met for this set => done" "done 1" "aaaaaaaaaaaa"
+rs_epic "epic,epic-attention" "$(m 1 criteria_met aaaaaaaaaaaa)"; rs_is "#540 (e2) held met, same set => done" "done 1" "aaaaaaaaaaaa"
+# (f) single-rule: the close gate's `stale` <=> the round state re-reviews.
+agree=1
+for fx in "1|$(m 1 criteria_met aaaaaaaaaaaa)|bbbbbbbbbbbb" "1|$(m 1 criteria_met aaaaaaaaaaaa)|aaaaaaaaaaaa" \
+          "1|$LEG_MET|aaaaaaaaaaaa" "3|$(m 3 criteria_met aaaaaaaaaaaa)|bbbbbbbbbbbb" \
+          "1|$(m 1 findings aaaaaaaaaaaa)|aaaaaaaaaaaa"; do
+  IFS='|' read -r cap body fpx <<<"$fx"
+  for lab in "epic" "epic,epic-attention"; do
+    rs_epic "$lab" "$body"
+    c="$(epic_review_close_ready "$RS" "$fpx")" || true; r="$(RUN_ISSUES_EPIC_REVIEW_ROUNDS=$cap epic_review_round_state "$RS" "$fpx")"
+    [ "${c%% *}" = "findings" ] && continue
+    s_stale=0; [ "${c%% *}" = "stale" ] && s_stale=1
+    s_rr=0; case "${r%% *}" in due|cap|cap_noted) s_rr=1 ;; esac
+    [ "$s_stale" = "$s_rr" ] || { agree=0; echo "  disagree: $lab '$body' fp=$fpx gate='$c' round='$r'"; }
+  done
+done
+[ "$agree" = 1 ] && pass "rounds #540 (f) close gate stale <=> round state re-reviews (single-rule)" \
+  || fail "rounds #540 (f) close gate and round state disagree"
 
 # children fingerprint: the SET only — order and state do not move it.
 fp1=$(epic_review_children_fp $'1\tclosed\t\tSilon-Oy/demo\tA\n2\tclosed\t\tsilon-oy/demo\tB')

@@ -569,7 +569,10 @@ toimi, vaikka label olisi paikallaan.
   sama kuin nykyisen joukon, eikä epicillä ole `epic-attention`-labelia. Muuten epic jää auki,
   ja lokiin kirjataan kerran tilaa kohden `valvonta_odottaa_katselmusta` (`eteneminen`:
   katselmusta ei ole, tai se koski eri lapsijoukkoa) tai `valvonta_katselmus_loydoksia`
-  (`huomio`: katselmus löysi puutteita, tai `epic-attention` on yhä epicillä). Lukukelvoton epic
+  (`huomio`: katselmus löysi puutteita, tai `epic-attention` on yhä epicillä). Jos lapsijoukko
+  muuttui kriteerit täyttäneen kierroksen jälkeen, kierrostila antaa uuden kierroksen (#540:
+  sama tiivistevertailu kuin sulkuportissa); jos kierroskatto on täynnä, lokiin kirjataan
+  `valvonta_katselmus_kierrokset_taynna` (`huomio`), koska uutta kierrosta ei voi ajaa. Lukukelvoton epic
   ei sulje eikä kirjaa riviä. Sama portti on `epic-review.sh --close-on-met`in sulkuehto, joten
   kumpikaan sulkija ei voi sulkea epiciä, jota toinen ei sulkisi. Ilman automaattista katselmusta
   (`RUN_ISSUES_EPIC_AUTO_REVIEW`) valvottu epic odottaa käsin ajettua `epic-review.sh`:ta. Muihin `blocked`-syihin ei kosketa, koska ne ovat ihmisen vastattavia.

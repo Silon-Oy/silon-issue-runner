@@ -45,8 +45,12 @@
 # on the epic read from GitHub (bounded, in a child bash) only while the streak
 # holds, so the extra read follows waiting work, not history (CLAUDE.md §5.4).
 # While the gate says no, ONE event per gate state is logged
-# (valvonta_odottaa_katselmusta / valvonta_katselmus_loydoksia, remembered in
-# the state's `close_wait`); an unreadable epic logs nothing (CLAUDE.md §5.7).
+# (valvonta_odottaa_katselmusta / valvonta_katselmus_loydoksia /
+# valvonta_katselmus_kierrokset_taynna, remembered in the state's `close_wait`);
+# an unreadable epic logs nothing (CLAUDE.md §5.7). A `stale` gate whose round
+# state (epic_review_round_state, same epic JSON) is at the round cap becomes
+# `capped` (#540): no new round can prove the changed child set, so the wait is
+# a `huomio` the notifier sends instead of a silent `eteneminen`.
 #
 # Idempotent retry: a done action is marked in the supervision state (`done`,
 # keyed per target) and never repeated; a failed one is retried next tick and
@@ -409,6 +413,11 @@ _epic_supervise_close_gate() {
         f="$(mktemp "${TMPDIR:-/tmp}/epic-gate.XXXXXX")" || exit 1
         if fetch_issue_json "${TMPDIR:-/tmp}" "$3" "$2" origin > "$f" 2>/dev/null && [ -s "$f" ]; then
           st="$(epic_review_close_ready "$f" "$fp")"
+          case "$st" in
+            "stale "*)
+              rs="$(epic_review_round_state "$f" "$fp")"
+              case "${rs%% *}" in cap|cap_noted) st="capped ${st#* }" ;; esac ;;
+          esac
         else
           st="unreadable 0"
         fi
@@ -416,7 +425,7 @@ _epic_supervise_close_gate() {
         printf "%s %s\n" "$st" "$fp"' _ "$_EPIC_SUPERVISE_LIB_DIR" "$or" "$n" 2>/dev/null)"
   read -r st rd fp <<<"$out"
   case "$st" in
-    ready|missing|findings|stale|held) ;;
+    ready|missing|findings|stale|held|capped) ;;
     *) st="unreadable"; rd=0 ;;
   esac
   case "$rd" in ''|*[!0-9]*) rd=0 ;; esac
@@ -448,6 +457,8 @@ _epic_supervise_note_wait() {
                   "Loppukatselmus (kierros \($r)) koski eri alaissuejoukkoa kuin nykyinen: valvonta odottaa nykyisen joukon katselmusta ennen epicin sulkua"],
        findings: ["valvonta_katselmus_loydoksia", "huomio",
                   "Loppukatselmus (kierros \($r)) löysi puutteita hyväksyntäkriteereissä: valvonta ei sulje epiciä"],
+       capped:   ["valvonta_katselmus_kierrokset_taynna", "huomio",
+                  "Lapsijoukko muuttui kriteerit täyttäneen loppukatselmuksen (kierros \($r)) jälkeen, eikä uutta kierrosta voi ajaa, koska kierrosten enimmäismäärä täyttyi: valvonta ei sulje epiciä, päätös jää ihmiselle"],
        held:     ["valvonta_katselmus_loydoksia", "huomio",
                   "Loppukatselmus (kierros \($r)) totesi kriteerit täyttyneiksi, mutta epicillä on epic-attention-label: valvonta ei sulje epiciä ennen kuin label poistetaan"]
       }[.state] as $e
