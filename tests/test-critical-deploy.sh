@@ -91,6 +91,7 @@ case "$path" in
   repos/o/r/issues/*/parent) n="${path#repos/o/r/issues/}"; n="${n%/parent}"
     [ -f "$FIX/parent-$n.json" ] || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
     serve "$FIX/parent-$n.json" ;;
+  repos/o/r/issues) echo '[]'; exit 0 ;;  # the open supervised epics (issue_epic_of)
   repos/o/r/issues/*/comments) printf '%s\n--END--\n' "$body" >> "$FIX/comments.log"; echo '{}'; exit 0 ;;
   repos/o/r/issues/*) serve "$FIX/issue-${path##*/}.json" ;;
 esac

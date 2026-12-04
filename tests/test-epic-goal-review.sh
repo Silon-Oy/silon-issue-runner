@@ -78,7 +78,7 @@ check() { if [ "$2" = "$3" ]; then pass "$1"; else fail "$1 (got '$2', want '$3'
 #   api …/collaborators/<l>/permission   GH_PERM_<l> (unset = failure)
 #   api --paginate …/sub_issues  SUB_ISSUES (array); SUB_ISSUES_FAIL=1 fails;
 #                                SUB_ISSUES_<epic> overrides it for one epic
-#   issue list --label epic …    TL_EPICS (array); TL_EPICS_FAIL=1 fails
+#   api …/issues?…labels=epic…   TL_EPICS (array); TL_EPICS_FAIL=1 fails
 #   issue list (open set)        TL_OPEN (array of {number})
 #   issue view <n> --json body   TL_BODY (an epic body for list_epic_children)
 #   pr view / pr merge / pr comment / issue view — the watcher's own reads
@@ -113,7 +113,7 @@ case "$*" in
     var="SUB_ISSUES_$en"
     if [ -n "${!var+x}" ]; then printf '%s\n' "${!var}"; else printf '%s\n' "${SUB_ISSUES:-[]}"; fi
     exit 0 ;;
-  "issue list "*"--label epic"*)
+  "api "*"/issues?state=open&labels=epic"*)
     [ "${TL_EPICS_FAIL:-0}" = 1 ] && { echo "gh: Server Error (HTTP 502)" >&2; exit 1; }
     printf '%s\n' "${TL_EPICS:-[]}"; exit 0 ;;
   "issue list "*) printf '%s\n' "${TL_OPEN:-[]}"; exit 0 ;;
@@ -192,7 +192,9 @@ TL_BODY_200=$'Lapset:\n- [ ] #5 Tämä lapsi itse\n- [ ] #6 Sisar task-listalla\
 tl_epics() {  # tl_epics <body> — one open supervised epic #200 with <body>
   TL_EPICS=$(jq -nc --arg b "$1" '[{number: 200, title: "Task-lista-epic",
     body: ("EPIC-TL-MARK " + $b), labels: [{name: "epic"}, {name: "supervised"}],
-    url: "https://github.com/o/r/issues/200"}]')
+    repository_url: "https://api.github.com/repos/o/r"},
+   {number: 201, title: "PR, ei issue", body: "#5", pull_request: {url: "x"},
+    labels: [{name: "epic"}], repository_url: "https://api.github.com/repos/o/r"}]')
   export TL_EPICS
 }
 export TL_OPEN='[{"number":5},{"number":6}]' SUB_ISSUES_200='[]'
@@ -206,7 +208,8 @@ check "T2 task-list child rc" "$rc" 0
 check "T2 task-list epic ref" "$out" "o/r 200"
 check "T2 epic object stored" "$(jq -r '.title' "$D/t2.json" 2>/dev/null)" "Task-lista-epic"
 check "T2 stored labels" "$(jq -r '[.labels[].name] | join(",")' "$D/t2.json" 2>/dev/null)" "epic,supervised"
-grep -q -- '--label epic --label supervised' "$GH_CALLS" && pass "T2 only supervised epics listed" || fail "T2 label filter missing"
+grep -q -- 'labels=epic,supervised' "$GH_CALLS" && pass "T2 only supervised epics listed" || fail "T2 label filter missing"
+grep -q -- 'issue list --label' "$GH_CALLS" && fail "T2 a GraphQL label search" || pass "T2 the listing is REST"
 out=$(PARENT_MODE=plain issue_epic_of "$D" o/r 5 "$TB" "" supervised); rc=$?
 check "T3 parent not an epic -> task-list epic rc" "$rc" 0
 SUB_ISSUES_200='[{"number":9,"state":"open","labels":[],"repository_url":"https://api.github.com/repos/o/r","title":"Natiivi"}]' \

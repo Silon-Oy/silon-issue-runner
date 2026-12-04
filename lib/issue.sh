@@ -820,7 +820,9 @@ issue_parent_epic() {
 # membership with a rule of its own (single-rule).
 #   <label>  an extra label the candidate epics must carry (e.g. `supervised`),
 #            so a caller that only cares about such epics pays one list call,
-#            not one per epic. Empty = every open `epic`.
+#            not one per epic. Empty = every open `epic`. The list is a REST
+#            read (issues?labels=…), never a label-filtered `gh issue list`,
+#            whose GraphQL search connection can be blocked while REST works.
 # Return codes and <json-out> as issue_parent_epic: rc 0 "<owner/repo> <N>"
 # (and the epic's issue object written to <json-out>), rc 1 not a child of any
 # such epic, rc 2 unreadable (fail-closed). Known limit: a task-list epic in
@@ -846,11 +848,16 @@ issue_epic_of() {
       if [ -n "$6" ]; then . "$6"; runner=gha_with_token; fi
       ghc=(gh); [ -n "$runner" ] && ghc=("$runner" gh)
       or="$3"; n="$4"
-      # Empty <owner/repo> = gh infers the repo from the cwd, as everywhere else.
-      largs=(--state open --label epic); [ -n "$5" ] && largs+=(--label "$5")
-      [ -n "$or" ] && largs+=(--repo "$or")
-      epics=$("${ghc[@]}" issue list "${largs[@]}" \
-        --limit 200 --json number,title,body,labels,url) || exit 2
+      # REST, not `gh issue list --label`: a label-filtered issue list goes
+      # through the GraphQL search connection, which GitHub has blocked for
+      # hours while REST worked (see pick_oldest_candidate). This read runs for
+      # nearly every merging PR, so a blocked search would stop every merge.
+      # Empty <owner/repo> = gh fills {owner}/{repo} from the cwd (origin).
+      labels="epic"; [ -n "$5" ] && labels="epic,$5"
+      rp="$or"; [ -n "$rp" ] || rp="{owner}/{repo}"
+      epics=$("${ghc[@]}" api --paginate \
+        "repos/$rp/issues?state=open&labels=$labels&per_page=100") || exit 2
+      epics=$(printf "%s" "$epics" | jq -sc "[.[][]? | select(.pull_request == null)]") || exit 2
       # Cheap pre-filter: a task-list child is written as #N, so an epic whose
       # body never mentions #N cannot list it. list_epic_children decides.
       cands=$(printf "%s" "$epics" | jq -c --arg n "$n" "
@@ -865,13 +872,13 @@ issue_epic_of() {
         else
           rows=$(list_epic_children . "$en" ${or:+"$or"} --body "$body") || exit 2
         fi
-        # The epic home repo, from its own URL (no extra call in origin mode).
-        eor=$(printf "%s" "$e" | jq -r "(.url // \"\") | capture(\"github.com/(?<r>[^/]+/[^/]+)/issues/\").r // empty") || exit 2
-        [ -n "$eor" ] || exit 2
+        # The epic home repo, from its own repository_url (no extra call in
+        # origin mode).
+        eor=$(printf "%s" "$e" | jq -r "(.repository_url // \"\") | sub(\".*/repos/\"; \"\")") || exit 2
+        case "$eor" in */*) ;; *) exit 2 ;; esac
         if printf "%s\n" "$rows" | awk -F"\t" -v n="$n" -v or="$eor" \
              "\$1 == n && (\$4 == or || \$4 == \"\") { f = 1 } END { exit !f }"; then
-          printf "%s" "$e" | jq -c --arg or "$eor" \
-            ". + {repository_url: (\"https://api.github.com/repos/\" + \$or)}" || exit 2
+          printf "%s\n" "$e"
           exit 0
         fi
       done <<EOF
