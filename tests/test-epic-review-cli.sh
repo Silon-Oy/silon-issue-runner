@@ -71,13 +71,23 @@ case "\$1" in
   repo) printf 'silon-oy/demo\n' ;;
   issue)
     case "\$2" in
-      view) [ -f "\$STATE/epic.json" ] || { echo "not found" >&2; exit 1; }; cat "\$STATE/epic.json" ;;
+      view)
+        [ -f "\$STATE/epic.json" ] || { echo "not found" >&2; exit 1; }
+        if [ -e "\$STATE/fail/view-after-comment" ] && [ "\$3" = 100 ] && [ -e "\$STATE/comment-100.md" ]; then
+          echo "view boom" >&2; exit 1
+        fi
+        cat "\$STATE/epic.json" ;;
       close)
         [ -e "\$STATE/fail/close" ] && { echo "close boom (HTTP 500)" >&2; exit 1; }
         prev=""; for a in "\$@"; do case "\$prev" in --comment) printf '%s' "\$a" > "\$STATE/close-comment.txt";; esac; prev="\$a"; done ;;
       comment)
         [ -e "\$STATE/fail/comment" ] && { cat >/dev/null; echo "comment boom" >&2; exit 1; }
-        cat > "\$STATE/comment-\$3.md" ;;
+        cat > "\$STATE/comment-\$3.md"
+        # The comment lands on the epic: a re-read sees it (the close gate, #527).
+        if [ "\$3" = 100 ] && [ -f "\$STATE/epic.json" ]; then
+          jq --rawfile b "\$STATE/comment-\$3.md" '.comments += [{body: \$b, author: {login: "bot"}}]' \
+            "\$STATE/epic.json" > "\$STATE/epic.json.tmp" && mv "\$STATE/epic.json.tmp" "\$STATE/epic.json"
+        fi ;;
       *) : ;;
     esac ;;
   api)
@@ -327,10 +337,35 @@ jq '. + [{"number":103,"state":"closed","title":"Fix","labels":[],"repository_ur
   "$STATE/subissues.json" > "$STATE/s.tmp" && mv "$STATE/s.tmp" "$STATE/subissues.json"
 printf '%s\n' "$REPLY_MET" > "$WORK/reply"
 run_cli --close-on-met
-[ "$RC" -eq 0 ] && [ "$(agent_calls)" = "1" ] && [ "$(closes)" = "1" ] \
+# The close gate (#527): criteria met, but epic-attention is still on the epic,
+# so the epic is not closed (exit 8, the reason named) and the comment says so.
+[ "$RC" -eq 8 ] && [ "$(agent_calls)" = "1" ] && [ "$(any_close)" = "0" ] \
   && head -n 1 "$STATE/comment-100.md" | grep -qF 'round=2 result=criteria_met' \
-  && pass "r3: changed child set => round 2; --close-on-met closes on criteria met" \
-  || fail "r3: rc=$RC agent=$(agent_calls) closes=$(closes) head=$(head -n 1 "$STATE/comment-100.md" 2>/dev/null)"
+  && pass "r3: changed child set => round 2; criteria met + epic-attention => not closed (exit 8)" \
+  || fail "r3: rc=$RC agent=$(agent_calls) closes=$(any_close) head=$(head -n 1 "$STATE/comment-100.md" 2>/dev/null)"
+grep -qF 'epic-attention is on the epic' "$WORK/stderr" \
+  && pass "r3: the refusal names epic-attention" || fail "r3: stderr: $(cat "$WORK/stderr")"
+grep -qF 'runner **ei sulje epiciä**' "$STATE/comment-100.md" \
+  && pass "r3: the review comment does not promise a close" || fail "r3: body: $(cat "$STATE/comment-100.md")"
+
+# r3b: the same round 2 with epic-attention removed by a human => closed.
+seed OPEN '[{"name":"epic"}]' "[$(round_comment 1 findings "$FP")]"
+jq '. + [{"number":103,"state":"closed","title":"Fix","labels":[],"repository_url":"https://api.github.com/repos/silon-oy/demo"}]' \
+  "$STATE/subissues.json" > "$STATE/s.tmp" && mv "$STATE/s.tmp" "$STATE/subissues.json"
+printf '%s\n' "$REPLY_MET" > "$WORK/reply"
+run_cli --close-on-met
+[ "$RC" -eq 0 ] && [ "$(closes)" = "1" ] \
+  && pass "r3b: round 2 criteria met, no epic-attention => closed" \
+  || fail "r3b: rc=$RC closes=$(closes) err=$(cat "$WORK/stderr")"
+
+# r3c: the re-read after the comment fails => not closed (fail-closed, exit 8).
+# Reading the epic fails only once the review comment is on it.
+seed; printf '%s\n' "$REPLY_MET" > "$WORK/reply"
+: > "$STATE/fail/view-after-comment"
+run_cli --close-on-met
+rm -f "$STATE/fail/view-after-comment"
+[ "$RC" -eq 8 ] && [ "$(any_close)" = "0" ] && grep -qF 'could not be re-read' "$WORK/stderr" \
+  && pass "r3c: unreadable re-read => no close, exit 8" || fail "r3c: rc=$RC closes=$(any_close) err=$(cat "$WORK/stderr")"
 
 # r4: changed child set but a child is open again => no agent, no writes.
 seed OPEN '[{"name":"epic"},{"name":"epic-attention"}]' "[$(round_comment 1 findings "$FP")]"

@@ -37,7 +37,10 @@
 # verdict) and prints the same report, but writes nothing to GitHub.
 #
 # Closing (issue #446): only with --close-on-met, only on criteria_met, and only
-# after the review comment landed — the epic is then closed as `completed` with
+# after the review comment landed and the close gate (epic_review_close_ready in
+# lib/epic.sh, #527 — the same gate the supervision's sulje_epic asks) confirms
+# it on the re-read epic: the newest round met the criteria for this child set
+# and epic-attention is not on the epic. The epic is then closed as `completed` with
 # a comment that says the close came from the automatic review and that the
 # epic can be reopened. Findings or no verdict never close. Comment first, close
 # second: a failed close leaves the epic open (the safe direction), exit 8.
@@ -66,8 +69,10 @@
 #   7  findings, criteria met or the round-cap note, but a GitHub write failed
 #      (label and/or comment). The report names which; if the comment landed,
 #      its marker spends the round (or notes the cap)
-#   8  criteria met and recorded, but closing the epic failed (--close-on-met).
-#      The epic stays open; the marker silences reruns, so close it by hand
+#   8  criteria met and recorded, but the epic was not closed (--close-on-met):
+#      the close failed, or the close gate refused it (epic-attention still on
+#      the epic, or the re-read epic does not confirm the round). The epic stays
+#      open; the marker silences reruns, so close it by hand
 #   9  round cap reached — the cap note (comment + epic-attention) recorded,
 #      or would be (--dry-run); no agent call. Findings stay with a human
 #
@@ -363,7 +368,9 @@ EOF
   else
     echo "## /run-issues — Epicin katselmus: kriteerit täyttyvät (kierros $ROUND/$MAX_ROUNDS)"
     echo
-    if [ "$CLOSE_ON_MET" -eq 1 ]; then
+    if [ "$CLOSE_ON_MET" -eq 1 ] && _epic_labels_have "$EPIC_JSON" "epic-attention"; then
+      echo "Katselmus ei löytänyt hyväksyntäkriteeriä, jota alaissueiden muutokset eivät yhdessä täyttäisi. Epicillä on kuitenkin yhä \`epic-attention\`-label, joten runner **ei sulje epiciä** — sulkupäätös jää ihmiselle."
+    elif [ "$CLOSE_ON_MET" -eq 1 ]; then
       echo "Katselmus ei löytänyt hyväksyntäkriteeriä, jota alaissueiden muutokset eivät yhdessä täyttäisi. Runner sulkee epicin tämän katselmuksen perusteella."
     else
       echo "Katselmus ei löytänyt hyväksyntäkriteeriä, jota alaissueiden muutokset eivät yhdessä täyttäisi. Runner **ei sulje epiciä** — sulkupäätös jää ihmiselle."
@@ -386,7 +393,27 @@ if _epic_post_attention "$REPO_ROOT" "$EPIC" "$OWNER_REPO" "$REMOTE_EFF" "$BODY_
   fi
   echo "epic-review: recorded on epic #$EPIC — comment (no label: criteria met)."
   [ "$CLOSE_ON_MET" -eq 1 ] || exit 0
-  # Closed only here: criteria_met, the record landed, not a dry-run.
+  # Closed only here: criteria_met, the record landed, not a dry-run — and the
+  # close gate (#527) agrees on the epic as GitHub now has it: the newest round
+  # met the criteria for this child set and epic-attention is not on the epic.
+  # The supervision's sulje_epic asks the same epic_review_close_ready.
+  GATE_JSON="$WORK_DIR/epic-after.json"
+  if fetch_issue_json "$REPO_ROOT" "$EPIC" "$OWNER_REPO" "$REMOTE_EFF" > "$GATE_JSON" 2>/dev/null \
+     && [ -s "$GATE_JSON" ]; then
+    GATE="$(epic_review_close_ready "$GATE_JSON" "$CHILDREN_FP")"
+  else
+    GATE="unreadable 0"
+  fi
+  if [ "${GATE%% *}" != "ready" ]; then
+    case "${GATE%% *}" in
+      held)       why="epic-attention is on the epic — remove it once the earlier findings are handled" ;;
+      unreadable) why="the epic could not be re-read to confirm the review (fail-closed)" ;;
+      *)          why="the epic's newest review round does not confirm this child set ($GATE)" ;;
+    esac
+    echo "epic-review: criteria met and recorded, but epic #$EPIC was not closed: $why." >&2
+    echo "epic-review: the epic stays open and the review is not repeated — close it by hand." >&2
+    exit 8
+  fi
   CLOSE_TEXT="Suljettu automaattisen katselmuksen perusteella: katselmus ei löytänyt hyväksyntäkriteeriä, jota alaissueiden muutokset eivät yhdessä täyttäisi. Jos sulku oli ennenaikainen, avaa epic uudelleen — sulku ei koske alaissueita."
   if close_issue_completed "$REPO_ROOT" "$EPIC" "$CLOSE_TEXT" "$OWNER_REPO" "$REMOTE_EFF" >/dev/null 2>"$WORK_DIR/close.err"; then
     echo "epic-review: closed epic #$EPIC as completed (--close-on-met)."
