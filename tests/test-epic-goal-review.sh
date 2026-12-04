@@ -36,6 +36,8 @@
 #      (needs-human + comment) once PR_WATCH_GATE_TRIGGER_FAIL_MAX repeat
 #   E9 no native parent, but a `supervised` epic lists the issue in its
 #      task-list -> reviewed against that epic's goal and held
+#   E10 the epic's children fail with a 5xx on every tick -> transient: not
+#      merged, not reviewed, and never held for a human
 #
 # Plain bash, no network. Run: bash tests/test-epic-goal-review.sh
 
@@ -77,7 +79,8 @@ check() { if [ "$2" = "$3" ]; then pass "$1"; else fail "$1 (got '$2', want '$3'
 #                                EPIC_LABELS: the epic's labels (JSON array)
 #   api …/events…                GH_EVENTS (array); GH_EVENTS_FAIL=1 fails
 #   api …/collaborators/<l>/permission   GH_PERM_<l> (unset = failure)
-#   api --paginate …/sub_issues  SUB_ISSUES (array); SUB_ISSUES_FAIL=1 fails;
+#   api --paginate …/sub_issues  SUB_ISSUES (array); SUB_ISSUES_FAIL=1 fails
+#                                with 404, SUB_ISSUES_FAIL=502 with a 5xx;
 #                                SUB_ISSUES_<epic> overrides it for one epic
 #   api …/issues?…labels=epic…   TL_EPICS (array); TL_EPICS_FAIL=1 fails
 #   issue list (open set)        TL_OPEN (array of {number})
@@ -110,6 +113,7 @@ case "$*" in
     printf '%s\n' "${!var}"; exit 0 ;;
   *"/sub_issues"*)
     [ "${SUB_ISSUES_FAIL:-0}" = 1 ] && { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
+    [ "${SUB_ISSUES_FAIL:-0}" = 502 ] && { echo "gh: Server Error (HTTP 502)" >&2; exit 1; }
     en=$(printf '%s' "$*" | sed -n 's|.*/issues/\([0-9]*\)/sub_issues.*|\1|p')
     var="SUB_ISSUES_$en"
     if [ -n "${!var+x}" ]; then printf '%s\n' "${!var}"; else printf '%s\n' "${SUB_ISSUES:-[]}"; fi
@@ -528,6 +532,16 @@ grep -q 'EPIC-TL-MARK' "$RD/16-code-review.prompt" && pass "E9 prompt carries th
 grep -q 'valvotun epicin o/r#200 lapsi' "$RD/16-code-review.prompt" && pass "E9 the gate names the epic" || fail "E9 reason missing"
 check "E9 one tavoite_pidatetty event" "$(f=$(epic_log_path o/r 200); [ -f "$f" ] && jq -c 'select(.laji == "tavoite_pidatetty")' "$f" | grep -c . || echo 0)" 1
 unset TL_EPICS TL_BODY SUB_ISSUES_200
+
+echo "=== E10: epic children fail transiently on every tick -> never held ==="
+setup E10
+export SUB_ISSUES_FAIL=502 PR_WATCH_GATE_TRIGGER_FAIL_MAX=2
+run_watch; run_watch; run_watch
+check "E10 not merged" "$(merged)" no
+check "E10 no review" "$(reviews)" 0
+grep -q 'needs-human' "$WORK/labels.log" && fail "E10 held for a transient failure" || pass "E10 not held"
+check "E10 no permanent failure recorded" "$(grep -c '"kind":"permanent"' "$RD/state.jsonl")" 0
+unset SUB_ISSUES_FAIL PR_WATCH_GATE_TRIGGER_FAIL_MAX
 
 if [ "$FAIL" -ne 0 ]; then
   echo "FAILURES"
