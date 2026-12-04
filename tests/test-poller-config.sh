@@ -319,10 +319,11 @@ done
 # RUN_ISSUES_GITHUB_APP_* identity vars the example documents are read there.
 # poller.sh likewise sources lib/audit-schedule.sh (#340), which names each audit
 # kind's interval variable. poller.sh sources lib/epic.sh, whose round decision
-# (epic_review_round_state, #507) reads the epic review round cap.
+# (epic_review_round_state, #507) reads the epic review round cap; the epic log's
+# lib/epic-supervise.sh reads the supervised fix round cap (#541).
 EXAMPLE_READERS=("${POLLERS[@]}" "$LIB" "$ROOT/lib/epic.sh" "$ROOT/status-render.sh" \
   "$ROOT/action-server.sh" "$ROOT/lib/action-service.py" "$ROOT/self-update.sh" \
-  "$ROOT/lib/github-app-auth.sh" "$ROOT/security-audit.sh" "$ROOT/coherence-audit.sh" "$ROOT/quality-audit.sh" "$ROOT/review-guide-audit.sh" "$ROOT/lib/audit-schedule.sh" "$ROOT/lib/epic-log.sh" "$ROOT/lib/epic-notify.sh")
+  "$ROOT/lib/github-app-auth.sh" "$ROOT/security-audit.sh" "$ROOT/coherence-audit.sh" "$ROOT/quality-audit.sh" "$ROOT/review-guide-audit.sh" "$ROOT/lib/audit-schedule.sh" "$ROOT/lib/epic-log.sh" "$ROOT/lib/epic-notify.sh" "$ROOT/lib/epic-supervise.sh")
 EXAMPLE="$ROOT/examples/run-issues-poller.env.example"
 if [ ! -f "$EXAMPLE" ]; then
   bad "case9 examples/run-issues-poller.env.example is missing"
