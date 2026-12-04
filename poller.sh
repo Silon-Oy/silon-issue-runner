@@ -162,6 +162,10 @@ WATCHLIST_TRIED="${RUN_ISSUES_WATCHLIST:-${WATCHLIST_CONFIG}, ${WATCHLIST_LEGACY
 # top-level work.
 # shellcheck source=lib/preflight.sh
 . "${RUN_ISSUES_HOME}/lib/preflight.sh"
+# critical_deploy_pending: scan_finished holds a closed run's teardown until the
+# PR watcher has made its post-merge deploy decision (issue #506). Functions only.
+# shellcheck source=lib/critical-deploy.sh
+. "${RUN_ISSUES_HOME}/lib/critical-deploy.sh"
 
 # Hard requirements; bail fast if anything is missing.
 WATCHLIST=$(poller_resolve_watchlist "${RUN_ISSUES_WATCHLIST:-}" "$WATCHLIST_CONFIG" "$WATCHLIST_LEGACY") \
@@ -1016,6 +1020,9 @@ _finished_log() {
 #                        life insurance: measured 2026-08-24 no closed-issue run
 #                        had any, i.e. the gate is a no-op today and a guarantee
 #                        tomorrow.
+#   G6 deploy pending  — the repo has deploy_* keys and the PR watcher has not
+#                        yet seen the run's PR closed, so its critical-deploy
+#                        decision (issue #506) is still to be made.
 #
 # NETWORK DISCIPLINE (the same two-phase shape as scan_clean, and for the same
 # reason — #124/#125/#133 all came from per-item reads):
@@ -1185,6 +1192,15 @@ scan_finished() {
           continue
         fi
       fi
+    fi
+
+    # G6. A merged PR's critical deploy (issue #506) is decided by the watcher
+    # on its first SKIP_CLOSED sight; tearing the run down before that drops
+    # the PR from the watcher's scan, so the deploy and its huomio would never
+    # happen. Local reads only; an unconfigured repo never holds.
+    if [ -n "$pr_num" ] && critical_deploy_pending "$repo_path" "$owner_repo" "$pr_num" "$rd"; then
+      _finished_log "skip run=$(basename "$rd") reason=deploy_decision_pending issue=$inum pr=$pr_num"
+      continue
     fi
 
     # G5. `--set-upstream` on the orchestrator's push (S10) means a pushed

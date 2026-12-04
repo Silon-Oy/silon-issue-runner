@@ -27,6 +27,9 @@
 #   ikkuna           production...default branch holds only commits of merged
 #                    PRs whose issues carry the same human-added label, and the
 #                    merged PR's commit is among them
+# After the deploy and the health check, production is read again and must be
+# the judged head: a deploy that shipped a newer, unjudged branch tip is a
+# failed deploy (tuotannon_commit), not a success.
 # Every read failure is a SKIP (fail-closed, server-state-guard).
 #
 # Idempotence (idempotent-retry + atomic-write): the marker directory
@@ -46,9 +49,9 @@
 # --max-time and an overall deadline, gh through the caller's wrapper.
 #
 # Requires lib/poller-config.sh, lib/tick-log.sh, lib/paths.sh, lib/epic-log.sh,
-# lib/runner-pr.sh, lib/epic-supervise.sh and preflight_timeout_bin
-# (lib/preflight.sh); sources the first six itself when missing. Defines functions only; no `set`, no
-# top-level work.
+# lib/runner-pr.sh, lib/epic-supervise.sh, lib/pr-watch-lib.sh and
+# preflight_timeout_bin (lib/preflight.sh); sources the first seven itself when
+# missing. Defines functions only; no `set`, no top-level work.
 
 _CRITICAL_DEPLOY_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 declare -F poller_watchlist_repo_value >/dev/null 2>&1 || . "$_CRITICAL_DEPLOY_LIB_DIR/poller-config.sh"
@@ -57,6 +60,7 @@ declare -F json_line_append >/dev/null 2>&1 || . "$_CRITICAL_DEPLOY_LIB_DIR/tick
 declare -F epic_log_append >/dev/null 2>&1 || . "$_CRITICAL_DEPLOY_LIB_DIR/epic-log.sh"
 declare -F runner_branch_issue >/dev/null 2>&1 || . "$_CRITICAL_DEPLOY_LIB_DIR/runner-pr.sh"
 declare -F _epic_supervise_actor_verdict >/dev/null 2>&1 || . "$_CRITICAL_DEPLOY_LIB_DIR/epic-supervise.sh"
+declare -F pr_last_decision >/dev/null 2>&1 || . "$_CRITICAL_DEPLOY_LIB_DIR/pr-watch-lib.sh"
 
 # The watchlist keys, in the order a partial configuration names the missing ones.
 CRITICAL_DEPLOY_KEYS="deploy_command deploy_health_url deploy_production_commit_command deploy_immediate_label"
@@ -479,8 +483,57 @@ critical_deploy_run() {
       "terveysosoite ei vastannut onnistuneesti aikarajan sisällä" "$prod" "$head"
     return 0
   fi
+  # The deploy command ships the default branch as it is NOW, which may have
+  # moved since the window was judged (RUN_ISSUES_DEPLOY_SHA is only offered to
+  # it). Production must hold exactly the judged commit, or an unchecked merge
+  # went out with it — read back, fail-closed.
+  local after
+  if ! after=$(critical_deploy_prod_sha "$repo"); then
+    critical_deploy_record "$or" "$pr" "$issue" vienti_epaonnistui runnerin_poikkeama tuotannon_commit \
+      "viennin jälkeen tuotannon commitia ei voitu tarkistaa: $after" "$prod" "$head"
+    return 0
+  fi
+  if ! _cd_sha_eq "$after" "$head"; then
+    critical_deploy_record "$or" "$pr" "$issue" vienti_epaonnistui runnerin_poikkeama tuotannon_commit \
+      "tuotannossa on viennin jälkeen ${after}, tarkistettu commit oli ${head}: välissä on tarkistamattomia muutoksia" "$prod" "$head"
+    return 0
+  fi
   critical_deploy_record "$or" "$pr" "$issue" vienti_onnistui eteneminen "" \
-    "vienti ja terveystarkistus onnistuivat" "$prod" "$head"
+    "vienti, terveystarkistus ja tuotannon commitin tarkistus onnistuivat" "$prod" "$head"
+  return 0
+}
+
+# _cd_sha_eq <a> <b> — rc 0 when two commit ids name the same commit: the
+# shorter (at least 7 hex) is a case-insensitive prefix of the longer.
+_cd_sha_eq() {
+  local a b
+  a=$(printf '%s' "${1-}" | tr 'A-F' 'a-f'); b=$(printf '%s' "${2-}" | tr 'A-F' 'a-f')
+  [ "${#a}" -ge 7 ] && [ "${#b}" -ge 7 ] || return 1
+  case "$a" in "$b"*) return 0 ;; esac
+  case "$b" in "$a"*) return 0 ;; esac
+  return 1
+}
+
+# critical_deploy_pending <repo-root> <owner/repo> <pr> <run-dir> — rc 0 while a
+# run's closed PR still awaits its deploy decision: the repo carries deploy_*
+# keys, no decision marker exists for the PR, and the watcher has not yet seen
+# the PR closed (no SKIP_CLOSED classification in the run's state.jsonl). The
+# poller's scan_finished holds the teardown on it, because the decision is made
+# on the watcher's first SKIP_CLOSED and a torn-down run is never seen again
+# (issue #506). Local reads only; an unconfigured repo is never pending.
+critical_deploy_pending() {
+  local repo="$1" or="${2-}" pr="$3" rd="$4" wl rc=0 m
+  [ -n "$pr" ] || return 1
+  wl=$(critical_deploy_watchlist)
+  [ -n "$wl" ] || return 1
+  critical_deploy_config "$wl" "$repo" || rc=$?
+  [ "$rc" -eq 1 ] && return 1
+  if [ -n "$or" ]; then
+    for m in "${RUN_ISSUES_LOG_DIR:-$(default_log_dir)}/deploy/${or%%/*}__${or#*/}/pr-$pr-"*; do
+      [ -d "$m" ] && return 1
+    done
+  fi
+  [ "$(pr_last_decision "$rd/state.jsonl")" = SKIP_CLOSED ] && return 1
   return 0
 }
 

@@ -8,6 +8,7 @@
 #   G3 issue CONFIRMED closed on GitHub
 #   G4 the run's PR is not OPEN
 #   G5 no unpushed commits on the feature branch
+#   G6 no critical-deploy decision pending (issue #506; case 8)
 # Every gate is fail-closed: a gate that cannot be evaluated must SKIP the run,
 # never tear it down. `git branch -D` is destructive and the issue is already
 # closed, so a wrong emit is unrecoverable while a wrong skip costs one tick.
@@ -42,6 +43,16 @@ trap 'rm -rf "$WORK"' EXIT
 # side-effect-free.
 # shellcheck source=lib/issue.sh
 . "$HERE/../lib/issue.sh"
+
+# G6 (issue #506) reads the deploy configuration through lib/critical-deploy.sh,
+# which poller.sh sources. HOME and the watchlist are redirected into the temp
+# tree so the real ~/.config is never read; the watchlist file is absent (no
+# deploy configuration) until case 8 writes one.
+export HOME="$WORK/home"; mkdir -p "$HOME"
+export RUN_ISSUES_WATCHLIST="$WORK/watchlist.json"
+export RUN_ISSUES_LOG_DIR="$WORK/logs"
+# shellcheck source=lib/critical-deploy.sh
+. "$HERE/../lib/critical-deploy.sh"
 
 # Extract scan_finished + its logging helper from poller.sh and source them.
 FN=$(awk '/^scan_finished\(\) \{/{p=1} p{print} p&&/^\}/{exit}' "$POLLER")
@@ -314,6 +325,33 @@ for verb in "issue close" "issue edit" "issue comment" "labels_add" "labels_remo
     *) pass "scan_finished does not call: $verb" ;;
   esac
 done
+
+# ---------------------------------------------------------------------------
+echo "=== Case 8: G6 holds teardown until the watcher's deploy decision ===="
+# Issue #506: a PR merged by another route gets its critical-deploy decision on
+# the watcher's FIRST SKIP_CLOSED. Tearing the run down before that drops it
+# from the watcher's scan, so neither the deploy nor its huomio would happen.
+DEP="$WORK/dep"; git init -q "$DEP"
+RD90=$(mk_run 90 completed test-host 190 - a "$DEP")
+OUT8=$(scan_finished "$DEP" "" acme/widget 2>/dev/null)
+expect_sel "$OUT8" 90 "G6: no deploy configuration => no hold"
+jq -n --arg p "$DEP" '{repos: [{path: $p, deploy_command: "true", deploy_health_url: "https://example.invalid",
+  deploy_production_commit_command: "true", deploy_immediate_label: "critical"}]}' > "$RUN_ISSUES_WATCHLIST"
+ERR8="$WORK/err8"
+OUT8=$(scan_finished "$DEP" "" acme/widget 2>"$ERR8")
+expect_nosel "$OUT8" 90 "G6: configured, watcher has not seen the PR closed => held"
+grep -q "reason=deploy_decision_pending issue=90 pr=190" "$ERR8" && pass "G6: hold is logged" \
+  || fail "G6: hold not logged"
+state_event "$RD90" pr_classified decision=SKIP_CLOSED >/dev/null 2>&1
+OUT8=$(scan_finished "$DEP" "" acme/widget 2>/dev/null)
+expect_sel "$OUT8" 90 "G6: watcher recorded SKIP_CLOSED => released"
+mk_run 91 completed test-host 191 - a "$DEP" >/dev/null
+OUT8=$(scan_finished "$DEP" "" acme/widget 2>/dev/null)
+expect_nosel "$OUT8" 91 "G6: a second undecided run is held"
+mkdir -p "$RUN_ISSUES_LOG_DIR/deploy/acme__widget/pr-191-abcdef1"
+OUT8=$(scan_finished "$DEP" "" acme/widget 2>/dev/null)
+expect_sel "$OUT8" 91 "G6: a deploy decision marker => released"
+rm -f "$RUN_ISSUES_WATCHLIST"
 
 echo "----------------------------------------"
 [ "$FAIL" -eq 0 ] && echo "scan-finished: all passed" || echo "scan-finished: FAILURES"

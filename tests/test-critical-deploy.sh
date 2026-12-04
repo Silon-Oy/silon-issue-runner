@@ -18,6 +18,8 @@
 #   ix   all conditions hold        -> vienti_onnistui + PR comment
 #   x    deploy fails / times out   -> vienti_epaonnistui, no retry
 #   xi   health never answers       -> vienti_epaonnistui
+#   xiv  production after the deploy is not the judged head, or unreadable
+#                                   -> vienti_epaonnistui ehto=tuotannon_commit
 #   xii  the same merge twice       -> one deploy command run
 #   xiii epic child                 -> the event also reaches the epic log
 # plus the pr-watch triggers: a PR found MERGED (SKIP_CLOSED) and the watcher's
@@ -142,7 +144,7 @@ watchlist() {
   export RUN_ISSUES_WATCHLIST="$FIX/watchlist.json"
   case "$1" in
     full) jq -n --arg p "$REPO" --arg f "$FIX" '{repos: [{path: $p, labels: ["auto-run"],
-        deploy_command: "echo SECRET-DEPLOY-OUTPUT; echo run >> \($f)/deploy-count; [ -f \($f)/deploy-sleep ] && sleep 5; exit $(cat \($f)/deploy-rc 2>/dev/null || echo 0)",
+        deploy_command: "echo SECRET-DEPLOY-OUTPUT; echo run >> \($f)/deploy-count; [ -f \($f)/deploy-sleep ] && sleep 5; [ -f \($f)/deploy-ships ] && cat \($f)/deploy-ships > \($f)/prod-sha || echo \"$RUN_ISSUES_DEPLOY_SHA\" > \($f)/prod-sha; exit $(cat \($f)/deploy-rc 2>/dev/null || echo 0)",
         deploy_health_url: "https://example.invalid/health",
         deploy_production_commit_command: "cat \($f)/prod-sha",
         deploy_immediate_label: "critical"}]}' > "$RUN_ISSUES_WATCHLIST" ;;
@@ -271,6 +273,18 @@ expect "x    deploy command times out" vienti_epaonnistui runnerin_poikkeama vie
 # --- xi: health -------------------------------------------------------------
 setup; echo 7 > "$FIX/curl-rc"; export RUN_ISSUES_DEPLOY_HEALTH_TIMEOUT=2; run_deploy
 expect "xi   health never answers" vienti_epaonnistui runnerin_poikkeama terveys 1
+
+# --- xiv: production read back after the deploy ------------------------------
+# The default branch moved between the judgement and the deploy: the command
+# shipped a newer, unjudged tip.
+setup; echo "$C2" > "$FIX/deploy-ships"; run_deploy
+expect "xiv  production holds an unjudged commit after the deploy" vienti_epaonnistui runnerin_poikkeama tuotannon_commit 1
+if grep -q 'Kriittisen korjauksen vienti tuotantoon epäonnistui' "$FIX/comments.log" 2>/dev/null; then
+  ok "xiv  PR commented as a failure"; else bad "xiv  no failure comment"; fi
+setup; echo "not a sha" > "$FIX/deploy-ships"; run_deploy
+expect "xiv  production unreadable after the deploy -> failure" vienti_epaonnistui runnerin_poikkeama tuotannon_commit 1
+setup; echo "${M1:0:8}" > "$FIX/deploy-ships"; run_deploy
+expect "xiv  short form of the judged head -> deployed" vienti_onnistui eteneminen "" 1
 
 # --- xii: idempotence -------------------------------------------------------
 setup; run_deploy; run_deploy "$M1"
