@@ -294,6 +294,10 @@ machine_env_capture
 # review_guide_section (issue #472): the target repo's REVIEW.md for the code
 # review gate, worded by the same function the cycle review uses.
 . "$SCRIPT_DIR/lib/review-guide.sh"
+# shellcheck source=lib/prompt-fence.sh
+# prompt_fenced_block: embeds PR-controlled text in a prompt inside a fence the
+# text cannot close (#526) — the semantic gate's sibling diffs, sample data.
+. "$SCRIPT_DIR/lib/prompt-fence.sh"
 # shellcheck source=lib/sample-data.sh
 # The code review gate's sample-data run for a supervised epic's child (#512).
 . "$SCRIPT_DIR/lib/sample-data.sh"
@@ -3452,9 +3456,10 @@ _pr_semantic_trigger() {
       printf '### Sisar-PR #%s (`%s`)\n\n' "$num" "$ref"
       printf 'Mergetty baseen commitissa `%s`. Yhteiset hakemistot: %s. Koko diff: `git diff %s %s`.\n\n' \
         "$to" "$(printf '%s\n' "$overlap" | sed 's/.*/`&`/' | paste -sd, - | sed 's/,/, /g')" "$from" "$to"
-      printf '```diff\n'
-      ( cd "$worktree" && git diff "$from" "$to" 2>/dev/null )
-      printf '```\n\n'
+      # A fence the sibling's diff cannot close (#526): a diff line of
+      # backticks would end a fixed fence and turn the rest into prompt text.
+      prompt_fenced_block diff "$( cd "$worktree" && git diff "$from" "$to" 2>/dev/null )"
+      printf '\n'
     } >> "$tmp"
   done <<<"$spans"
 
