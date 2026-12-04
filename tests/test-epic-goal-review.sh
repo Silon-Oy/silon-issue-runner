@@ -26,6 +26,9 @@
 #   E6 supervised, failing sample-data command, review CLEAN -> held on the
 #      deterministic `esimerkkidata` row; the prompt carries the run's output
 #   E7 supervised, sample data ok, review CLEAN -> merged; the output capped
+#   E8 supervised, the epic's children unreadable on every tick -> a permanent
+#      trigger failure (rc 4, no review) that holds the PR for a human
+#      (needs-human + comment) once PR_WATCH_GATE_TRIGGER_FAIL_MAX repeat
 #
 # Plain bash, no network. Run: bash tests/test-epic-goal-review.sh
 
@@ -67,7 +70,7 @@ check() { if [ "$2" = "$3" ]; then pass "$1"; else fail "$1 (got '$2', want '$3'
 #                                EPIC_LABELS: the epic's labels (JSON array)
 #   api …/events…                GH_EVENTS (array); GH_EVENTS_FAIL=1 fails
 #   api …/collaborators/<l>/permission   GH_PERM_<l> (unset = failure)
-#   api --paginate …/sub_issues  SUB_ISSUES (array)
+#   api --paginate …/sub_issues  SUB_ISSUES (array); SUB_ISSUES_FAIL=1 fails
 #   pr view / pr merge / pr comment / issue view — the watcher's own reads
 BIN="$ROOT/bin"; mkdir -p "$BIN"
 export GH_CALLS="$ROOT/gh-calls"
@@ -95,6 +98,7 @@ case "$*" in
     [ -n "${!var+x}" ] || exit 1
     printf '%s\n' "${!var}"; exit 0 ;;
   *"/sub_issues"*)
+    [ "${SUB_ISSUES_FAIL:-0}" = 1 ] && { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
     printf '%s\n' "${SUB_ISSUES:-[]}"; exit 0 ;;
 esac
 case "$1" in
@@ -420,6 +424,24 @@ grep -q 'tuloste katkaistu' "$RD/16-code-review.prompt" && grep -q 'LOPPU-OK' "$
 check "E7 no event" "$(goal_events)" 0
 unset RUN_ISSUES_WATCHLIST PR_WATCH_SAMPLE_DATA_MAX_BYTES
 [ -n "$OLD_MAX" ] && export PR_WATCH_SAMPLE_DATA_MAX_BYTES="$OLD_MAX"
+
+echo "=== E8: epic children unreadable on every tick -> held for a human ==="
+setup E8
+export SUB_ISSUES_FAIL=1 PR_WATCH_GATE_TRIGGER_FAIL_MAX=2
+run_watch
+check "E8 first tick rc" "$RC" 4
+check "E8 first tick not merged" "$(merged)" no
+check "E8 no review" "$(reviews)" 0
+check "E8 permanent failure recorded" \
+  "$(grep -c '"reason":"gate_trigger_failed".*"kind":"permanent"\|"kind":"permanent".*"reason":"gate_trigger_failed"' "$RD/state.jsonl")" 1
+grep -q 'needs-human' "$WORK/labels.log" && fail "E8 held after one failure" || pass "E8 not held after one failure"
+run_watch
+check "E8 second tick rc" "$RC" 10
+check "E8 still not merged" "$(merged)" no
+check "E8 still no review" "$(reviews)" 0
+grep -q 'needs-human' "$WORK/labels.log" && pass "E8 needs-human added" || fail "E8 no needs-human"
+grep -q 'lapsi-issueita ei voitu lukea' "$WORK/comments.log" && pass "E8 hold comment says why" || fail "E8 comment"
+unset SUB_ISSUES_FAIL PR_WATCH_GATE_TRIGGER_FAIL_MAX
 
 if [ "$FAIL" -ne 0 ]; then
   echo "FAILURES"
