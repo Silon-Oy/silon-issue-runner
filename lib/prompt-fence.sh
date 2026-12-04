@@ -23,19 +23,20 @@
 # prompt_fence <text> — prints the fence (backticks only, no newline) for
 # <text>: max(4, longest backtick run in <text> + 1) backticks.
 prompt_fence() {
-  local text="${1-}" longest=0 run n fence=""
-  # Pure bash: strip everything up to the next backtick, measure the run.
-  while [[ "$text" == *'`'* ]]; do
-    text="${text#*\`}"
-    run="${text%%[!\`]*}"
-    n=$(( ${#run} + 1 ))
-    [ "$n" -gt "$longest" ] && longest=$n
-    text="${text:${#run}}"
-  done
-  n=$(( longest + 1 ))
+  local n
+  # One linear awk pass: a pure-bash strip-and-measure loop is quadratic and
+  # took minutes on a sibling diff of a few hundred kilobytes. LC_ALL=C: a
+  # backtick is one byte, and invalid UTF-8 in the text must not trip awk.
+  n=$(printf '%s' "${1-}" | LC_ALL=C awk '
+    { line = $0
+      while (match(line, /`+/)) {
+        if (RLENGTH > m) m = RLENGTH
+        line = substr(line, RSTART + RLENGTH)
+      } }
+    END { print m + 1 }')
+  case "$n" in ''|*[!0-9]*) n=4 ;; esac
   [ "$n" -lt 4 ] && n=4
-  while [ "${#fence}" -lt "$n" ]; do fence="$fence\`"; done
-  printf '%s' "$fence"
+  printf '%*s' "$n" '' | tr ' ' '`'
 }
 
 # prompt_fenced_block <info> <text> — prints <text> inside a fence it cannot
