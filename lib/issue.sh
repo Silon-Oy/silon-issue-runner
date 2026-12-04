@@ -43,6 +43,9 @@
 
 set -euo pipefail
 
+# This file's own directory, for a child shell that needs a sibling library.
+_ISSUE_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
 # AUTO_CLAIMED_LABEL — the automation-owned reservation label (issue #99). It is
 # a FIXED name, not configurable — the same call as the epic labels
 # (docs/epic-orchestration.md §6): only automation ever writes it. It replaces the
@@ -744,6 +747,66 @@ is_epic() {
     0|1) printf '%s' "$out" ;;
     *)   return 2 ;;  # unexpected body → fail-closed
   esac
+}
+
+# issue_parent_epic <repo-dir> <owner/repo> <issue> [<timeout-bin>] [<json-out>]
+# The epic an issue is a native sub-issue of (issue #512) — the ONE parent read
+# (single-rule); a caller never queries `issues/<n>/parent` itself.
+#   rc 0  stdout "<owner/repo> <N>": the parent carries the `epic` label (the
+#         parent's own owner/repo, from repository_url, so a cross-repo epic is
+#         addressed in its home repo)
+#   rc 1  no parent (HTTP 404), or a parent that is not an epic
+#   rc 2  the parent could not be read (fail-closed: an unreadable parent must
+#         not read as "not an epic child")
+# <owner/repo> empty = gh's cwd inference in <repo-dir> (origin). The call runs
+# under the App identity when lib/github-app-auth.sh is loaded, and is bounded
+# by <timeout-bin> (external-timeout); without one it is a plain call. With
+# <json-out>, an epic parent's whole issue object (labels, title, body) is
+# written there through a temp file + rename, so a caller needs no second read.
+issue_parent_epic() {
+  local repo="$1" or="${2:-}" n="$3" tb="${4:-}" json_out="${5:-}" out err rc=0
+  case "$n" in ''|*[!0-9]*) return 2 ;; esac
+  [ -n "$or" ] || or='{owner}/{repo}'
+  err=$(mktemp "${TMPDIR:-/tmp}/issue-parent-err.XXXXXX") || return 2
+  local -a cmd=(bash -c '
+      cd "$1" || exit 1
+      if [ -n "$3" ]; then . "$3"; gha_gh api "$2"; else gh api "$2"; fi' _
+    "$repo" "repos/$or/issues/$n/parent" "")
+  # The App identity follows the caller's choice: only a caller that loaded
+  # github-app-auth.sh gets it in the child shell too.
+  if declare -F gha_with_token >/dev/null 2>&1; then
+    cmd[${#cmd[@]}-1]="$_ISSUE_LIB_DIR/github-app-auth.sh"
+  fi
+  [ -n "$tb" ] && cmd=("$tb" --kill-after=5 30 "${cmd[@]}")
+  out=$("${cmd[@]}" 2>"$err" </dev/null) || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    if grep -q 'HTTP 404' "$err" 2>/dev/null; then rm -f "$err"; return 1; fi
+    rm -f "$err"
+    return 2
+  fi
+  rm -f "$err"
+  local res
+  res=$(printf '%s' "$out" | jq -r '
+      if type == "object" and (.number | type) == "number" then
+        if ([.labels[]?.name] | any(. == "epic"))
+        then "\((.repository_url // "") | sub(".*/repos/"; "")) \(.number)"
+        else "@not-epic" end
+      else empty end' 2>/dev/null) || return 2
+  case "$res" in
+    "@not-epic") return 1 ;;
+    */*" "[0-9]*) ;;
+    *) return 2 ;;
+  esac
+  if [ -n "$json_out" ]; then
+    local tmp
+    tmp=$(mktemp "$json_out.XXXXXX" 2>/dev/null) || return 2
+    if ! { printf '%s\n' "$out" > "$tmp" && mv -f "$tmp" "$json_out"; }; then
+      rm -f "$tmp"
+      return 2
+    fi
+  fi
+  printf '%s' "$res"
+  return 0
 }
 
 # issue_json_has_label <issue-json-file> <label>

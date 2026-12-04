@@ -193,6 +193,42 @@ _epic_supervise_actor_verdict() {
   case "$ans" in allow|deny) printf '%s' "$ans" ;; *) printf 'unknown' ;; esac
 }
 
+# epic_supervise_is_supervised <owner/repo> <epic> <timeout-bin> <labels-csv> [<cache-file>]
+# The READ-ONLY form of the switch (issue #512), for a caller outside the
+# supervisor (pr-watch.sh's merge gates): the same rule as
+# epic_supervise_label_trusted — the label plus a trusted newest adder, through
+# the same _epic_supervise_label_event / _epic_supervise_actor_verdict — but it
+# writes neither the epic log nor the supervision state.
+#   rc 0 supervised; rc 1 not (no label, no label event, untrusted adder);
+#   rc 2 could not be decided (events or permission unreadable).
+# <labels-csv> is the epic's label set the caller already read (no second read
+# when the label is absent). <cache-file> keeps "<event-id>\t<verdict>" so the
+# permission is read once per label addition; only allow/deny are kept.
+epic_supervise_is_supervised() {
+  local or="$1" n="$2" tb="$3" labels="${4:-}" cache="${5:-}" ev id login type verdict=""
+  case ",$labels," in *",$SUPERVISED_LABEL,"*) ;; *) return 1 ;; esac
+  ev="$(_epic_supervise_label_event "$or" "$n" "$tb")" || return 2
+  [ "$ev" = "none" ] && return 1
+  IFS=$'\t' read -r id login type <<<"$ev"
+  if [ -n "$cache" ] && [ -f "$cache" ]; then
+    verdict="$(awk -F'\t' -v id="$id" '$1 == id { print $2; exit }' "$cache" 2>/dev/null)"
+  fi
+  if [ -z "$verdict" ]; then
+    verdict="$(_epic_supervise_actor_verdict "$or" "$login" "$type" "$tb")"
+    if [ -n "$cache" ] && [ "$verdict" != "unknown" ]; then
+      local tmp
+      tmp="$(mktemp "$cache.XXXXXX" 2>/dev/null)" \
+        && printf '%s\t%s\n' "$id" "$verdict" > "$tmp" && mv -f "$tmp" "$cache" \
+        || rm -f "${tmp:-}"
+    fi
+  fi
+  case "$verdict" in
+    allow) return 0 ;;
+    deny) return 1 ;;
+    *) return 2 ;;
+  esac
+}
+
 # epic_supervise_label_trusted <owner/repo> <epic> <timeout-bin> <state-json>
 # Prints the updated state on stdout; rc 0 when the label's newest adder is
 # trusted. The verdict is cached per event id in .trust, so the permission is

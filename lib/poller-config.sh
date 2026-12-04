@@ -92,6 +92,17 @@ poller_resolve_watchlist() {
   return 1
 }
 
+# poller_watchlist_path — the machine's watchlist through
+# poller_resolve_watchlist with the standard candidates (the
+# RUN_ISSUES_WATCHLIST override, the config path, the legacy dotfiles path),
+# for a caller that only READS one repo entry's value (issue #512). rc 1 with
+# no output when none is usable.
+poller_watchlist_path() {
+  poller_resolve_watchlist "${RUN_ISSUES_WATCHLIST:-}" \
+    "${HOME}/.config/run-issues/watchlist.json" \
+    "${HOME}/dotfiles/machine-studio/run-issues-watchlist.json"
+}
+
 # The label set an issue must carry when nothing configures one. It is a single
 # constant rather than a literal repeated in a jq filter and a shell fallback,
 # because those two used to be the two places the chain below lived.

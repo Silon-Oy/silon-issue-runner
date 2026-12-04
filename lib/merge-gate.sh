@@ -50,6 +50,7 @@ _merge_gate_spec() {
   GATE_VERIFY=0
   GATE_VERIFY_STEP=""
   GATE_VERIFY_TIMEOUT=""
+  GATE_SAMPLE_DATA=0
   case "$1" in
     security)
       GATE_SCANNERS=1   # lib/security-scan.sh, diff mode, before the review
@@ -81,9 +82,22 @@ _merge_gate_spec() {
     review)
       # No setting: the issue author's heavy-run classification is the opt-in,
       # and this review is what replaced the human merge it used to require.
+      # A supervised epic's child (issue #512) is reviewed on every path, against
+      # the epic's goal too: its human owner handed the epic's routine over and
+      # expects a child to merge only when it moves the epic forward.
       GATE_TITLE="Koodikatselmus"
-      GATE_ENABLED="${PR_HEAVY_RUN:-0}"
-      GATE_ON_BECAUSE="ajetaan, koska ajon issuella on \`heavy-run\`-label"
+      local heavy="${PR_HEAVY_RUN:-0}" sup="${PR_EPIC_SUPERVISED:-0}" epic=""
+      [ "$sup" = 1 ] && epic="${PR_EPIC_REF-}" && epic="${epic% *}#${epic#* }"
+      GATE_ENABLED=0
+      { [ "$heavy" = 1 ] || [ "$sup" = 1 ]; } && GATE_ENABLED=1
+      if [ "$heavy" = 1 ] && [ "$sup" = 1 ]; then
+        GATE_ON_BECAUSE="ajetaan, koska ajon issuella on \`heavy-run\`-label ja issue on valvotun epicin $epic lapsi"
+      elif [ "$sup" = 1 ]; then
+        GATE_ON_BECAUSE="ajetaan, koska PR:n issue on valvotun epicin $epic lapsi"
+      else
+        GATE_ON_BECAUSE="ajetaan, koska ajon issuella on \`heavy-run\`-label"
+      fi
+      GATE_SAMPLE_DATA="$sup"   # the watchlist's sample-data run (lib/sample-data.sh)
       GATE_REVIEW_STEP="16-code-review"
       GATE_FIX_STEP="17-code-review-fix"
       GATE_MAX_FIXES="${PR_WATCH_MAX_REVIEW_FIXES-}"

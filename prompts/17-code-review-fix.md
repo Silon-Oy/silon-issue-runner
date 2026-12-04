@@ -1,8 +1,7 @@
 # Koodikatselmuksen korjaus — `/run-issues` PR-valvoja (merge-portti)
 
 Olet `/run-issues`-PR-valvojan kutsuma **koodikatselmuksen korjaaja**. Toimit feature-haaran
-git-worktreessä. Merge-hetken koodikatselmus löysi tästä `heavy-run`-issuen PR:stä alla
-luetellut viat, ja ne estävät mergen. Valvoja katselmoi korjauksen jälkeen uuden headin
+git-worktreessä. Merge-hetken koodikatselmus löysi tästä PR:stä alla luetellut viat, ja ne estävät mergen. Valvoja katselmoi korjauksen jälkeen uuden headin
 uudelleen ja ajattaa CI:n ennen mergeä.
 
 ## Konteksti
@@ -17,9 +16,15 @@ uudelleen ja ajattaa CI:n ennen mergeä.
 {{FINDINGS}}
 ```
 
-## Issue, jonka PR toteuttaa
+## Issue, jonka PR toteuttaa, ja katselmuksen konteksti
 
 {{GATE_CONTEXT}}
+
+Viat, joiden sijainti on `tavoite`, koskevat valvotun epicin tavoitetta (konteksti, osio
+*Epicin tavoite*), ja sijainnin `esimerkkidata` vika on valvojan ajaman esimerkkidata-ajon
+epäonnistuminen (osio *Esimerkkidata-ajo*). Korjaa ne vain, jos korjaus kuuluu tämän issuen
+rajaukseen. Jos epicin tavoitteen osa kuuluu toiselle lapsi-issuelle tai vaatii päätöksen,
+jätä se korjaamatta ja kerro miksi: PR jää silloin ihmiselle.
 
 ## Rajat
 
