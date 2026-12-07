@@ -562,27 +562,79 @@ EOF
 
 # sulje_epic — irreversible, so it needs two consecutive successful reads with
 # every child closed (done_streak), not the log's first-sight epic_valmis, AND
-# the close gate (`.gate`, filled by epic_supervise_after) saying `ready`.
+# the close gate (`.gate`, filled by epic_supervise_after) saying `ready`: THE
+# close rule (epic_auto_close_decision, lib/epic-close.sh, issue #546) said
+# `close` with condition `.gate.ehto` (a / b / c).
 _epic_supervise_when_close_epic() {
   jq -c 'select(.log.fetch_failed == false and .log.done == true
                 and (.sup.done_streak // 0) >= 2
                 and (.gate.state // "") == "ready")
-    | (.log.children | length) as $c
+    | (.log.children | length) as $c | (.gate.ehto // "a") as $e
     | {key: "sulje_epic",
-       viesti: "Valvonta sulki epicin: kaikki \($c) lasta suljettu ja loppukatselmus (kierros \(.gate.round)) totesi kriteerit täyttyneiksi",
-       tiedot: {lapsia: $c, kierroksia: .sup.done_streak, katselmuskierros: .gate.round}}' 2>/dev/null
+       viesti: ({a: "Valvonta sulki epicin (ehto a): kaikki \($c) lasta suljettu ja loppukatselmus (kierros \(.gate.round)) totesi kriteerit täyttyneiksi",
+                 b: "Valvonta sulki epicin (ehto b): kaikki \($c) lasta suljettu, ja katselmuksen (kierros \(.gate.round)) löydökset siirtyivät jatkoissueen",
+                 c: "Valvonta sulki epicin (ehto c): kaikki \($c) lasta suljettu, eikä automaattinen katselmus ole käytössä"}[$e]),
+       tiedot: {lapsia: $c, kierroksia: .sup.done_streak, katselmuskierros: .gate.round,
+                ehto: $e, peruste: (.gate.peruste // "")}}' 2>/dev/null
 }
 
+# _epic_supervise_close_epic — the close through lib/epic-close.sh's
+# epic_auto_close_close (the follow-up issue first for condition b, the close
+# last), in a child bash bounded by the timeout, on the epic re-read there. A
+# follow-up issue makes the event a `huomio` (#509 notifies it).
 _epic_supervise_close_epic() {
-  local or="$1" n="$2" t="$3" tb="$4" c r text
+  local or="$1" n="$2" t="$3" tb="$4" c r e why lead out rc
   c="$(jq -r '.tiedot.lapsia' <<<"$t")"
   r="$(jq -r '.tiedot.katselmuskierros' <<<"$t")"
-  text="Epicin valvonta sulki epicin: kaikki $c alaissuetta olivat kiinni kahdella peräkkäisellä valvontakierroksella, ja epicin loppukatselmus (kierros $r) totesi hyväksyntäkriteerit täyttyneiksi nykyiselle alaissuejoukolle."
-  _epic_supervise_close_issue "$or" "$n" "$text" "$tb"
+  e="$(jq -r '.tiedot.ehto // "a"' <<<"$t")"
+  why="$(jq -r '.tiedot.peruste // ""' <<<"$t")"
+  lead="Epicin valvonta sulki epicin: kaikki $c alaissuetta olivat kiinni kahdella peräkkäisellä valvontakierroksella."
+  out="$(_epic_supervise_close_env "$tb" --kill-after=5 60 bash -c '
+      declare -F gha_with_token >/dev/null 2>&1 || . "$1/github-app-auth.sh"
+      . "$1/epic.sh"
+      set +e
+      f="$(mktemp "${TMPDIR:-/tmp}/epic-close.XXXXXX")" || exit 1
+      # Only condition b reads the epic: its findings go to the follow-up.
+      if [ "$4" = "b" ] && { ! fetch_issue_json "${TMPDIR:-/tmp}" "$3" "$2" origin > "$f" 2>/dev/null || [ ! -s "$f" ]; }; then
+        rm -f "$f"; echo "epicin luku epäonnistui"; exit 1
+      fi
+      epic_auto_close_close "${TMPDIR:-/tmp}" "$3" "$2" origin "$f" "$4" "$5" "$6" "$7" 2>/dev/null
+      rc=$?; rm -f "$f"
+      [ "$rc" -eq 0 ] || { echo "sulku tai jatkoissue epäonnistui"; exit 1; }
+      printf "FOLLOWUP=%s\n" "$EPIC_AUTO_CLOSE_FOLLOWUP"' \
+      _ "$_EPIC_SUPERVISE_LIB_DIR" "$or" "$n" "$e" "$r" "$why" "$lead" 2>/dev/null </dev/null)"
+  rc=$?
+  if [ "$rc" -ne 0 ]; then
+    printf 'sulku epäonnistui: %s' "$(printf '%s' "$out" | tail -n 1 | cut -c1-200)"
+    return 1
+  fi
+  out="$(printf '%s\n' "$out" | sed -n 's/^FOLLOWUP=//p' | tail -n 1)"
+  case "$out" in
+    ''|*[!0-9]*) return 0 ;;
+  esac
+  jq -nc --argjson fu "$out" '{luokka: "huomio", tiedot: {jatkoissue: $fu}}'
+}
+
+# _epic_supervise_close_env <cmd> [<arg>...] — run the command with the automatic
+# close settings passed on explicitly: poller.env is sourced into the poller
+# without export, so a child bash would not see them (#528). Only set names go.
+_epic_supervise_close_env() {
+  local -a ev=()
+  local v
+  for v in RUN_ISSUES_EPIC_AUTO_CLOSE RUN_ISSUES_EPIC_AUTO_CLOSE_ON_MET RUN_ISSUES_EPIC_AUTO_REVIEW \
+           RUN_ISSUES_EPIC_REVIEW_ROUNDS; do
+    [ -n "${!v+x}" ] && ev+=("$v=${!v}")
+  done
+  env ${ev[@]+"${ev[@]}"} "$@"
 }
 
 # _epic_supervise_close_gate <owner/repo> <epic> <log-state-json> <timeout-bin>
-# Print the close gate as {state, round, fp}. The child-set fingerprint is
+# Print the close gate as {state, round, fp, ehto, peruste}. THE close rule
+# (epic_auto_close_decision, issue #546) decides: a `close` is state `ready`
+# with its condition in `ehto`; `convert` is `converting` (the poller's epic
+# pass turns the findings into children); `off` is `off`. Any other answer
+# keeps the #527 gate's state (missing / findings / stale / held / capped) for
+# the waiting line. The child-set fingerprint is
 # hashed from the log's children with epic_review_fp_from_refs (the review's own
 # core), and the epic is read from GitHub with fetch_issue_json — both in a
 # child bash (lib/epic.sh sets -euo pipefail), bounded by the timeout. Any
@@ -590,31 +642,44 @@ _epic_supervise_close_epic() {
 _epic_supervise_close_gate() {
   local or="$1" n="$2" ls="$3" tb="$4" out st rd fp
   out="$(jq -r '(.children // [])[] | "\(.repo)#\(.number)"' <<<"$ls" 2>/dev/null \
-    | "$tb" --kill-after=5 60 bash -c '
+    | _epic_supervise_close_env "$tb" --kill-after=5 60 bash -c '
         declare -F gha_with_token >/dev/null 2>&1 || . "$1/github-app-auth.sh"
         . "$1/epic.sh"
         set +e
         fp="$(epic_review_fp_from_refs)"
+        e="-"; w="-"
         f="$(mktemp "${TMPDIR:-/tmp}/epic-gate.XXXXXX")" || exit 1
         if fetch_issue_json "${TMPDIR:-/tmp}" "$3" "$2" origin > "$f" 2>/dev/null && [ -s "$f" ]; then
-          st="$(epic_review_close_ready "$f" "$fp")"
-          case "$st" in
-            "stale "*)
-              rs="$(epic_review_round_state "$f" "$fp")"
-              case "${rs%% *}" in cap|cap_noted) st="capped ${st#* }" ;; esac ;;
+          dec="$(epic_auto_close_decision "$f" "$fp" 0)"
+          case "$dec" in
+            "close "*) read -r _k e r w <<<"$dec"; st="ready $r"; [ -n "$w" ] || w="-" ;;
+            "convert "*) st="converting ${dec#* }" ;;
+            off) st="off 0" ;;
+            *)
+              st="$(epic_review_close_ready "$f" "$fp")"
+              case "$st" in
+                "ready "*) st="off 0" ;;
+                "stale "*)
+                  rs="$(epic_review_round_state "$f" "$fp")"
+                  case "${rs%% *}" in cap|cap_noted) st="capped ${st#* }" ;; esac ;;
+              esac ;;
           esac
         else
           st="unreadable 0"
         fi
         rm -f "$f"
-        printf "%s %s\n" "$st" "$fp"' _ "$_EPIC_SUPERVISE_LIB_DIR" "$or" "$n" 2>/dev/null)"
-  read -r st rd fp <<<"$out"
+        printf "%s %s %s %s\n" "$st" "${fp:--}" "$e" "$w"' _ "$_EPIC_SUPERVISE_LIB_DIR" "$or" "$n" 2>/dev/null)"
+  read -r st rd fp ehto why <<<"$out"
   case "$st" in
-    ready|missing|findings|stale|held|capped) ;;
+    ready|missing|findings|stale|held|capped|converting|off) ;;
     *) st="unreadable"; rd=0 ;;
   esac
   case "$rd" in ''|*[!0-9]*) rd=0 ;; esac
-  jq -nc --arg s "$st" --argjson r "$rd" --arg fp "${fp:-}" '{state: $s, round: $r, fp: $fp}'
+  [ "$fp" != "-" ] || fp=""
+  case "$ehto" in a|b|c) ;; *) ehto="" ;; esac
+  [ "$why" != "-" ] || why=""
+  jq -nc --arg s "$st" --argjson r "$rd" --arg fp "${fp:-}" --arg e "$ehto" --arg w "${why:-}" \
+    '{state: $s, round: $r, fp: $fp} + (if $e != "" then {ehto: $e, peruste: $w} else {} end)'
 }
 
 # _epic_supervise_note_wait <owner/repo> <epic> <gate-json> <state-json>
@@ -645,7 +710,11 @@ _epic_supervise_note_wait() {
        capped:   ["valvonta_katselmus_kierrokset_taynna", "huomio",
                   "Lapsijoukko muuttui kriteerit täyttäneen loppukatselmuksen (kierros \($r)) jälkeen, eikä uutta kierrosta voi ajaa, koska kierrosten enimmäismäärä täyttyi: valvonta ei sulje epiciä, päätös jää ihmiselle"],
        held:     ["valvonta_katselmus_loydoksia", "huomio",
-                  "Loppukatselmus (kierros \($r)) totesi kriteerit täyttyneiksi, mutta epicillä on epic-attention-label: valvonta ei sulje epiciä ennen kuin label poistetaan"]
+                  "Loppukatselmus (kierros \($r)) totesi kriteerit täyttyneiksi, mutta epicillä on epic-attention-label: valvonta ei sulje epiciä ennen kuin label poistetaan"],
+       converting: ["valvonta_odottaa_katselmusta", "eteneminen",
+                  "Loppukatselmus (kierros \($r)) löysi puutteita: löydökset muutetaan epicin alaissueiksi, ja valvonta odottaa niiden valmistumista ja uutta katselmusta"],
+       off:      ["valvonta_sulku_pois", "eteneminen",
+                  "Kaikki lapset ovat kiinni, mutta epicin automaattinen sulku on kytketty pois (epic-keep-open tai RUN_ISSUES_EPIC_AUTO_CLOSE=0): valvonta ei sulje epiciä"]
       }[.state] as $e
     | {laji: $e[0], luokka: $e[1], viesti: $e[2],
        tiedot: {katselmus: .state, katselmuskierros: $r, lapsijoukko: .fp}}' <<<"$gate")"

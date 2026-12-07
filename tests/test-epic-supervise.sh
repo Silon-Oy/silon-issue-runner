@@ -18,6 +18,10 @@
 #      (epic_review_close_ready) must say criteria_met for the current child set
 #      with no epic-attention; a missing / findings / stale review never closes
 #      and logs one line per gate state; an unreadable epic never closes
+#   W  the close rule is lib/epic-close.sh's epic_auto_close_decision (#546):
+#      held findings with rounds left wait for their conversion (no close);
+#      legacy findings and findings at the round cap close with ONE follow-up
+#      issue (a huomio event); epic-keep-open never closes
 #   C  a child is closed only from the log's two-tick mergetty_issue_auki, once
 #   R  a stalled_in_* run of this machine is restarted through cleanup-run.sh
 #      once per run id; other blocked reasons are not
@@ -77,6 +81,9 @@ export RUN_ISSUES_EPIC_LOG_STATUS_CMD="$STUB"
 #   api repos/o/r/issues/<n>/events…           GH_EVENTS (array); GH_EVENTS_FAIL=1 fails
 #   api repos/o/r/collaborators/<l>/permission GH_PERM_<l> (unset = failure)
 #   issue close <n> …                          exit GH_CLOSE_RC (default 0)
+#   api …issues?labels=epic-followup…           GH_FOLLOWUPS (default [])
+#   api --method POST repos/o/r/issues          a new issue #555; GH_CREATE_FAIL=1 fails
+#   api repos/o/r/labels …                     ok (labels_ensure)
 #   issue view <n> …                           GH_EPIC_VIEW_JSON; GH_EPIC_VIEW_FAIL=1 fails
 mkdir -p "$WORK/bin"
 export GH_CALLS="$WORK/gh-calls"
@@ -89,6 +96,13 @@ if [ "$1 $2" = "issue view" ]; then
   printf '%s\n' "${GH_EPIC_VIEW_JSON:-}"; exit 0
 fi
 if [ "$1" = "api" ]; then
+  case "$*" in
+    *"issues?labels=epic-followup"*) printf '%s\n' "${GH_FOLLOWUPS:-[]}"; exit 0 ;;
+    *"--method POST repos/o/r/issues --input"*)
+      [ "${GH_CREATE_FAIL:-0}" = 1 ] && exit 1
+      cat > "$GH_CALLS.create"; printf '{"number":555,"id":9555}\n'; exit 0 ;;
+    *"repos/o/r/labels"*) exit 0 ;;
+  esac
   case "$2" in
     */events*)
       [ "${GH_EVENTS_FAIL:-0}" = 1 ] && exit 1
@@ -112,6 +126,10 @@ exit "${CLEANUP_RC:-0}"
 EOF
 chmod +x "$WORK/bin/cleanup-stub"
 export RUN_ISSUES_EPIC_SUPERVISE_CLEANUP_CMD="$WORK/bin/cleanup-stub"
+# The supervision closes on the epic's final review (#527): the automatic review
+# is on. The automatic close (#546) is on by default.
+export RUN_ISSUES_EPIC_AUTO_REVIEW=1
+unset RUN_ISSUES_EPIC_AUTO_CLOSE RUN_ISSUES_EPIC_AUTO_CLOSE_ON_MET
 
 REPO_PATH="$WORK/repo"; mkdir -p "$REPO_PATH"
 
@@ -125,9 +143,10 @@ SUP="$(epic_supervise_state_path o/r 100)"
 count_kind() { if [ -f "$LOG" ]; then jq -c --arg k "$1" 'select(.laji == $k)' "$LOG" | grep -c .; else echo 0; fi; }
 
 reset() {
-  rm -rf "$RUN_ISSUES_LOG_DIR" "$RUN_ISSUES_LOCK_ROOT" "$GH_CALLS" "$CLEANUP_CALLS"
-  STUB_RC=0; GH_CLOSE_RC=0; GH_EVENTS_FAIL=0; CLEANUP_RC=0; GH_EPIC_VIEW_FAIL=0
-  export STUB_RC GH_CLOSE_RC GH_EVENTS_FAIL CLEANUP_RC GH_EPIC_VIEW_FAIL
+  rm -rf "$RUN_ISSUES_LOG_DIR" "$RUN_ISSUES_LOCK_ROOT" "$GH_CALLS" "$GH_CALLS.create" "$CLEANUP_CALLS"
+  STUB_RC=0; GH_CLOSE_RC=0; GH_EVENTS_FAIL=0; CLEANUP_RC=0; GH_EPIC_VIEW_FAIL=0; GH_CREATE_FAIL=0
+  GH_FOLLOWUPS='[]'
+  export STUB_RC GH_CLOSE_RC GH_EVENTS_FAIL CLEANUP_RC GH_EPIC_VIEW_FAIL GH_CREATE_FAIL GH_FOLLOWUPS
   human_label
   review ""
 }
@@ -147,6 +166,14 @@ review() {
   GH_EPIC_VIEW_JSON="$(jq -nc --arg l "$labels" --argjson c "$c" \
     '{title: "E", body: "", state: "OPEN", author: {login: "alice"},
       labels: ($l | split(",") | map({name: .})), comments: $c}')"
+  export GH_EPIC_VIEW_JSON
+}
+# with_block <round> — append round R's machine-readable findings block (#546)
+# to the newest review comment: a findings round of the current format.
+with_block() {
+  local d; d="$(printf '[{"i":1,"crit":"K1","desc":"puuttuu"}]' | jq -r '@base64')"
+  GH_EPIC_VIEW_JSON="$(jq -c --arg b "<!-- run-issues:epic-findings round=$1 data=$d -->" \
+    '.comments[-1].body += "\n" + $b' <<<"$GH_EPIC_VIEW_JSON")"
   export GH_EPIC_VIEW_JSON
 }
 # label_events <login> <type> [<login> <type> …] — `labeled` events, oldest first.
@@ -334,17 +361,20 @@ tick
 check "V1 no epic read after the close" "$(epic_views)" "4"
 
 reset
-review "epic-attention" 1 findings o/r#1 o/r#2
+review "epic-attention" 1 findings o/r#1 o/r#2; with_block 1
 doc "$(child 1 closed)
 $(child 2 closed)" ""
 tick; tick; tick; tick
-check "V2 findings + epic-attention => no epic close" "$(closes 100)" "0"
-check "V2 findings logged once" "$(count_kind valvonta_katselmus_loydoksia)" "1"
+check "V2 findings + epic-attention, rounds left => no epic close" "$(closes 100)" "0"
+check "V2 the conversion wait logged once" "$(count_kind valvonta_odottaa_katselmusta)" "1"
+check "V2 the wait names the conversion" \
+  "$(jq -r 'select(.laji == "valvonta_odottaa_katselmusta") | .tiedot.katselmus' "$LOG")" "converting"
+check "V2 no follow-up issue while rounds are left" "$(count "$GH_CALLS" 'POST repos/o/r/issues')" "0"
+review "" 1 findings o/r#1 o/r#2; with_block 1
+tick
+check "V2 findings logged once the label is gone" "$(count_kind valvonta_katselmus_loydoksia)" "1"
 check "V2 the findings line is huomio" \
   "$(jq -r 'select(.laji == "valvonta_katselmus_loydoksia") | .luokka' "$LOG")" "huomio"
-check "V2 no waiting line for findings" "$(count_kind valvonta_odottaa_katselmusta)" "0"
-review "" 1 findings o/r#1 o/r#2
-tick
 check "V2 label removed, no new round yet => no close" "$(closes 100)" "0"
 REVIEW_JSON_R1="$GH_EPIC_VIEW_JSON"
 review "" 2 criteria_met o/r#1 o/r#2
@@ -371,6 +401,49 @@ check "V4 criteria_met for the old child set (child added) => no close" "$(close
 check "V4 stale review logged once as waiting" "$(count_kind valvonta_odottaa_katselmusta)" "1"
 check "V4 the waiting line names the stale round" \
   "$(jq -r 'select(.laji == "valvonta_odottaa_katselmusta") | .tiedot.katselmus' "$LOG")" "stale"
+
+echo "== W: the automatic close rule (#546)"
+reset
+review "epic-attention" 1 findings o/r#1 o/r#2
+doc "$(child 1 closed)
+$(child 2 closed)" ""
+tick; tick; tick
+check "W1 legacy findings (no block) => epic closed once" "$(closes 100)" "1"
+check "W1 one follow-up issue created" "$(count "$GH_CALLS" 'POST repos/o/r/issues')" "1"
+check "W1 the follow-up carries epic-followup, no run label" \
+  "$(jq -c '.labels' "$GH_CALLS.create")" '["epic-followup"]'
+check "W1 the close event is huomio with the follow-up" \
+  "$(jq -r 'select(.laji == "valvonta_sulje_epic") | "\(.luokka) \(.tiedot.ehto) \(.tiedot.jatkoissue)"' "$LOG")" "huomio b 555"
+check "W1 the close comment names condition b and the follow-up" \
+  "$(grep -c '^issue close 100 .*ehto b.*#555' "$GH_CALLS")" "1"
+
+reset
+review "epic-attention" 1 findings o/r#1 o/r#2
+doc "$(child 1 closed)
+$(child 2 closed)" ""
+GH_CREATE_FAIL=1; export GH_CREATE_FAIL
+tick; tick; tick
+check "W2 follow-up write fails => epic not closed" "$(closes 100)" "0"
+GH_CREATE_FAIL=0; GH_FOLLOWUPS='[{"number":556,"id":1,"body":"<!-- run-issues:epic-followup epic=100 round=1 -->"}]'
+export GH_CREATE_FAIL GH_FOLLOWUPS
+tick
+check "W2 an existing follow-up is reused, not made again" "$(count "$GH_CALLS" 'POST repos/o/r/issues')" "2"
+check "W2 retried close names the existing follow-up" "$(grep -c '^issue close 100 .*#556' "$GH_CALLS")" "1"
+
+reset
+review "epic-attention" 3 findings o/r#1 o/r#2; with_block 3
+doc "$(child 1 closed)
+$(child 2 closed)" ""
+tick; tick; tick
+check "W3 findings at the round cap => closed with a follow-up" "$(closes 100) $(count "$GH_CALLS" 'POST repos/o/r/issues')" "1 1"
+
+reset
+review "epic-keep-open" 1 criteria_met o/r#1 o/r#2
+doc "$(child 1 closed)
+$(child 2 closed)" ""
+tick; tick; tick
+check "W4 epic-keep-open => no close even on met criteria" "$(closes 100)" "0"
+check "W4 the off state logged once" "$(count_kind valvonta_sulku_pois)" "1"
 
 # #540: the round state the poller and epic-review.sh act on, for the epic JSON
 # the supervision reads, and the current child set.

@@ -103,6 +103,10 @@ case "\$1" in
       exit 0
     fi
     case "\$path" in
+      *"/issues?labels=epic-followup"*) echo '[]' ;;
+      *"/issues")
+        # The follow-up issue (issue #546): recorded, answered with a number.
+        cat > "\$STATE/created.json"; printf '{"number":555,"id":9555}\n' ;;
       *"/sub_issues")
         [ -e "\$STATE/fail/sub_issues" ] && { echo "sub_issues boom" >&2; exit 1; }
         if [ -f "\$STATE/subissues.json" ]; then cat "\$STATE/subissues.json"; else echo '[]'; fi ;;
@@ -262,9 +266,10 @@ run_cli --close-on-met
 [ "$RC" -eq 0 ] && pass "k1: exit 0" || fail "k1: rc=$RC ($(cat "$WORK/stderr"))"
 [ "$(closes)" = "1" ] && [ "$(any_close)" = "1" ] && pass "k1: exactly one close --reason completed" \
   || fail "k1: closes=$(closes) any=$(any_close)"
-grep -qF 'automaattisen katselmuksen' "$STATE/close-comment.txt" 2>/dev/null \
+grep -qF '(ehto a)' "$STATE/close-comment.txt" 2>/dev/null \
+  && grep -qF 'loppukatselmus' "$STATE/close-comment.txt" 2>/dev/null \
   && grep -qF 'avaa epic uudelleen' "$STATE/close-comment.txt" 2>/dev/null \
-  && pass "k1: close comment names the automatic review and the reopen" \
+  && pass "k1: close comment names condition a, the review and the reopen" \
   || fail "k1: close comment: $(cat "$STATE/close-comment.txt" 2>/dev/null)"
 [ "$(grep -nE '^issue (comment|close)' "$STATE/gh.log" | head -1 | grep -c 'issue comment')" = "1" ] \
   && pass "k1: review comment written before the close" || fail "k1: write order: $(grep -E '^issue' "$STATE/gh.log")"
@@ -397,13 +402,32 @@ printf '%s\n' "$REPLY_FINDINGS" > "$WORK/reply"
 run_cli --dry-run
 [ "$RC" -eq 9 ] && [ "$(writes)" = "0" ] && [ "$(agent_calls)" = "0" ] \
   && pass "r6: dry-run at the cap => exit 9, no writes, no agent" || fail "r6 dry: rc=$RC writes=$(writes)"
-run_cli --close-on-met
+run_cli
 [ "$RC" -eq 9 ] && [ "$(agent_calls)" = "0" ] && [ "$(comments)" = "1" ] && [ "$(label_adds)" = "1" ] && [ "$(any_close)" = "0" ] \
-  && pass "r6: cap => one note + epic-attention, no agent, no close" \
+  && pass "r6: cap without --close-on-met => one note + epic-attention, no agent, no close" \
   || fail "r6: rc=$RC agent=$(agent_calls) comments=$(comments) labels=$(label_adds) closes=$(any_close)"
 head -n 1 "$STATE/comment-100.md" | grep -qF '<!-- run-issues:epic-review-cap round=3 -->' \
   && grep -qF 'enimmäismäärä (3)' "$STATE/comment-100.md" \
   && pass "r6: cap note carries its marker and names the cap" || fail "r6: body: $(cat "$STATE/comment-100.md")"
+
+# r6c (issue #546): the same cap WITH --close-on-met => the findings go to one
+# follow-up issue without run labels, then the epic is closed (condition b);
+# no cap note, no epic-attention, no agent.
+seed OPEN '[{"name":"epic"}]' "[$(round_comment 1 findings "$FP"),$(round_comment 2 findings "$FP"),$(round_comment 3 findings "$FP")]"
+run_cli --close-on-met
+[ "$RC" -eq 9 ] && [ "$(agent_calls)" = "0" ] && [ "$(comments)" = "0" ] && [ "$(label_adds)" = "0" ] && [ "$(closes)" = "1" ] \
+  && pass "r6c: cap + --close-on-met => follow-up + close, no note, no agent" \
+  || fail "r6c: rc=$RC agent=$(agent_calls) comments=$(comments) labels=$(label_adds) closes=$(closes)"
+[ "$(jq -c '.labels' "$STATE/created.json" 2>/dev/null)" = '["epic-followup"]' ] \
+  && pass "r6c: the follow-up carries epic-followup only (no run label)" || fail "r6c: created: $(cat "$STATE/created.json" 2>/dev/null)"
+grep -qF '(ehto b)' "$STATE/close-comment.txt" && grep -qF '#555' "$STATE/close-comment.txt" \
+  && pass "r6c: the close comment names condition b and the follow-up" || fail "r6c: close: $(cat "$STATE/close-comment.txt" 2>/dev/null)"
+[ "$(grep -nE '^api .*--method POST .*/issues --input|^issue close' "$STATE/gh.log" | head -1 | grep -c 'POST')" = 1 ] \
+  && pass "r6c: the follow-up is written before the close" || fail "r6c: order: $(grep -E 'issues --input|issue close' "$STATE/gh.log")"
+seed OPEN '[{"name":"epic"},{"name":"epic-keep-open"}]' "[$(round_comment 1 findings "$FP"),$(round_comment 2 findings "$FP"),$(round_comment 3 findings "$FP")]"
+run_cli --close-on-met
+[ "$RC" -eq 9 ] && [ "$(any_close)" = "0" ] && [ "$(comments)" = "1" ] \
+  && pass "r6c: epic-keep-open => the cap note as before, no close" || fail "r6c keep-open: rc=$RC closes=$(any_close) comments=$(comments)"
 
 # r6b: with the epic event log on, the cap note leaves its own line (round 3/3).
 export RUN_ISSUES_LOG_DIR="$WORK/logs-cap"
