@@ -27,6 +27,12 @@
 #      supervised epic (no valvonta_sulje_epic) = ONE final from absent
 #   M  supervised, the #540 path (a child added after a done round, a new
 #      round, then the close): ONE final, from valvonta_sulje_epic
+#   N  log and notifications enabled on the same tick (issue #545): an epic
+#      whose children are all closed yields no epic_valmis and no send, and a
+#      line stamped in the tick's own second is not sent either (the baseline
+#      is a seq cursor, not a timestamp); a later completion sends ONE loppu;
+#      an epic first logged after the baseline is sent from its first event;
+#      re-enabling starts a new baseline
 #
 # Plain bash, no network. Run: bash tests/test-epic-notify.sh
 
@@ -297,6 +303,87 @@ tick
 check "M one final" "$(sent_count)" "1"
 check "M the final is the supervision close" "$(jq -r '.tyyppi + " " + .tapahtuma.laji' "$SENT")" \
   "loppu valvonta_sulje_epic"
+
+# --- N: log + notifications enabled on the same tick (#545) ------------------
+reset
+# epic_log_tick reads status.sh through this stub; a baseline has no
+# transitions, so gh is never needed, and a failing gh shim keeps it that way.
+export STATUS_DOC="$WORK/status-doc.json"
+printf '#!/usr/bin/env bash\ncat "$STATUS_DOC"\n' > "$WORK/status-stub.sh"
+chmod +x "$WORK/status-stub.sh"
+mkdir -p "$WORK/nogh"; printf '#!/usr/bin/env bash\nexit 1\n' > "$WORK/nogh/gh"; chmod +x "$WORK/nogh/gh"
+# status_doc <epic> <child-state>... — one epic of o/r, children numbered 1..n.
+status_doc() {
+  local epic="$1"; shift
+  jq -nc --argjson e "$epic" '
+    {schema_version: 1, enrichment: {repos_failed: []}, runs: [],
+     epics: [{repo_slug: "r", epic_number: $e, epic_title: "E",
+              epic_url: "https://github.com/o/r/issues/\($e)", source: "sub_issues",
+              sub_issues: [$ARGS.positional | to_entries[]
+                | {number: (.key + 1), state: .value, repo: "o/r", repo_slug: "r", labels: []}]}]}' \
+    --args "$@" > "$STATUS_DOC"
+}
+log_tick() { ( PATH="$WORK/nogh:$PATH" RUN_ISSUES_EPIC_LOG_STATUS_CMD="$WORK/status-stub.sh" epic_log_tick >/dev/null 2>&1 ); }
+# raw_line <epic> <laji> <luokka> <ts> — a log line stamped with a chosen time.
+raw_line() {
+  local lf last; lf="$(epic_log_path o/r "$1")"
+  last="$(jq -s 'map(.seq) | max // 0' "$lf" 2>/dev/null)"; [ -n "$last" ] || last=0
+  jq -nc --argjson e "$1" --arg l "$2" --arg c "$3" --arg ts "$4" --argjson s "$((last + 1))" \
+    '{seq: $s, ts: $ts, laji: $l, luokka: $c, epic: $e, repo: "o/r", lapsi: null,
+      viesti: "v \($l)", tiedot: {}}' >> "$lf"
+}
+valmis_lines() { jq -c 'select(.laji == "epic_valmis")' "$(epic_log_path o/r 100)" 2>/dev/null | grep -c .; }
+
+status_doc 100 closed closed
+log_tick
+check "N1 state file written by the log tick" "$(jq -r .done "$(epic_log_state_path o/r 100)")" "true"
+check "N1 complete at the first log tick: no epic_valmis" "$(valmis_lines)" "0"
+# Another writer (epic-review.sh) logged in the same second as the notifier's
+# first tick. A time not earlier than any `enabled_since` stands for "the same
+# second": the old `ts >= since` rule sent these, the seq baseline cannot.
+raw_line 100 katselmus_tulos huomio "2099-01-01T00:00:00Z"
+raw_line 100 epic_valmis eteneminen "2099-01-01T00:00:00Z"
+tick
+check "N1 first notify tick sends nothing" "$(sent_count)" "0"
+check "N1 cursor at the log's last seq" \
+  "$(jq -r .seq "$(_epic_notify_cursor_path "$(epic_log_path o/r 100)")")" "2"
+tick
+check "N1 a second tick sends nothing either" "$(sent_count)" "0"
+check "N1 enabled_since stored" "$( [ "$(status_field enabled_since)" != null ] && echo y)" "y"
+
+# A child closes after the first tick: one epic_valmis, one loppu.
+reset
+status_doc 100 open closed
+log_tick
+tick
+status_doc 100 closed closed
+log_tick
+tick
+tick
+check "N2 completion after the baseline: one epic_valmis" "$(valmis_lines)" "1"
+check "N2 one loppu notification" \
+  "$(jq -r 'select(.tyyppi == "loppu") | .tapahtuma.laji' "$SENT" 2>/dev/null)" "epic_valmis"
+
+# An epic first logged after the baseline: its first huomio is sent.
+reset
+mark_present
+tick
+epic_log_append o/r 200 '{"laji":"haku_epaonnistui","luokka":"huomio","lapsi":null,"viesti":"v","tiedot":{}}'
+tick
+check "N3 new epic after the baseline: first huomio sent" \
+  "$(jq -r '.tyyppi + " " + .ilmoitus_id' "$SENT" 2>/dev/null)" "huomio o/r#200:1"
+
+# Re-enabling: what was logged while disabled is not sent.
+reset
+mark_present
+tick
+tick ""
+ev ajo_kysyy huomio 5
+tick
+check "N4 re-enable: logged while disabled not sent" "$(sent_count)" "0"
+ev ajo_kysyy huomio 6
+tick
+check "N4 after re-enable: the next event is sent" "$(sent_count)" "1"
 
 if [ "$FAIL" -ne 0 ]; then
   echo "test-epic-notify: FAILED"

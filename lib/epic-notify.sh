@@ -41,11 +41,17 @@
 # repeat ONE notification; every payload carries a stable `ilmoitus_id` the
 # command can deduplicate on.
 #
-# Baseline. The first tick with the command set stores `enabled_since`; events
-# logged before it are never sent (no backlog flood), and an epic seen for the
-# first time already absent is baselined without a closure notification.
-# Clearing the command clears `enabled_since`, so re-enabling starts a new
-# baseline.
+# Baseline. The first tick with the command set (no `enabled_since` in the
+# status yet) is the baseline tick: every existing epic's cursor is set to the
+# highest seq of its log and nothing is sent (no backlog flood). The baseline is
+# a seq cursor, never a timestamp: timestamps have one-second resolution, and
+# the poller writes the log in the same second as this tick. After the baseline
+# an epic seen for the first time starts from seq 0 — every line of its log was
+# written while notifications were on. An epic already absent when baselined
+# gets no closure notification. `enabled_since` is stored only after all
+# baseline cursors were written (an interrupted baseline repeats, it never
+# floods) and is informational. Clearing the command clears it, so re-enabling
+# starts a new baseline. The rule lives in _epic_notify_baseline_cursor.
 #
 # Every tick writes `<log dir>/epic-events/notify-status.json`
 # {configured, checked_at, pending, sent_tick, last_error, enabled_since}, the
@@ -139,14 +145,34 @@ _epic_notify_final_kinds() {
   fi
 }
 
-# _epic_notify_remaining <events-json> <from-index> <since> <final-kinds-json>
-# — how many events from the index on would be sent (the `pending` count of a
-# stopped epic).
+# _epic_notify_remaining <events-json> <from-index> <final-kinds-json> — how
+# many events from the index on would be sent (the `pending` count of a stopped
+# epic).
 _epic_notify_remaining() {
-  jq --argjson i "$2" --arg since "$3" --argjson finals "$4" '
-    [.[$i:][] | select((.ts // "") >= $since
-       and (.luokka == "huomio" or (.laji as $l | $finals | index([$l]) != null)))]
+  jq --argjson i "$2" --argjson finals "$3" '
+    [.[$i:][] | select(.luokka == "huomio" or (.laji as $l | $finals | index([$l]) != null))]
     | length' <<<"$1" 2>/dev/null || printf '1'
+}
+
+# _epic_notify_baseline_cursor <base> <absent: true|false> <baseline: true|false>
+# — the starting cursor JSON of one epic. The ONE baseline rule (single-rule).
+# On the baseline tick: the highest seq of the epic's log (nothing logged so far
+# is sent) and final_sent kept from an existing cursor or set when the epic is
+# already absent. Otherwise (an epic first seen after the baseline): seq 0, so
+# every logged event is a real one.
+_epic_notify_baseline_cursor() {
+  local base="$1" absent="$2" baseline="$3" max=0 prev_final="false"
+  if [ "$baseline" = "true" ]; then
+    if [ -s "$base.jsonl" ]; then
+      max="$(jq -R -n '[inputs | fromjson? // empty | select((.seq | type) == "number") | .seq]
+        | max // 0' "$base.jsonl" 2>/dev/null)"
+      case "$max" in ''|*[!0-9]*) max=0 ;; esac
+    fi
+    prev_final="$(jq -r '.final_sent == true' "$(_epic_notify_cursor_path "$base.jsonl")" 2>/dev/null)"
+    [ "$prev_final" = "true" ] || prev_final="false"
+  fi
+  jq -nc --argjson s "$max" --argjson a "$absent" --argjson pf "$prev_final" \
+    '{seq: $s, final_sent: ($a or $pf)}'
 }
 
 # _epic_notify_send <timeout-bin> <seconds> <payload> — run the command once,
@@ -175,6 +201,7 @@ epic_notify_tick() {
   local stamp dir sf prev_since since tb tmo f base cursor_f cursor seq final
   local or n absent events count i ev laji luokka payload rc finals
   local sent=0 pending=0 err="" seen=" " budget="$_EPIC_NOTIFY_MAX_SENDS" stop
+  local baseline baseline_ok=1
   stamp="$(date -u +%FT%TZ)"
   dir="$(epic_log_dir)"
   sf="$(epic_notify_status_path)"
@@ -188,11 +215,14 @@ epic_notify_tick() {
 
   prev_since="$(jq -r '.enabled_since // empty' "$sf" 2>/dev/null)"
   since="${prev_since:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}"
+  if [ -z "$prev_since" ]; then baseline=true; else baseline=false; fi
 
   tb="$(_epic_log_timeout_bin)"
   if [ -z "$tb" ]; then
     # external-timeout: an unbounded command could hold the tick forever.
-    _epic_notify_write_status true 0 0 "no GNU timeout binary (timeout/gtimeout)" "$since" || true
+    # No baseline cursors were written: keep enabled_since unset so the
+    # baseline runs once the binary is there.
+    _epic_notify_write_status true 0 0 "no GNU timeout binary (timeout/gtimeout)" "$prev_since" || true
     echo "$stamp epic-notify: skipped — no GNU timeout binary (timeout/gtimeout) on PATH"
     return 0
   fi
@@ -226,10 +256,13 @@ epic_notify_tick() {
     fi
 
     cursor_f="$(_epic_notify_cursor_path "$base.jsonl")"
-    if [ ! -f "$cursor_f" ]; then
-      # First sight: an epic already gone ends here without a notification.
-      cursor="$(jq -nc --argjson a "$absent" '{seq: 0, final_sent: $a}')"
-      _epic_log_write_state "$cursor_f" "$cursor" || { err="cursor write failed"; continue; }
+    if [ "$baseline" = "true" ] || [ ! -f "$cursor_f" ]; then
+      # Baseline tick (every epic, re-enabling included) or first sight after it.
+      cursor="$(_epic_notify_baseline_cursor "$base" "$absent" "$baseline")"
+      if [ -z "$cursor" ] || ! _epic_log_write_state "$cursor_f" "$cursor"; then
+        err="cursor write failed"; [ "$baseline" = "true" ] && baseline_ok=0
+        continue
+      fi
     fi
     seq="$(jq -r '.seq // 0' "$cursor_f" 2>/dev/null)"
     final="$(jq -r '.final_sent == true' "$cursor_f" 2>/dev/null)"
@@ -253,9 +286,7 @@ epic_notify_tick() {
         laji="$(jq -r '.laji // ""' <<<"$ev")"
         luokka="$(jq -r '.luokka // ""' <<<"$ev")"
         payload=""
-        if jq -e --arg since "$since" '(.ts // "") < $since' >/dev/null 2>&1 <<<"$ev"; then
-          :  # logged before notifications were enabled: baseline, not sent
-        elif [ "$final" = "false" ] \
+        if [ "$final" = "false" ] \
              && jq -e --arg l "$laji" 'index([$l]) != null' >/dev/null 2>&1 <<<"$finals"; then
           payload="$(_epic_notify_payload "$ev" loppu)"
         elif [ "$luokka" = "huomio" ]; then
@@ -263,7 +294,7 @@ epic_notify_tick() {
         fi
         if [ -n "$payload" ]; then
           if [ "$budget" -le 0 ]; then
-            pending=$((pending + $(_epic_notify_remaining "$events" "$((i - 1))" "$since" "$finals"))); stop=1; break
+            pending=$((pending + $(_epic_notify_remaining "$events" "$((i - 1))" "$finals"))); stop=1; break
           fi
           budget=$((budget - 1))
           _epic_notify_send "$tb" "$tmo" "$payload"; rc=$?
@@ -272,7 +303,7 @@ epic_notify_tick() {
               124|137) err="send timed out (${tmo} s) for $or#$n seq $(jq -r '.seq' <<<"$ev")" ;;
               *) err="send failed (rc $rc) for $or#$n seq $(jq -r '.seq' <<<"$ev")" ;;
             esac
-            pending=$((pending + $(_epic_notify_remaining "$events" "$((i - 1))" "$since" "$finals"))); stop=1; break
+            pending=$((pending + $(_epic_notify_remaining "$events" "$((i - 1))" "$finals"))); stop=1; break
           fi
           sent=$((sent + 1))
           if jq -e '.tyyppi == "loppu"' >/dev/null 2>&1 <<<"$payload"; then final="true"; fi
@@ -312,6 +343,9 @@ epic_notify_tick() {
     fi
   done
 
+  # enabled_since only after every baseline cursor is on disk (atomic-write):
+  # a failed baseline repeats next tick instead of starting cursors from seq 0.
+  [ "$baseline_ok" -eq 1 ] || since=""
   _epic_notify_write_status true "$pending" "$sent" "$err" "$since" || true
   if [ -n "$err" ]; then
     echo "$stamp epic-notify: $sent sent, $pending pending — $err"
