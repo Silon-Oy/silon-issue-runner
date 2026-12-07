@@ -5,7 +5,8 @@
 # command epic-log.sh, driving epic_log_tick end to end with status.sh replaced
 # by a stub (RUN_ISSUES_EPIC_LOG_STATUS_CMD) that prints a fixture document:
 #
-#   A  baseline writes nothing; the same snapshot twice writes nothing
+#   A  baseline writes nothing — not even epic_valmis for an epic already
+#      complete (#545); the same snapshot twice writes nothing
 #   B  one case per event kind (lapsi_poimittu, pr_avattu, pr_mergetty,
 #      lapsi_suljettu, ajo_jumissa, ajo_kysyy, merge_odottaa,
 #      mergetty_issue_auki, epic_valmis, haku_epaonnistui, haku_palautui)
@@ -164,6 +165,26 @@ check "A1 baseline writes no event" "$(lines)" "0"
 check "A2 baseline stores the state file" "$([ -s "$STATE" ] && echo yes)" "yes"
 tick; tick
 check "A3 same snapshot twice => 0 new lines" "$(lines)" "0"
+# An epic already complete when first seen (issue #545): the baseline records
+# done=true without an epic_valmis line; nothing follows while it holds.
+reset
+doc "$(child 1 closed; child 2 closed)" ""
+tick
+check "A4 complete at baseline => no event" "$(lines)" "0"
+check "A4 baseline stores done=true" "$(jq -r .done "$STATE")" "true"
+tick
+check "A4 no epic_valmis on the next tick either" "$(count_kind epic_valmis)" "0"
+# Completed after the baseline: exactly one epic_valmis.
+reset
+doc "$(child 1 open; child 2 closed)" ""
+tick
+doc "$(child 1 closed; child 2 closed)" ""
+tick; tick
+check "A5 completion after the baseline => one epic_valmis" "$(count_kind epic_valmis)" "1"
+# B starts from the A1 baseline again.
+reset
+doc "$(child 1 open)" ""
+tick
 
 # ---------------------------------------------------------------------------
 echo "== B: event kinds"

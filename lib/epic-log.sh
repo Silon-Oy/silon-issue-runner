@@ -38,6 +38,8 @@
 #     logged only when it held on two consecutive ticks, once per entry;
 #   - epic_valmis only when the child set was READ (source sub_issues/task_list),
 #     is non-empty and every child is closed; once until it stops holding;
+#     never from the baseline snapshot (an epic already complete when first
+#     seen records done=true silently);
 #   - pr_mergevalmis when a child's PR enters a merge-ready period (verdict
 #     MERGE), once per period — the start merge_odottaa cannot show, which the
 #     epic report (lib/epic-report.sh) pairs with pr_mergetty.
@@ -352,7 +354,7 @@ def stuck: .state == "open" and .run != null
     | (reduce ($held[] | select($pending[.k] >= 2)) as $h ({}; .[$h.k] = true)) as $emitted
     | (($snap.children | length) > 0
        and ([$snap.children[] | select(.state != "closed")] | length) == 0) as $complete
-    | (if $complete and (($p.done // false) | not) then
+    | (if $complete and ($baseline | not) and (($p.done // false) | not) then
          [ev("epic_valmis"; "eteneminen"; null;
              "Kaikki epicin \($snap.children | length) lasta on suljettu";
              {lapsia: ($snap.children | length)})]
