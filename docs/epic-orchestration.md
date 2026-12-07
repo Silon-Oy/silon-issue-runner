@@ -401,6 +401,10 @@ Propagointi **on idempotentti** ja se on kriittinen ominaisuus (poller toistaa s
 **Ehdotus:** epic on valmis, kun **kaikki sen alaissuet ovat suljettuja**. GitHub laskee tämän
 valmiiksi: `sub_issues_summary.completed == sub_issues_summary.total` (ja `total > 0`).
 
+> **Päätös F on korvattu (#546):** runner sulkee valmiin epicin automaattisesti, kun
+> sulkusääntö täyttyy (§4.4.1). Ihminen voi pitää epicin auki labelilla `epic-keep-open`.
+> Alla oleva on alkuperäinen päätös.
+>
 > **Päätös F — kuka sulkee epicin?** — **Ratkaistu (#81):** vaihtoehto (ii) oletuksena, (iii)
 > jos repo konfiguroitu. Runner ei sulje — merkitsee valmiuden (yhteenvetokommentti +
 > `epic-complete`-label, `lib/epic.sh:_epic_announce_complete`); ihminen sulkee, GitHubin natiivi
@@ -509,8 +513,12 @@ lähde (epicin runko tai alaissueet) on kuvattu §1.1:ssä.
   mitään kirjoiteta.
 - **Kierroskatto.** Enintään `RUN_ISSUES_EPIC_REVIEW_ROUNDS` kierrosta (oletus 3). Kun laukaisin
   täyttyy katon jälkeen, kirjataan ilman agenttia kerran huomio (kommentti markerilla
-  `<!-- run-issues:epic-review-cap round=<N> -->` ja `epic-attention`, exit 9). Löydökset jäävät
-  ihmiselle.
+  `<!-- run-issues:epic-review-cap round=<N> -->` ja `epic-attention`, exit 9). Automaattisen
+  sulun ollessa päällä (§4.4.1) huomion sijaan löydökset siirtyvät jatkoissueen ja epic suljetaan.
+- **Koneluettavat löydökset (#546).** Löydöskommentin toisella rivillä on piilolohko
+  `<!-- run-issues:epic-findings round=<N> data=<base64(JSON [{i, crit, desc}])> -->`
+  (`epic_review_findings_block` / `epic_review_findings_read`, `lib/epic-close.sh`). Base64 pitää
+  löydöksen tekstin sisäisen `-->`-merkkijonon kommentin sisällä. Kierrosmarkeria ei muuteta.
 - **Vanha numeroimaton marker** `<!-- run-issues:epic-review -->` on kierros 1. Sen tulos
   luetaan kommentin otsikosta, mutta lapsijoukkoa ei tunneta, joten vain `epic-attention`-labelin
   poisto laukaisee sen jälkeen uusinnan. Suunta on fail-closed: kierrosta ei kuluteta turhaan.
@@ -518,18 +526,73 @@ lähde (epicin runko tai alaissueet) on kuvattu §1.1:ssä.
   kirjoittamatta (exit 7), uusinta laukeaa heti seuraavalla tikillä; kierroskatto rajaa tämän.
 - **Käynnistysvirhe ei ole tuomio** (CLAUDE.md §9): ei kommenttia, ei labelia, eikä kierros
   kulu — seuraava ajo yrittää samaa kierrosta uudelleen.
-- **Sulku vain lipulla `--close-on-met`** (poller välittää sen, kun
-  `RUN_ISSUES_EPIC_AUTO_CLOSE_ON_MET=1`): kriteerit täyttyvät ⇒ ensin katselmuskommentti, sitten
-  sulku tilaan `completed` kommentilla, joka kertoo automaattisesta arviosta ja uudelleenavauksesta.
-  Löydökset tai käynnistysvirhe eivät sulje koskaan; epäonnistunut sulku jättää epicin auki (exit 8).
-  Sulku toimii samoin millä tahansa kierroksella. Ennen sulkua skripti lukee epicin uudelleen ja
-  kysyy sulkuportilta (`epic_review_close_ready`, #527), joka on sama kuin valvonnan
-  `sulje_epic`-toimella: uusimman kierroksen merkki on `result=criteria_met` nykyiselle
-  lapsijoukolle (merkin `children=`-tiiviste), eikä epicillä ole `epic-attention`-labelia. Jos
-  portti kieltäytyy (label on yhä paikallaan tai uudelleenluku epäonnistuu), epic jää auki ja
-  skripti päättyy koodiin 8 ja nimeää syyn.
+- **Sulku vain lipulla `--close-on-met`** (poller välittää sen, kun automaattinen sulku on
+  päällä, eli oletuksena): kriteerit täyttyvät ⇒ ensin katselmuskommentti, sitten sulku tilaan
+  `completed` kommentilla, joka nimeää ehdon ja kertoo uudelleenavauksesta. Käynnistysvirhe ei
+  sulje koskaan; epäonnistunut sulku jättää epicin auki (exit 8). Ennen sulkua skripti lukee epicin
+  uudelleen ja kysyy sulkusäännöltä (`epic_auto_close_decision`, §4.4.1), joka kysyy sulkuportilta
+  (`epic_review_close_ready`, #527): uusimman kierroksen merkki on `result=criteria_met`
+  nykyiselle lapsijoukolle (merkin `children=`-tiiviste), eikä epicillä ole
+  `epic-attention`-labelia. Jos sääntö kieltäytyy, epic jää auki ja skripti päättyy koodiin 8 ja
+  nimeää syyn. Kattohaarassa sama sääntö siirtää löydökset jatkoissueen ja sulkee (exit 9).
 - Ei koske lapsiin, ei mergeä eikä tee git-kirjoituksia. Exit-koodit:
   [`docs/troubleshooting.md`](troubleshooting.md).
+
+### 4.4.1 Automaattinen sulku ja löydössilmukka (#546)
+
+Ennen #546:ta valmis epic jäi auki pysyvästi, ellei katselmus päättynyt tulokseen
+`criteria_met`: löydökset odottivat ihmistä, kierroskatto jätti vain huomion, eikä ilman
+automaattista katselmusta mikään sulkenut epiciä. Nyt runner vie silmukan loppuun. **Oletuksena
+päällä**; pois koneelta `RUN_ISSUES_EPIC_AUTO_CLOSE=0` (vanha nimi `…_ON_MET` on alias) ja
+epiciltä label `epic-keep-open`. Pois päältä ⇒ ei sulkua, ei lapsia, ei jatkoissueta.
+
+**Yksi sääntö** (`epic_auto_close_decision`, `lib/epic-close.sh`) kolmella kutsujalla: pollerin
+epic-kierros (`epic_process_one`), valvonnan `sulje_epic` (§4.5) ja `epic-review.sh
+--close-on-met`. Sääntö lukee vain samalla tikillä GitHubista luetun epicin (kommentit ja
+labelit) ja lapsijoukon tiivisteen, ei paikallista tilaa. Kun kaikki lapset ovat kiinni:
+
+| Tila | Toimi |
+|---|---|
+| (a) viimeisin katselmus `criteria_met` nykyiselle lapsijoukolle, ei `epic-attention`ia | sulku |
+| löydökset, `epic-attention` paikallaan, löydöslohko olemassa, kierros < katto | jokaisesta löydöksestä epicin alaissue |
+| (b) löydökset kierroskatolla, tai löydöskommentti ilman löydöslohkoa (vanha katselmus) | jatkoissue + `huomio` + sulku |
+| (c) automaattinen katselmus pois, `epic-complete` oli epicillä jo ennen tätä tikkiä | sulku |
+| katselmus puuttuu tai on kesken, tai `criteria_met` toiselle lapsijoukolle | odota (uusi kierros) |
+
+- **Löydökset lapsiksi.** Jokainen löydös on natiivi alaissue samassa repossa
+  (`epic_write_add_child`, #508: luodaan `wip`-labelilla, linkitetään, `wip` pois viimeisenä).
+  Runko on paketin issue-muotoinen (tavoite, hyväksyntäkriteerit, rajaukset), ja siinä on merkki
+  `<!-- run-issues:epic-finding epic=<N> round=<R> i=<K> -->`. Otsikko alkaa `Epicin #N löydös R.K:`.
+  Ajolabelit tuo pollerin normaali propagointi seuraavalla tikillä. `epic-attention` poistetaan
+  **viimeisenä**, vasta kun jokainen kierroksen lapsi on paikallaan: keskeytys ei voi jättää
+  tilaa, jossa label on poissa mutta lapsia puuttuu. Lapsijoukon muutos käynnistää seuraavan
+  kierroksen olemassa olevalla säännöllä (#507/#540). Nämä lapset eivät kuluta
+  `RUN_ISSUES_EPIC_ADD_CHILD_MAX`-kattoa.
+- **Idempotenssi luetaan GitHubista.** Uusintayritys ohittaa löydöksen, jonka merkki on jo
+  jollain alaissueella, ja viimeistelee aiemman tikin jättämän `wip`-lapsen (yksi REST-listaus
+  repon avoimista `wip`-issueista) luomatta uutta. Puolivalmis muunnos tunnistetaan jo luetusta
+  lapsilistasta (otsikkoetuliite, ei `wip`ia) myös silloin, kun osa uusista lapsista on auki,
+  joten viimeistely ei odota muiden valmistumista eikä maksa lisäkutsuja.
+- **Jatkoissue (ehto b).** Yksi issue "Epicin #N avoimet löydökset", label `epic-followup`, **ei
+  ajolabeleita eikä alaissuelinkkiä** (avoin lapsi estäisi sulun). Siinä ovat jäljelle jääneet
+  löydökset (löydöslohkosta tai vanhan kommentin riveistä) ja linkki viimeiseen katselmukseen.
+  Merkki `<!-- run-issues:epic-followup epic=<N> round=<R> -->` tunnistetaan uusinnassa yhdellä
+  REST-listauksella. Jatkoissue luodaan **ennen** sulkua; tapahtumalokiin `epic_jatkoissue`
+  (`huomio`, #509 ilmoittaa siitä).
+- **Vanhat epicit.** "Käyttöönottoa vanhempi" on deterministinen ilman kelloa: löydöskommentti
+  ilman löydöslohkoa. Sellaisesta ei synny ajettavia lapsia, vaan se käsitellään kuten ehto b.
+  Käyttöönotto ei siis käynnistä ajoja vanhoissa repoissa.
+- **Kaksi tikkiä (ehto c)** luetaan GitHubista: `epic-complete` lisätään valmistumistikillä, joten
+  sen olemassaolo ennen tikin lukua tarkoittaa, että lapset olivat kiinni jo edellisellä tikillä.
+  Valvonnassa ehdon täyttää `done_streak >= 2`.
+- **Sulkukommentti** nimeää ehdon (a, b tai c) ja mahdollisen jatkoissuen; tapahtumalokiin
+  `epic_automaattisulku` (`eteneminen`, `tiedot: {ehto, kierros, jatkoissue?}`).
+- **Valvottu epic** (`supervised` + `RUN_ISSUES_EPIC_LOG=1`): pollerin epic-kierros tekee
+  löydösten muunnoksen, mutta sulkee aina valvonta (`sulje_epic`) samalla säännöllä.
+- **Tietoiset rajaukset.** Kriteerit täyttäneen kierroksen jälkeinen kierroskatto, kun lapsijoukko
+  muuttui, jää ihmiselle (`valvonta_katselmus_kierrokset_taynna`), koska täyttynyt kriteeri ei ole
+  löydös. Katselmuksen sisältöä ja kierrosnumerointia ei muuteta. Epic, jonka lapsia on auki, ei
+  sulkeudu.
 
 ### 4.5 Valvonta (`supervised`, #505)
 
@@ -560,7 +623,7 @@ toimi, vaikka label olisi paikallaan.
   | `sulje_lapsi` | peruttava | Lapsen runner-PR on mergetty ja issue auki kahdella peräkkäisellä tikillä (`mergetty_issue_auki`) |
   | `kaynnista_uudelleen` | peruttava | Lapsen ajo on `blocked`/`stalled_in_*` kahdella peräkkäisellä tikillä, ajo on tämän koneen. Polku on `cleanup-run.sh --issue`, minkä jälkeen normaali poiminta ajaa issuen uudelleen. Kerran ajoa kohden, enintään kaksi kertaa lasta kohden |
   | `korjaa_pidatetty_pr` | peruttava | Lapsen runner-PR on pidätetty korjattavasta syystä, ajo on tämän koneen, ja kierroksia on jäljellä (`RUN_ISSUES_SUPERVISE_FIX_ROUNDS`). Korjaa pidätyksen löydökset PR:n haaraan, pushaa uuden headin ja poistaa `needs-human`-labelin; ks. alla *Pidätetyn PR:n korjaus* (#541) |
-  | `sulje_epic` | peruuttamaton | Kaksi peräkkäistä onnistunutta lukua, joissa kaikki lapset ovat kiinni (`done_streak`), **ja** epicin loppukatselmus on hyväksytty: sulkuportti `epic_review_close_ready` (#527) sanoo `ready`. Lukuvirhe nollaa laskurin |
+  | `sulje_epic` | peruuttamaton | Kaksi peräkkäistä onnistunutta lukua, joissa kaikki lapset ovat kiinni (`done_streak`), **ja** automaattisen sulun sääntö (§4.4.1, #546) sanoo `close`: ehto a (loppukatselmus hyväksytty, `epic_review_close_ready` #527), b (jatkoissue ensin) tai c. Tapahtuma `valvonta_sulje_epic` kantaa `tiedot.ehto`n; jatkoissueen kanssa luokka on `huomio`. Lukuvirhe nollaa laskurin |
   | `vie_tuotantoon` | peruuttamaton | Ei valvontatikin toimi (ehto ja toimi ovat `-`, ajuri ohittaa rivin). Kriittisen korjauksen tuotantoon viennin laukaisee PR-vahti mergen jälkeen (`lib/critical-deploy.sh`). Rivi on taulukossa, jotta luokka on yhdessä paikassa: epicin lapsen tehty ja epäonnistunut vienti (`vienti_onnistui`, `vienti_epaonnistui`) kirjaa lokiin `tiedot.toimi` ja `tiedot.peruttavuus` tästä rivistä. Ohitettu vienti ei ole toimi eikä saa luokkaa (#530) |
 
   Epicin sulku ei käytä `epic_valmis`-tapahtumaa, koska loki kirjaa sen jo ensimmäisellä
@@ -573,10 +636,12 @@ toimi, vaikka label olisi paikallaan.
   (`huomio`: katselmus löysi puutteita, tai `epic-attention` on yhä epicillä). Jos lapsijoukko
   muuttui kriteerit täyttäneen kierroksen jälkeen, kierrostila antaa uuden kierroksen (#540:
   sama tiivistevertailu kuin sulkuportissa); jos kierroskatto on täynnä, lokiin kirjataan
-  `valvonta_katselmus_kierrokset_taynna` (`huomio`), koska uutta kierrosta ei voi ajaa. Lukukelvoton epic
+  `valvonta_katselmus_kierrokset_taynna` (`huomio`), koska uutta kierrosta ei voi ajaa. Löydösten
+  muunnoksen ajan (#546) odotus kirjataan tilana `converting` (`valvonta_odottaa_katselmusta`),
+  ja kun automaattinen sulku on pois, kerran `valvonta_sulku_pois`. Lukukelvoton epic
   ei sulje eikä kirjaa riviä. Sama portti on `epic-review.sh --close-on-met`in sulkuehto, joten
   kumpikaan sulkija ei voi sulkea epiciä, jota toinen ei sulkisi. Ilman automaattista katselmusta
-  (`RUN_ISSUES_EPIC_AUTO_REVIEW`) valvottu epic odottaa käsin ajettua `epic-review.sh`:ta. Muihin `blocked`-syihin ei kosketa, koska ne ovat ihmisen vastattavia.
+  (`RUN_ISSUES_EPIC_AUTO_REVIEW`) valvonta sulkee epicin ehdolla c (§4.4.1). Muihin `blocked`-syihin ei kosketa, koska ne ovat ihmisen vastattavia.
   `timed_out`- ja `usage_limited`-ajot poller käynnistää jo itse. Epäonnistunut toimi kirjataan
   kerran (`valvonta_toimi_epaonnistui`) ja yritetään uudelleen seuraavalla tikillä.
 - **Pidätetyn PR:n korjaus (`korjaa_pidatetty_pr`, #541).** Epicin #501 ajossa valvojan

@@ -26,14 +26,16 @@
 #
 #   3. ANNOUNCE completion: when every child is closed, the epic gets a summary
 #      comment listing the children (and their PRs, best-effort) plus an
-#      `epic-complete` label — ONCE. The runner does NOT close the epic: closing
-#      is a human decision (the epic body may carry acceptance criteria a human
-#      must verify), and GitHub's native auto-close wins if the repo enables it
-#      (§4.1, avoin päätös F; the cycle review pinned this additive form).
+#      `epic-complete` label — ONCE.
 #
-#   4. NAME a complete, not-yet-reviewed epic in EPIC_REVIEW_DUE when
+#   4. CLOSE a complete epic, or turn its review findings into children, by the
+#      ONE close rule of lib/epic-close.sh (issue #546, default on; off with
+#      RUN_ISSUES_EPIC_AUTO_CLOSE=0 or the epic's epic-keep-open label). This
+#      replaced decision F (§4.1), where the close was always a human's.
+#
+#   5. NAME a complete, not-yet-reviewed epic in EPIC_REVIEW_DUE when
 #      RUN_ISSUES_EPIC_AUTO_REVIEW=1 (issue #446). The poller starts epic-review.sh
-#      for it; closing on met criteria is that script's opt-in --close-on-met.
+#      for it.
 #
 # Only functions are defined here — no work at source time — so it is safe to
 # source from the poller (which already has issue.sh / labels.sh loaded) and

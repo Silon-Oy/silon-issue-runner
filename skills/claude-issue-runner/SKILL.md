@@ -62,7 +62,9 @@ odottamaan, eikä automaation lisäämää labelia kannata poistaa ennen kuin sy
 | `auto-claimed` | automaatio, kun ajo varaa issuen (S3) | automaatio, kun ajo perääntyy tai siivotaan | **Varaus**: estää poiminnan käynnissä olevan tai siivoamattoman ajon ajaksi. Kiinteä nimi. **Älä lisää tai poista käsin** |
 | `needs-human` | automaatio, kun ajo luovuttaa | siivous, tai sinä PR:llä | Signaali sinulle. Issuella ei estä poimintaa; PR:llä pidättää vahdin CI-korjauksen luovutuksen jälkeen |
 | `epic-attention` | automaatio, kun epicin lapsi tarvitsee ihmistä tai epicin katselmus löytää puutteen | sinä | Suodatettava merkintä epic-issuella |
-| `epic-complete` | automaatio, kun kaikki alaissueet ovat kiinni | sinä | Merkintä epicillä; **runner ei sulje epiciä**, ellei epic ole valvottu |
+| `epic-complete` | automaatio, kun kaikki alaissueet ovat kiinni | sinä | Merkintä epicillä. Runner sulkee valmiin epicin automaattisesti (#546), ellei sulkua ole kytketty pois |
+| `epic-keep-open` | **sinä** epicille | sinä | Kytkee epicin automaattisen sulun pois: runner ei sulje epiciä, ei tee katselmuksen löydöksistä alaissueita eikä luo jatkoissueta. Koko koneelle sama: `RUN_ISSUES_EPIC_AUTO_CLOSE=0` |
+| `epic-followup` | automaatio, kun se sulkee epicin, jonka katselmuksen löydökset jäivät auki (kierroskatto täynnä tai löydökset ajalta ennen automaattista käsittelyä) | sinä | Jatkoissue "Epicin #N avoimet löydökset". **Ei koskaan poimintalabeleita:** jatko on sinun päätöksesi. Lisää poimintalabel itse tai sulje issue tilaan *not planned* |
 | `runner-anomaly` | automaatio runnerin omaan repoon (`RUN_ISSUES_RUNNER_DEFECT_REPO`), kun valvotun epicin raportissa on `runnerin_poikkeama` | sinä tai ajo, joka korjaa poikkeaman | Merkitsee runnerin oman poikkeaman, joka havaittiin valvotun epicin tapahtumalokista. Sama poikkeamatyyppi on yksi issue. **Ei koskaan poimintalabeleita:** lisää poimintalabel itse, jos haluat runnerin korjaavan sen. Sulje väärä havainto tilaan *not planned* |
 | `supervised` | **vain sinä** epicille | sinä | Kytkee epicin valvonnan päälle (vaatii `RUN_ISSUES_EPIC_LOG=1`): poller sulkee lapsen, jonka runner-PR on mergetty mutta issue jäi auki, käynnistää pysähtyneen ajon uudelleen ja sulkee epicin, kun kaikki lapset ovat olleet kiinni kahdella peräkkäisellä kierroksella. Lisäksi PR-vahti katselmoi jokaisen lapsen PR:n ennen mergeä myös epicin tavoitetta vasten. Lisääjän on oltava ihminen, jolla on kirjoitusoikeus; runner ei kirjoita labelia koskaan |
 | `security` | automaatio, kun tietoturva-auditointi (`security-audit.sh`) tai riippuvuusskannaus (`dependency-scan.sh`) luo löydösissuen | sinä tai ajo, joka korjaa löydöksen | Merkitsee auditoinnin löydöksen. Ei poimintaehto: vakavimmat löydökset saavat lisäksi poimintalabelit. Sulje väärä löydös tilaan *not planned*, niin auditointi ei avaa sitä uudelleen |
@@ -220,14 +222,17 @@ poista kaari issuen näkymästä — issue lähtee ajoon seuraavalla tikillä.
   propagointi palauttaisi sen.
 - `epic-attention` epicillä tarkoittaa, että jokin lapsi tarvitsee ihmistä (riippumattomat
   haarat jatkavat silti itsestään) **tai** että epicin katselmus (`/issue-runner:epic-review`)
-  löysi kriteerin, jota lapset eivät yhdessä täytä. Kommentti kertoo kumpi. Kun poistat
-  labelin katselmuksen löydösten jälkeen, epic katselmoidaan uudelleen (enintään
-  `RUN_ISSUES_EPIC_REVIEW_ROUNDS` kierrosta, oletus 3); samoin, kun epiciin lisätty
-  korjauslapsi sulkeutuu.
-- `epic-complete` tarkoittaa, että kaikki alaissueet ovat kiinni. **Runner ei sulje epiciä** —
-  sulkupäätös on sinun, koska epicin rungossa voi olla hyväksyntäkriteereitä. Poikkeus on
-  `supervised`-label: silloin valvonta sulkee epicin, kun kaikki lapset ovat olleet kiinni kahdella
-  peräkkäisellä kierroksella. Avaa epic uudelleen, jos sulku oli ennenaikainen.
+  löysi kriteerin, jota lapset eivät yhdessä täytä. Kommentti kertoo kumpi. Katselmuksen
+  löydöksistä runner tekee itse epicin alaissueet (yksi löydöstä kohden) ja poistaa labelin;
+  kun ne ovat valmiita, epic katselmoidaan uudelleen (enintään `RUN_ISSUES_EPIC_REVIEW_ROUNDS`
+  kierrosta, oletus 3). Saman uusintakierroksen laukaisee myös labelin poisto käsin.
+- `epic-complete` tarkoittaa, että kaikki alaissueet ovat kiinni. **Runner sulkee valmiin epicin
+  automaattisesti** (#546): kun katselmus totesi kriteerit täyttyneiksi (ehto a), kun
+  kierroskatto täyttyi löydösten kanssa (ehto b: löydökset siirtyvät ensin jatkoissueen
+  `epic-followup`), tai ilman automaattista katselmusta, kun lapset ovat olleet kiinni kahdella
+  peräkkäisellä tarkistuksella (ehto c). Sulkukommentti nimeää ehdon. Valvotun epicin
+  (`supervised`) sulkee valvonta samalla säännöllä. Estä sulku labelilla `epic-keep-open`, ja avaa
+  epic uudelleen, jos sulku oli ennenaikainen.
 
 ## Kun jokin on pysähtynyt — mitä teet
 
@@ -292,7 +297,8 @@ skriptejä):
   `--stop` keskeyttää.
 - `/issue-runner:epic-review` — katselmoi epicin hyväksyntäkriteereitään vasten ja kirjaa
   tuloksen epicille kierroksittain; löydöksistä `epic-attention`. Sulkee epicin vain lipulla
-  `--close-on-met`. `--dry-run` ei kirjoita.
+  `--close-on-met` (poller antaa sen oletuksena) ja vain automaattisen sulun säännöllä.
+  `--dry-run` ei kirjoita.
 - `/issue-runner:watch-epic` — ikkuna valvottuun epiciin: kytkee valvonnan (`supervised`) päälle
   ihmisen nimissä, näyttää tilannekuvan ja tapahtumat session lukukohdasta ja herää uuteen
   tapahtumaan. Ei tee valvontatoimia itse.

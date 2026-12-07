@@ -586,7 +586,7 @@ lähde on koodin `${VAR:-oletus}`.
 | `RUN_ISSUES_STALE_AFTER` | `3600` | Kuinka vanha ajo tulkitaan jumiutuneeksi ja tapetaan (6.6 f) |
 | `RUN_ISSUES_EPIC_AUTO_REVIEW` | `0` | `1` = valmis epic arvioidaan automaattisesti; löydösten korjauksen jälkeen uudelleen |
 | `RUN_ISSUES_EPIC_REVIEW_ROUNDS` | `3` | Epicin katselmuskierrosten enimmäismäärä |
-| `RUN_ISSUES_EPIC_AUTO_CLOSE_ON_MET` | `0` | `1` = täyttyneet kriteerit sulkevat epicin |
+| `RUN_ISSUES_EPIC_AUTO_CLOSE` | `1` | Valmis epic suljetaan automaattisesti; katselmuksen löydökset muuttuvat alaissueiksi kierroskaton rajoissa. `0` = pois (epickohtaisesti label `epic-keep-open`). Vanha nimi `RUN_ISSUES_EPIC_AUTO_CLOSE_ON_MET` toimii aliaksena |
 | `RUN_ISSUES_EPIC_LOG` | `0` | `1` = epicien tapahtumaloki (`epic-log.sh`) |
 | `RUN_ISSUES_SECURITY_AUDIT_INTERVAL_DAYS` | *(ei ajastusta)* | `security-audit.sh`-ajojen väli päivinä per repo. Repon `.security.audit_interval_days` voittaa (`0` = pois). Lasketaan `global_max_concurrent`-kattoon |
 
