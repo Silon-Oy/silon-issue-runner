@@ -313,7 +313,9 @@ doc "$(child 1 closed)
 $(child 2 closed)" ""
 tick
 check "E1 one complete read => no epic close" "$(closes 100)" "0"
-check "E1 epic_valmis already logged (first sight)" "$(count_kind epic_valmis)" "1"
+# #545: a first-sight snapshot is the log's baseline — done=true is stored, no
+# epic_valmis line; the close below rests on the state, not on that event.
+check "E1 no epic_valmis from the first-sight baseline" "$(count_kind epic_valmis)" "0"
 tick
 check "E2 two consecutive complete reads => epic closed once" "$(closes 100)" "1"
 check "E2 logged valvonta_sulje_epic" "$(count_kind valvonta_sulje_epic)" "1"

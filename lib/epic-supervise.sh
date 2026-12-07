@@ -123,12 +123,9 @@ _epic_supervise_say() {
   printf '%s epic-supervise: %s\n' "$(date -u +%FT%TZ)" "$*" >&2
 }
 
-# epic_supervise_state_path <owner/repo> <epic> — the supervision state file.
-epic_supervise_state_path() {
-  local b
-  b="$(_epic_log_base "$1" "$2")" || return 1
-  printf '%s.supervise.json' "$b"
-}
+# epic_supervise_state_path lives in lib/epic-log.sh (sourced above): the
+# notifier and the report decide from the file's existence without loading this
+# module (epic_ends_on_close, issue #544).
 
 # ---------------------------------------------------------------------------
 # Lock
