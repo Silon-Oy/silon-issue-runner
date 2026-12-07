@@ -21,6 +21,12 @@
 #      absent without epic_valmis gets one
 #   J  no timeout binary on PATH: nothing is sent, the event stays pending
 #   K  status.sh --json reports runner.epic_notify from the status file
+#   L  supervised epic (issue #544): epic_valmis sends nothing and leaves
+#      final_sent false; review findings go as one huomio; valvonta_sulje_epic
+#      + a later absent = ONE final from the closure; a human close of a
+#      supervised epic (no valvonta_sulje_epic) = ONE final from absent
+#   M  supervised, the #540 path (a child added after a done round, a new
+#      round, then the close): ONE final, from valvonta_sulje_epic
 #
 # Plain bash, no network. Run: bash tests/test-epic-notify.sh
 
@@ -228,6 +234,69 @@ check "K unconfigured visible in status" "$(st | jq -r '.runner.epic_notify.conf
 mark_present; baseline; ev ajo_kysyy huomio 5; STUB_RC=1 tick
 check "K pending visible in status" "$(st | jq -c '.runner.epic_notify | {configured, pending}')" \
   '{"configured":true,"pending":1}'
+
+# --- L: supervised epic ends on its closure (issue #544) ----------------------
+# Supervised = the supervision state file exists (epic_ends_on_close); written
+# directly so lib/epic-supervise.sh need not be loaded.
+supervise() { mkdir -p "$(epic_log_dir)"; printf '{"v":1}' > "$(epic_supervise_state_path o/r 100)"; }
+cursor_final() { jq -r '.final_sent' "$(_epic_notify_cursor_path "$(epic_log_path o/r 100)")"; }
+loppu_count() { if [ -f "$SENT" ]; then jq -s '[.[] | select(.tyyppi == "loppu")] | length' "$SENT"; else echo 0; fi; }
+reset
+mark_present
+supervise
+baseline
+ev epic_valmis eteneminen
+tick
+check "L supervised epic_valmis: nothing sent" "$(sent_count)" "0"
+check "L supervised epic_valmis: final_sent stays false" "$(cursor_final)" "false"
+ev valvonta_katselmus_loydoksia huomio
+tick
+check "L review findings: one huomio" "$(jq -r '.tyyppi + " " + .tapahtuma.laji' "$SENT")" "huomio valvonta_katselmus_loydoksia"
+check "L no final before the close" "$(loppu_count)" "0"
+ev valvonta_sulje_epic eteneminen
+tick
+mark_absent
+tick
+tick
+check "L close + absent: one final" "$(loppu_count)" "1"
+check "L the final is the supervision close" \
+  "$(jq -s -r '[.[] | select(.tyyppi == "loppu")][0] | .tapahtuma.laji + " " + .ilmoitus_id' "$SENT")" \
+  "valvonta_sulje_epic o/r#100:loppu"
+check "L two notifications in all" "$(sent_count)" "2"
+# A human closes a supervised epic: the closure (absent) is its one final.
+reset
+mark_present
+supervise
+baseline
+ev epic_valmis eteneminen
+tick
+mark_absent
+tick
+tick
+check "L human close of supervised: one final from absent" \
+  "$(jq -r '.tyyppi + " " + .tapahtuma.laji' "$SENT")" "loppu epic_suljettu"
+check "L human close of supervised: not repeated" "$(sent_count)" "1"
+
+# --- M: #540 path — child added after a done round, then the close ------------
+reset
+mark_present
+supervise
+baseline
+ev epic_valmis eteneminen
+tick
+ev lapsi_poimittu eteneminen 7
+tick
+ev lapsi_suljettu eteneminen 7
+ev epic_valmis eteneminen
+tick
+check "M no final before the close" "$(sent_count)" "0"
+ev valvonta_sulje_epic eteneminen
+tick
+mark_absent
+tick
+check "M one final" "$(sent_count)" "1"
+check "M the final is the supervision close" "$(jq -r '.tyyppi + " " + .tapahtuma.laji' "$SENT")" \
+  "loppu valvonta_sulje_epic"
 
 if [ "$FAIL" -ne 0 ]; then
   echo "test-epic-notify: FAILED"

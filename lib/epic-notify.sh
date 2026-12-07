@@ -20,10 +20,17 @@
 # Selection is by the log's `luokka`, never by a list of kinds: every `huomio`
 # event is sent, so a new kind written by any writer (the poller, epic-review.sh,
 # a future one) is covered without touching this file. The final notification
-# is the one exception keyed by kind (epic_valmis / valvonta_sulje_epic) or by
-# state (the log state file's `absent: true`, written when GitHub confirmed the
-# epic closed or unlabelled — the closure itself is never a log line), guarded
-# by `final_sent` so an epic gets exactly one.
+# is the one exception keyed by kind or by state, guarded by `final_sent` so an
+# epic gets exactly one. Which event ends an epic is epic_ends_on_close
+# (lib/epic-log.sh, the rule the report queue also uses; issue #544):
+#   - unsupervised (a human closes it): `epic_valmis`, every child closed;
+#   - supervised (the supervision closes it after an approved final review):
+#     the closure — `valvonta_sulje_epic`, or the log state file's
+#     `absent: true` (GitHub confirmed the epic closed or unlabelled; the
+#     closure itself is never a log line). Its `epic_valmis` sends nothing: a
+#     review ending in findings already reaches the human as a `huomio`.
+# `valvonta_sulje_epic` and `absent` end either kind (an unsupervised epic whose
+# `epic_valmis` predates the baseline still gets its one notification).
 #
 # Idempotence (idempotent-retry). Per epic a cursor `<base>.notify.json`
 # {seq, final_sent} remembers the last handled seq. It moves only after the
@@ -121,12 +128,24 @@ _epic_notify_payload() {
      linkki: $nl.linkki}' <<<"$ev"
 }
 
-# _epic_notify_remaining <events-json> <from-index> <since> — how many events
-# from the index on would be sent (the `pending` count of a stopped epic).
+# _epic_notify_final_kinds <ends-on-close: true|false> — the log kinds that end
+# an epic, as a JSON array. The one list both the send loop and the pending
+# count read (single-rule); which applies is epic_ends_on_close's answer.
+_epic_notify_final_kinds() {
+  if [ "$1" = "true" ]; then
+    printf '["valvonta_sulje_epic"]'
+  else
+    printf '["epic_valmis","valvonta_sulje_epic"]'
+  fi
+}
+
+# _epic_notify_remaining <events-json> <from-index> <since> <final-kinds-json>
+# — how many events from the index on would be sent (the `pending` count of a
+# stopped epic).
 _epic_notify_remaining() {
-  jq --argjson i "$2" --arg since "$3" '
+  jq --argjson i "$2" --arg since "$3" --argjson finals "$4" '
     [.[$i:][] | select((.ts // "") >= $since
-       and (.luokka == "huomio" or (.laji | IN("epic_valmis", "valvonta_sulje_epic"))))]
+       and (.luokka == "huomio" or (.laji as $l | $finals | index([$l]) != null)))]
     | length' <<<"$1" 2>/dev/null || printf '1'
 }
 
@@ -154,7 +173,7 @@ _epic_notify_write_status() {
 # returns 0. Never calls gh.
 epic_notify_tick() {
   local stamp dir sf prev_since since tb tmo f base cursor_f cursor seq final
-  local or n absent events count i ev laji luokka payload rc
+  local or n absent events count i ev laji luokka payload rc finals
   local sent=0 pending=0 err="" seen=" " budget="$_EPIC_NOTIFY_MAX_SENDS" stop
   stamp="$(date -u +%FT%TZ)"
   dir="$(epic_log_dir)"
@@ -200,6 +219,12 @@ epic_notify_tick() {
     fi
     [ "$(_epic_log_base "$or" "$n" 2>/dev/null)" = "$base" ] || continue
 
+    if epic_ends_on_close "$or" "$n"; then
+      finals="$(_epic_notify_final_kinds true)"
+    else
+      finals="$(_epic_notify_final_kinds false)"
+    fi
+
     cursor_f="$(_epic_notify_cursor_path "$base.jsonl")"
     if [ ! -f "$cursor_f" ]; then
       # First sight: an epic already gone ends here without a notification.
@@ -231,14 +256,14 @@ epic_notify_tick() {
         if jq -e --arg since "$since" '(.ts // "") < $since' >/dev/null 2>&1 <<<"$ev"; then
           :  # logged before notifications were enabled: baseline, not sent
         elif [ "$final" = "false" ] \
-             && { [ "$laji" = "epic_valmis" ] || [ "$laji" = "valvonta_sulje_epic" ]; }; then
+             && jq -e --arg l "$laji" 'index([$l]) != null' >/dev/null 2>&1 <<<"$finals"; then
           payload="$(_epic_notify_payload "$ev" loppu)"
         elif [ "$luokka" = "huomio" ]; then
           payload="$(_epic_notify_payload "$ev" huomio)"
         fi
         if [ -n "$payload" ]; then
           if [ "$budget" -le 0 ]; then
-            pending=$((pending + $(_epic_notify_remaining "$events" "$((i - 1))" "$since"))); stop=1; break
+            pending=$((pending + $(_epic_notify_remaining "$events" "$((i - 1))" "$since" "$finals"))); stop=1; break
           fi
           budget=$((budget - 1))
           _epic_notify_send "$tb" "$tmo" "$payload"; rc=$?
@@ -247,7 +272,7 @@ epic_notify_tick() {
               124|137) err="send timed out (${tmo} s) for $or#$n seq $(jq -r '.seq' <<<"$ev")" ;;
               *) err="send failed (rc $rc) for $or#$n seq $(jq -r '.seq' <<<"$ev")" ;;
             esac
-            pending=$((pending + $(_epic_notify_remaining "$events" "$((i - 1))" "$since"))); stop=1; break
+            pending=$((pending + $(_epic_notify_remaining "$events" "$((i - 1))" "$since" "$finals"))); stop=1; break
           fi
           sent=$((sent + 1))
           if jq -e '.tyyppi == "loppu"' >/dev/null 2>&1 <<<"$payload"; then final="true"; fi
