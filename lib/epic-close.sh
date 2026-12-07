@@ -41,6 +41,7 @@
 
 _EPIC_CLOSE_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 declare -F epic_write_add_child >/dev/null 2>&1 || . "$_EPIC_CLOSE_LIB_DIR/epic-write.sh"
+declare -F epic_auto_close_env_enabled >/dev/null 2>&1 || . "$_EPIC_CLOSE_LIB_DIR/epic-log.sh"
 
 # The opt-out label on an epic, and the label a follow-up issue carries.
 EPIC_KEEP_OPEN_LABEL="epic-keep-open"
@@ -60,18 +61,12 @@ epic_all_closed_marker() {
 }
 
 # epic_auto_close_enabled [<epic-json-file>] — rc 0 when the automatic close is
-# on. RUN_ISSUES_EPIC_AUTO_CLOSE wins when set (non-empty); otherwise the
-# transitional alias RUN_ISSUES_EPIC_AUTO_CLOSE_ON_MET; otherwise ON. Only the
-# value 0 turns it off. Read at call time (CLAUDE.md §5.5). With an epic JSON,
-# the epic's epic-keep-open label turns it off too.
+# on: the machine setting (epic_auto_close_env_enabled, lib/epic-log.sh — the
+# same reading the final notification's epic_ends_on_close uses). With an epic
+# JSON, the epic's epic-keep-open label turns it off too.
 epic_auto_close_enabled() {
-  local f="${1:-}" v=1
-  if [ -n "${RUN_ISSUES_EPIC_AUTO_CLOSE:-}" ]; then
-    v="$RUN_ISSUES_EPIC_AUTO_CLOSE"
-  elif [ -n "${RUN_ISSUES_EPIC_AUTO_CLOSE_ON_MET:-}" ]; then
-    v="$RUN_ISSUES_EPIC_AUTO_CLOSE_ON_MET"
-  fi
-  [ "$v" != "0" ] || return 1
+  local f="${1:-}"
+  epic_auto_close_env_enabled || return 1
   if [ -n "$f" ] && _epic_labels_have "$f" "$EPIC_KEEP_OPEN_LABEL"; then
     return 1
   fi

@@ -735,16 +735,20 @@ sitä kenellekään. Ilmoituskuluttaja tekee sen: kun koneen `poller.env` nimeä
 - **Mitä lähtee.** Jokainen uusi `huomio`-luokan tapahtuma, kirjoittajasta riippumatta (poller,
   `epic-review.sh`, tulevat kirjoittajat), sekä **yksi** loppuilmoitus. Valinta tehdään
   luokasta, joten uusi `huomio`-laji kulkee läpi ilman muutosta.
-- **Mikä on epicin loppu (#544).** Valvomattoman epicin sulkee ihminen, joten sen loppu on
-  `epic_valmis` (kaikki lapset kiinni). Valvotun epicin sulkee valvonta hyväksytyn
-  loppukatselmuksen jälkeen, joten sen loppu on sulku: `valvonta_sulje_epic` tai lokin
-  tilatiedoston `absent: true` (epic todettu suljetuksi tai labelittomaksi). Valvotun epicin
-  `epic_valmis` ei lähetä mitään; jos katselmus päättyy löydöksiin, sen `huomio` kertoo siitä.
-  Sulku (`valvonta_sulje_epic` tai `absent`) päättää kummankin tyypin epicin, ja `final_sent`
-  pitää loppuilmoituksia tasan yhden. Sääntö on yksi funktio, `epic_ends_on_close`
-  (`lib/epic-log.sh`): valvottu = valvontatiedosto on olemassa, mikä säilyy labelin poistuttua.
-  Samaa funktiota käyttää raportin jonotus (§4.7), joten ilmoitus ja raportti eivät voi olla eri
-  mieltä epicin lopusta.
+- **Mikä on epicin loppu (#544, #546).** Loppu riippuu siitä, kuka epicin sulkee. Kun epicin
+  sulkee ihminen (valvomaton epic ja automaattinen sulku pois, `RUN_ISSUES_EPIC_AUTO_CLOSE=0`),
+  loppu on `epic_valmis` (kaikki lapset kiinni). Kun sen sulkee valvonta hyväksytyn
+  loppukatselmuksen jälkeen tai runnerin automaattinen sulku (oletus), loppu on sulku:
+  `valvonta_sulje_epic`, `epic_automaattisulku` tai lokin tilatiedoston `absent: true` (epic
+  todettu suljetuksi tai labelittomaksi). Silloin `epic_valmis` ei lähetä mitään, koska
+  katselmuksen löydökset muuttuvat sen jälkeen uusiksi lapsiksi; löydökset ja jatkoissue kertovat
+  itsestään `huomio`na. Sulku päättää kummankin tyypin epicin, ja `final_sent` pitää
+  loppuilmoituksia tasan yhden. Sääntö on yksi funktio, `epic_ends_on_close` (`lib/epic-log.sh`):
+  valvottu (`epic_is_supervised`: valvontatiedosto on olemassa, mikä säilyy labelin poistuttua)
+  tai automaattinen sulku päällä (`epic_auto_close_env_enabled`, sama asetuksen luenta kuin
+  sulkusäännöllä). `epic-keep-open`-labelin epic päättyy automaattisen sulun ollessa päällä
+  sulkuunsa, koska label ei näy lokissa eikä ilmoittaja kutsu gh:ta. Raportin jonotus (§4.7)
+  käyttää `epic_is_supervised`-ehtoa: raportti kirjoitetaan vain valvotusta epicistä.
 - **Mitä komento saa.** Yhden JSON-olion stdinissä: epic, tapahtuma, mitä ihmiseltä tarvitaan ja
   suora linkki (lapsen issue, PR tai epic). Vastaus annetaan GitHubissa, kuten ajon kysymykseen
   nytkin; uutta vastauskanavaa ei ole. Kanava on konfiguraatiota, ei paketin sisältöä.

@@ -100,19 +100,52 @@ epic_supervise_state_path() {
   printf '%s.supervise.json' "$b"
 }
 
-# epic_ends_on_close <owner/repo> <epic> — rc 0 when the epic's end is its
-# closure, rc 1 when its end is `epic_valmis` (every child closed). THE one rule
-# (single-rule, issue #544) for what ends an epic, used by the final
-# notification (lib/epic-notify.sh), the report queue (_epic_log_mark_closed)
-# and the supervision after-phase. A supervised epic is closed by the
-# supervision after an approved final review, so its end is the closure; an
-# unsupervised epic is closed by a human, so its end is `epic_valmis`.
-# "Supervised" = the supervision state file exists: it outlives the label and
-# a snapshot read failure, so an epic is never re-classified mid-life.
-epic_ends_on_close() {
+# epic_is_supervised <owner/repo> <epic> — rc 0 when the epic has been
+# supervised: the supervision state file exists. It outlives the label and a
+# snapshot read failure, so an epic is never re-classified mid-life. Used by
+# the report queue (_epic_log_mark_closed, epic_report_is_supervised) and the
+# supervision after-phase, and by epic_ends_on_close.
+epic_is_supervised() {
   local sp
   sp="$(epic_supervise_state_path "$1" "$2")" || return 1
   [ -f "$sp" ]
+}
+
+# epic_auto_close_env_enabled — rc 0 when the automatic close of a complete
+# epic (issue #546, lib/epic-close.sh) is on for this machine.
+# RUN_ISSUES_EPIC_AUTO_CLOSE wins when set (non-empty); otherwise the
+# transitional alias RUN_ISSUES_EPIC_AUTO_CLOSE_ON_MET; otherwise ON. Only the
+# value 0 turns it off. Read at call time (CLAUDE.md §5.5). THE one reading of
+# the setting (single-rule): epic_auto_close_enabled adds the per-epic
+# epic-keep-open label on top of it; epic_ends_on_close reads it here because
+# the notifier never calls gh.
+epic_auto_close_env_enabled() {
+  local v=1
+  if [ -n "${RUN_ISSUES_EPIC_AUTO_CLOSE:-}" ]; then
+    v="$RUN_ISSUES_EPIC_AUTO_CLOSE"
+  elif [ -n "${RUN_ISSUES_EPIC_AUTO_CLOSE_ON_MET:-}" ]; then
+    v="$RUN_ISSUES_EPIC_AUTO_CLOSE_ON_MET"
+  fi
+  [ "$v" != "0" ]
+}
+
+# epic_ends_on_close <owner/repo> <epic> — rc 0 when the epic's end is its
+# closure, rc 1 when its end is `epic_valmis` (every child closed). THE one rule
+# (single-rule, issues #544 and #546) for what ends an epic, used by the final
+# notification (lib/epic-notify.sh). The end is the closure when something
+# other than a human closes the epic after `epic_valmis`:
+#   - a supervised epic (epic_is_supervised) is closed by the supervision after
+#     an approved final review;
+#   - with the automatic close on (epic_auto_close_env_enabled, the default) a
+#     complete epic is closed by the runner — and a review's findings become new
+#     children AFTER `epic_valmis`, so `epic_valmis` is not the end.
+# Only with the automatic close off is an unsupervised epic closed by a human,
+# so its end is `epic_valmis`. An epic carrying epic-keep-open under an enabled
+# automatic close ends on its (human) closure: the label is not in the log and
+# the notifier never calls gh.
+epic_ends_on_close() {
+  epic_is_supervised "$1" "$2" && return 0
+  epic_auto_close_env_enabled
 }
 
 # epic_log_path <owner/repo> <epic> — the epic's JSONL event log.
@@ -564,7 +597,7 @@ _epic_log_timeout_bin() {
 _epic_log_supervise() {
   local or="$1" n="$2" snap="${3:-null}" tb="$4"
   if [ "$snap" = "null" ] || ! jq -e '.supervised == true' >/dev/null 2>&1 <<<"$snap"; then
-    epic_ends_on_close "$or" "$n" || return 0
+    epic_is_supervised "$or" "$n" || return 0
   fi
   if ! declare -F epic_supervise_after >/dev/null 2>&1; then
     # shellcheck source=lib/epic-supervise.sh
@@ -583,14 +616,14 @@ _epic_log_report_lib() {
 
 # _epic_log_mark_closed <owner/repo> <epic> <state-file> <closed-at|"">
 # GitHub confirmed the epic CLOSED: mark it absent + closed. A supervised epic
-# (epic_ends_on_close: its end is the closure; the supervision state file
-# outlives the label) is also queued for its report (`report: "pending"`); an
+# (epic_is_supervised: the supervision state file exists, which outlives the
+# label) is also queued for its report (`report: "pending"`); an
 # unsupervised one never is. closed_at falls back to now when GitHub gave none.
 _epic_log_mark_closed() {
   local or="$1" n="$2" sf="$3" closed_at="$4" patch
   [ -n "$closed_at" ] || closed_at="$(date -u +%FT%TZ)"
   patch='{"absent": true, "closed": true}'
-  if epic_ends_on_close "$or" "$n"; then
+  if epic_is_supervised "$or" "$n"; then
     patch="$(jq -nc --arg c "$closed_at" '{absent: true, closed: true, closed_at: $c, report: "pending"}')"
   fi
   _epic_log_write_state "$sf" "$(jq -c --argjson p "$patch" '. + $p' "$sf")" || true

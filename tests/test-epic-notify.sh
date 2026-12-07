@@ -33,6 +33,10 @@
 #      is a seq cursor, not a timestamp); a later completion sends ONE loppu;
 #      an epic first logged after the baseline is sent from its first event;
 #      re-enabling starts a new baseline
+#   O  automatic close on (the default, #546): an unsupervised epic's
+#      epic_valmis sends nothing; findings converted to children and a new
+#      round send nothing final; ONE final from epic_automaattisulku (+ absent);
+#      H and N2 pin RUN_ISSUES_EPIC_AUTO_CLOSE=0 (a human closes the epic)
 #
 # Plain bash, no network. Run: bash tests/test-epic-notify.sh
 
@@ -188,16 +192,20 @@ reset; mark_present; baseline; ev merge_odottaa huomio 6; tick
 check "G merge_odottaa links the PR" "$(jq -r .linkki "$SENT")" "https://github.com/o/r2/pull/7"
 
 # --- H: valmis then closure = one final ---------------------------------------
+# A human closes the epic: the automatic close (#546) is off.
+export RUN_ISSUES_EPIC_AUTO_CLOSE=0
 reset
 mark_present
 baseline
 ev epic_valmis eteneminen
 tick
+check "H human close: epic_valmis is the final" "$(jq -r '.tyyppi + " " + .tapahtuma.laji' "$SENT")" "loppu epic_valmis"
 mark_absent
 tick
 tick
 check "H one final notification" "$(sent_count)" "1"
 check "H final is tyyppi loppu" "$(jq -r '.tyyppi + " " + .ilmoitus_id' "$SENT")" "loppu o/r#100:loppu"
+unset RUN_ISSUES_EPIC_AUTO_CLOSE
 
 # --- I: closure without valmis; first sight absent ----------------------------
 reset
@@ -351,7 +359,9 @@ tick
 check "N1 a second tick sends nothing either" "$(sent_count)" "0"
 check "N1 enabled_since stored" "$( [ "$(status_field enabled_since)" != null ] && echo y)" "y"
 
-# A child closes after the first tick: one epic_valmis, one loppu.
+# A child closes after the first tick: one epic_valmis, one loppu (a human
+# closes the epic: the automatic close is off).
+export RUN_ISSUES_EPIC_AUTO_CLOSE=0
 reset
 status_doc 100 open closed
 log_tick
@@ -363,6 +373,7 @@ tick
 check "N2 completion after the baseline: one epic_valmis" "$(valmis_lines)" "1"
 check "N2 one loppu notification" \
   "$(jq -r 'select(.tyyppi == "loppu") | .tapahtuma.laji' "$SENT" 2>/dev/null)" "epic_valmis"
+unset RUN_ISSUES_EPIC_AUTO_CLOSE
 
 # An epic first logged after the baseline: its first huomio is sent.
 reset
@@ -384,6 +395,37 @@ check "N4 re-enable: logged while disabled not sent" "$(sent_count)" "0"
 ev ajo_kysyy huomio 6
 tick
 check "N4 after re-enable: the next event is sent" "$(sent_count)" "1"
+
+# --- O: the runner's automatic close ends an unsupervised epic (#546) -------
+# Default (RUN_ISSUES_EPIC_AUTO_CLOSE unset = on): epic_valmis is not the end,
+# findings become children after it, and the ONE final is epic_automaattisulku.
+reset
+mark_present
+baseline
+ev epic_valmis eteneminen
+tick
+check "O auto-close: epic_valmis sends nothing" "$(sent_count)" "0"
+check "O auto-close: final_sent stays false" "$(cursor_final)" "false"
+ev epic_loydokset_lapsiksi eteneminen
+ev lapsi_suljettu eteneminen 7
+ev epic_valmis eteneminen
+tick
+check "O findings round: still no final" "$(sent_count)" "0"
+ev epic_jatkoissue huomio
+ev epic_automaattisulku eteneminen
+tick
+mark_absent
+tick
+tick
+check "O the follow-up issue is one huomio" "$(jq -s -r '[.[] | select(.tyyppi == "huomio")] | length' "$SENT")" "1"
+check "O one final" "$(loppu_count)" "1"
+check "O the final is the automatic close" \
+  "$(jq -s -r '[.[] | select(.tyyppi == "loppu")][0] | .tapahtuma.laji' "$SENT")" "epic_automaattisulku"
+# RUN_ISSUES_EPIC_AUTO_CLOSE=0 restores epic_valmis as the end (H, N2).
+check "O ends_on_close: default on" "$(epic_ends_on_close o/r 999 && echo close || echo valmis)" "close"
+check "O ends_on_close: =0 off" "$(RUN_ISSUES_EPIC_AUTO_CLOSE=0 epic_ends_on_close o/r 999 && echo close || echo valmis)" "valmis"
+check "O ends_on_close: alias =0 off" \
+  "$(RUN_ISSUES_EPIC_AUTO_CLOSE_ON_MET=0 epic_ends_on_close o/r 999 && echo close || echo valmis)" "valmis"
 
 if [ "$FAIL" -ne 0 ]; then
   echo "test-epic-notify: FAILED"
