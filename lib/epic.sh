@@ -412,7 +412,7 @@ epic_process_one() {
   epic_json=$(mktemp -t epic-json.XXXXXX)
   # shellcheck disable=SC2064
   trap "rm -f '$epic_json'" RETURN
-  if ! fetch_issue_json "$repo" "$epic" "$owner_repo" "$remote" > "$epic_json" 2>/dev/null; then
+  if ! epic_fetch_json "$repo" "$epic" "$owner_repo" "$remote" > "$epic_json" 2>/dev/null; then
     _epic_log "epic #$epic: could not fetch epic issue — skipping this tick"
     return 0
   fi

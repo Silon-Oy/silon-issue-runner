@@ -117,6 +117,8 @@ exit 1
 EOF
 chmod +x "$WORK/bin/gh"
 export PATH="$WORK/bin:$PATH"
+# The runner's own gh identity: its review comments carry findings blocks.
+export GH_PERM_runner=write
 
 export CLEANUP_CALLS="$WORK/cleanup-calls"
 cat > "$WORK/bin/cleanup-stub" <<'EOF'
@@ -156,12 +158,14 @@ fp_of() {
 }
 # review <labels-csv> [<round> <result> <ref>...] — the epic as `gh issue view`
 # returns it: labels plus, when a round is given, its review marker for the
-# child set <ref>... . No round = no review marker.
+# child set <ref>... . No round = no review marker. The review comment is the
+# runner's own (author `runner`, write access), so epic_fetch_json keeps its
+# findings block (#343 comment trust).
 review() {
   local labels="epic${1:+,$1}" c='[]'
   if [ "$#" -ge 3 ]; then
     local r="$2" res="$3"; shift 3
-    c="$(jq -nc --arg b "<!-- run-issues:epic-review round=$r result=$res children=$(fp_of "$@") -->" '[{body: $b}]')"
+    c="$(jq -nc --arg b "<!-- run-issues:epic-review round=$r result=$res children=$(fp_of "$@") -->" '[{body: $b, author: {login: "runner"}}]')"
   fi
   GH_EPIC_VIEW_JSON="$(jq -nc --arg l "$labels" --argjson c "$c" \
     '{title: "E", body: "", state: "OPEN", author: {login: "alice"},

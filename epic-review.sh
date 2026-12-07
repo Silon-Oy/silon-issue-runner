@@ -179,7 +179,7 @@ EPIC_JSON="$WORK_DIR/epic.json"
 # ======================================================================
 
 # --- 1. the epic exists, is open and carries the `epic` label ---
-if ! fetch_issue_json "$REPO_ROOT" "$EPIC" "$OWNER_REPO" "$REMOTE_EFF" > "$EPIC_JSON" 2>/dev/null \
+if ! epic_fetch_json "$REPO_ROOT" "$EPIC" "$OWNER_REPO" "$REMOTE_EFF" > "$EPIC_JSON" 2>/dev/null \
    || [ ! -s "$EPIC_JSON" ]; then
   echo "epic-review: epic issue #$EPIC not found or not accessible in $REPO_ROOT" >&2
   exit 2
@@ -457,7 +457,7 @@ if _epic_post_attention "$REPO_ROOT" "$EPIC" "$OWNER_REPO" "$REMOTE_EFF" "$BODY_
   # met the criteria for this child set and epic-attention is not on the epic.
   # The poller's epic pass and the supervision's sulje_epic ask the same rule.
   GATE_JSON="$WORK_DIR/epic-after.json"
-  if fetch_issue_json "$REPO_ROOT" "$EPIC" "$OWNER_REPO" "$REMOTE_EFF" > "$GATE_JSON" 2>/dev/null \
+  if epic_fetch_json "$REPO_ROOT" "$EPIC" "$OWNER_REPO" "$REMOTE_EFF" > "$GATE_JSON" 2>/dev/null \
      && [ -s "$GATE_JSON" ]; then
     DEC="$(epic_auto_close_decision "$GATE_JSON" "$CHILDREN_FP" 0 1)"
   else

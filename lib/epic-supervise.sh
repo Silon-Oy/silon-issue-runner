@@ -595,7 +595,7 @@ _epic_supervise_close_epic() {
       set +e
       f="$(mktemp "${TMPDIR:-/tmp}/epic-close.XXXXXX")" || exit 1
       # Only condition b reads the epic: its findings go to the follow-up.
-      if [ "$4" = "b" ] && { ! fetch_issue_json "${TMPDIR:-/tmp}" "$3" "$2" origin > "$f" 2>/dev/null || [ ! -s "$f" ]; }; then
+      if [ "$4" = "b" ] && { ! epic_fetch_json "${TMPDIR:-/tmp}" "$3" "$2" origin > "$f" 2>/dev/null || [ ! -s "$f" ]; }; then
         rm -f "$f"; echo "epicin luku epäonnistui"; exit 1
       fi
       epic_auto_close_close "${TMPDIR:-/tmp}" "$3" "$2" origin "$f" "$4" "$5" "$6" "$7" 2>/dev/null
@@ -636,7 +636,7 @@ _epic_supervise_close_env() {
 # keeps the #527 gate's state (missing / findings / stale / held / capped) for
 # the waiting line. The child-set fingerprint is
 # hashed from the log's children with epic_review_fp_from_refs (the review's own
-# core), and the epic is read from GitHub with fetch_issue_json — both in a
+# core), and the epic is read from GitHub with epic_fetch_json — both in a
 # child bash (lib/epic.sh sets -euo pipefail), bounded by the timeout. Any
 # failure is {state: "unreadable"}: no close (fail-closed).
 _epic_supervise_close_gate() {
@@ -649,7 +649,7 @@ _epic_supervise_close_gate() {
         fp="$(epic_review_fp_from_refs)"
         e="-"; w="-"
         f="$(mktemp "${TMPDIR:-/tmp}/epic-gate.XXXXXX")" || exit 1
-        if fetch_issue_json "${TMPDIR:-/tmp}" "$3" "$2" origin > "$f" 2>/dev/null && [ -s "$f" ]; then
+        if epic_fetch_json "${TMPDIR:-/tmp}" "$3" "$2" origin > "$f" 2>/dev/null && [ -s "$f" ]; then
           dec="$(epic_auto_close_decision "$f" "$fp" 0)"
           case "$dec" in
             "close "*) read -r _k e r w <<<"$dec"; st="ready $r"; [ -n "$w" ] || w="-" ;;

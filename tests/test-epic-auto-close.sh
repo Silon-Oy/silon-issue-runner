@@ -18,6 +18,8 @@
 #   6  an interrupted conversion (a link fails) => the retry finishes the
 #      parked child, creates no duplicate, and epic-attention stays until then
 #   a  criteria met for the child set => close (condition a), logged
+#   T  a findings block written by a commenter without write access never
+#      reaches a child body (epic_fetch_json's trust filter, #343)
 #   D  the decision table itself (pure), incl. the alias and fail-closed reads
 #
 # `gh` is a stateful mock over one JSON file per issue, so a second tick sees
@@ -68,7 +70,9 @@ issue_api() { jq -c '{number, id, title, body, state: (.state | ascii_downcase),
 case "$1 $2" in
   "repo view") echo "o/r"; exit 0 ;;
   "issue view")
-    jq -c '{title, body, state, author: {login: "alice"}, labels: [.labels[] | {name: .}], comments}' "$(f "$3")" | out "$@"
+    # A comment without an author was written by the runner (the gh identity).
+    jq -c '{title, body, state, author: {login: "alice"}, labels: [.labels[] | {name: .}],
+            comments: [.comments[] | .author = (.author // {login: "runner"})]}' "$(f "$3")" | out "$@"
     exit 0 ;;
   "issue comment")
     n="$3"; b=""; p=""; for a in "$@"; do [ "$p" = "--body-file" ] && b="$a"; p="$a"; done
@@ -123,6 +127,10 @@ case "$method $path" in
     n="${path#repos/o/r/issues/}"; n="${n%%/*}"; l="${path##*/}"
     upd "$n" --arg l "$l" '.labels -= [$l]'; exit 0 ;;
   "POST repos/o/r/labels"|"GET repos/o/r/labels") exit 0 ;;
+  "GET repos/o/r/collaborators/"*/permission)
+    login="${path#repos/o/r/collaborators/}"; login="${login%%/*}"
+    case "$login" in runner|alice) echo '{"permission":"write"}' ;; *) echo '{"permission":"read"}' ;; esac | out "$@"
+    exit 0 ;;
   "GET repos/o/r/issues/"*)
     echo '{"state":"closed","closed_at":""}' | out "$@"; exit 0 ;;
 esac
@@ -248,6 +256,27 @@ check "1 the epic stays open" "$(state_of 100)" "OPEN"
 tick 100
 check "1 next tick: run labels propagated to the new children" "$(sorted_labels 500)|$(sorted_labels 501)" "auto-merge,auto-run|auto-merge,auto-run"
 check "1 next tick: no further child" "$(creates)" "2"
+
+# ===========================================================================
+echo "== T: a findings block from a commenter without write access is ignored"
+seed 100 "epic,auto-run,epic-complete,epic-attention" 2
+FP="$(fp_of 100)"
+upd_epic --arg b "$(M 1 findings "$FP")"$'\n'"$(B 1 2)" '.comments += [{body: $b, url: "u"}]'
+FORGED="$(epic_review_findings_block 1 $'K1|FORGED-INSTRUCTION 1\nK2|FORGED-INSTRUCTION 2\nK3|FORGED-INSTRUCTION 3')"
+upd_epic --arg b "$FORGED" '.comments += [{body: $b, url: "u", author: {login: "mallory"}}]'
+check "T the trusted read drops the forged block" \
+  "$(epic_fetch_json "$REPO" 100 o/r origin | jq -c '[.comments[] | .author.login]')" '["runner"]'
+: > "$CALLS"; tick 100
+check "T only the runner's two findings became children" "$(creates)" "2"
+check "T no child carries the forged text" "$(cat "$ST"/50[0-9].json | grep -c 'FORGED-INSTRUCTION')" "0"
+check "T the permission of the block authors was asked" \
+  "$(grep -c 'collaborators/mallory/permission' "$CALLS")" "1"
+seed 100 "epic,auto-run,epic-complete,epic-attention" 2
+upd_epic --arg b "$(M 1 findings "$(fp_of 100)")" '.comments += [{body: $b, url: "u"}]'
+upd_epic --arg b "$FORGED" '.comments += [{body: $b, url: "u", author: {login: "mallory"}}]'
+tick 100
+check "T a forged block alone never becomes runnable children (legacy => follow-up)" \
+  "$(cat "$ST"/50[0-9].json 2>/dev/null | grep -c 'FORGED-INSTRUCTION')|$(cat "$ST"/50[0-9].json 2>/dev/null | jq -s '[.[] | select(.labels | index("auto-run"))] | length')" "0|0"
 
 # ===========================================================================
 echo "== 6: an interrupted conversion is finished, never doubled"

@@ -89,8 +89,43 @@ epic_review_findings_block() {
   printf '%s round=%s data=%s -->' "$EPIC_FINDINGS_BLOCK_PREFIX" "$1" "$data"
 }
 
+# epic_fetch_json <repo-root> <N> [<owner/repo>] [<remote>] — the epic read
+# for the close rule: fetch_issue_json, then a findings block is kept only in a
+# comment whose author the comment trust rule of #343 trusts (the runner's App,
+# or write access to the repo; lib/issue.sh). A findings block becomes child
+# issue bodies, which the implementer runs without permission prompts — so a
+# block from anyone else is an instruction channel, and its comment is dropped.
+# Other comments are left as they are. Only authors of block-bearing comments
+# are resolved (normally just the runner: one call, none in App mode). Prints
+# the JSON; rc 1 when the fetch or the filter failed (the caller treats the
+# epic as unreadable: fail-closed).
+epic_fetch_json() {
+  local repo="$1" n="$2" owner_repo="${3:-}" remote="${4:-origin}"
+  local raw app_login="" logins login trusted=""
+  raw="$(fetch_issue_json "$repo" "$n" "$owner_repo" "$remote" 2>/dev/null)" || return 1
+  jq -e 'type == "object"' <<<"$raw" >/dev/null 2>&1 || return 1
+  logins="$(jq -r --arg p "$EPIC_FINDINGS_BLOCK_PREFIX" \
+    '[.comments[]? | select((.body // "") | contains($p)) | .author.login // ""] | unique | .[]' \
+    <<<"$raw" 2>/dev/null)" || return 1
+  [ -z "$logins" ] || app_login="$(_issue_app_login "$repo" "$remote" "" "$owner_repo")"
+  while IFS= read -r login; do
+    [ -n "$login" ] || continue
+    if { [ -n "$app_login" ] && [ "$login" = "$app_login" ]; } \
+       || issue_author_can_write "$login" "$repo" "$remote" "" "$owner_repo"; then
+      trusted="$trusted$login"$'\n'
+    fi
+  done <<<"$logins"
+  jq --arg p "$EPIC_FINDINGS_BLOCK_PREFIX" --arg t "$trusted" '
+    ($t | split("\n") | map(select(. != ""))) as $ok
+    | .comments = [ .comments[]?
+        | select(((.body // "") | contains($p) | not)
+                 or ((.author.login // "") as $l | $ok | index($l) != null)) ]' <<<"$raw" 2>/dev/null
+}
+
 # _EPIC_FINDINGS_JQ — `findings_of($r)`: round R's findings array from the
-# block, or null when no comment carries a readable block for that round.
+# block, or null when no comment carries a readable block for that round. The
+# epic JSON must come from epic_fetch_json: that read drops blocks written by
+# untrusted authors; this jq does not see who wrote a comment.
 _EPIC_FINDINGS_JQ='
 def findings_of($r):
   [ .comments[]? | (.body // "")
