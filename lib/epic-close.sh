@@ -50,6 +50,15 @@ EPIC_FOLLOWUP_LABEL="epic-followup"
 # [{i, crit, desc}], so a "-->" inside a finding cannot end the comment.
 EPIC_FINDINGS_BLOCK_PREFIX="<!-- run-issues:epic-findings"
 
+# epic_all_closed_marker <children-fp> — the marker that records "every child
+# of THIS child set was seen closed" (condition c's first tick). It is bound to
+# the child-set fingerprint, not to the sticky epic-complete label: a child
+# added after an earlier completion changes the fingerprint, so the close again
+# needs two ticks that both see the new set closed.
+epic_all_closed_marker() {
+  printf '<!-- run-issues:epic-all-closed fp=%s -->' "$1"
+}
+
 # epic_auto_close_enabled [<epic-json-file>] — rc 0 when the automatic close is
 # on. RUN_ISSUES_EPIC_AUTO_CLOSE wins when set (non-empty); otherwise the
 # transitional alias RUN_ISSUES_EPIC_AUTO_CLOSE_ON_MET; otherwise ON. Only the
@@ -114,9 +123,10 @@ epic_review_findings_read() {
 #                         `cap` (round R is at the cap), `legacy` (no findings
 #                         block: the round predates #546) or `noreview` (the
 #                         automatic review is off, so no round would follow)
-#   close c 0             the automatic review is off and every child was
-#                         closed on an earlier tick too (epic-complete was on
-#                         the epic before this tick)
+#   close c 0             the automatic review is off and every child of this
+#                         child set was closed on an earlier tick too (the
+#                         epic carries epic_all_closed_marker for <children-fp>,
+#                         written by an earlier tick)
 #   convert <R>           round R's findings are held, rounds are left: make
 #                         them children
 #   wait <state> <R>      nothing to do yet; <state> is the close gate's
@@ -146,7 +156,11 @@ epic_auto_close_decision() {
 
   if [ "$review_on" != "1" ]; then
     if [ "$res" = "findings" ] && [ "$held" = "1" ]; then echo "close b $lr noreview"; return 0; fi
-    if [ "$complete" = "1" ] && [ "$announced" != "1" ]; then echo "close c 0"; return 0; fi
+    if [ -n "$fp" ] && [ "$complete" = "1" ] && [ "$announced" != "1" ] \
+       && jq -e --arg m "$(epic_all_closed_marker "$fp")" \
+            'any(.comments[]?; (.body // "") | contains($m))' "$f" >/dev/null 2>&1; then
+      echo "close c 0"; return 0
+    fi
     echo "wait first_tick 0"; return 0
   fi
 

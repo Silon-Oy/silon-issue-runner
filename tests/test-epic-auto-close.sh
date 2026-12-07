@@ -205,9 +205,13 @@ check "D10 met for another set at the cap => wait capped (a human's)" \
   "$(RUN_ISSUES_EPIC_AUTO_REVIEW=1 RUN_ISSUES_EPIC_REVIEW_ROUNDS=1 dec bbbbbbbbbbbb)" "wait capped 1"
 dj "epic"
 check "D11 no review yet => wait missing" "$(RUN_ISSUES_EPIC_AUTO_REVIEW=1 dec)" "wait missing 0"
-dj "epic,epic-complete"
-check "D12 review off, complete since an earlier tick => close c" "$(dec aaaaaaaaaaaa 0)" "close c 0"
+dj "epic,epic-complete" "$(epic_all_closed_marker aaaaaaaaaaaa)"
+check "D12 review off, this child set closed on an earlier tick => close c" "$(dec aaaaaaaaaaaa 0)" "close c 0"
 check "D13 review off, announced this tick => wait" "$(dec aaaaaaaaaaaa 1)" "wait first_tick 0"
+check "D12b review off, the earlier tick saw another child set => wait" "$(dec bbbbbbbbbbbb 0)" "wait first_tick 0"
+check "D12c review off, unreadable child set => wait" "$(dec '' 0)" "wait first_tick 0"
+dj "epic,epic-complete"
+check "D12d review off, epic-complete alone (sticky label) => wait" "$(dec aaaaaaaaaaaa 0)" "wait first_tick 0"
 dj "epic"
 check "D14 review off, epic-complete not yet on the epic => wait" "$(dec aaaaaaaaaaaa 0)" "wait first_tick 0"
 dj "epic,epic-complete,epic-attention" "$(M 1 findings aaaaaaaaaaaa)"$'\n'"$(B 1 1)"
@@ -313,6 +317,16 @@ tick 100
 check "3 second tick: closed" "$(state_of 100)" "CLOSED"
 grep -q 'ehto c' "$ST/close-100" && pass "3 the close comment names condition c" || fail "3: $(cat "$ST/close-100" 2>/dev/null)"
 check "3 the close is logged" "$(evlog 100 | jq -r 'select(.laji == "epic_automaattisulku") | .tiedot.ehto')" "c"
+
+echo "== 3b: a child added after an earlier completion => two ticks again"
+seed 100 "epic,auto-run,epic-complete" 2
+upd_epic --arg b "$(epic_all_closed_marker stale0000000)" '.comments += [{body: $b, url: "u"}]'
+tick 100
+check "3b first tick on the new child set: not closed (epic-complete is sticky)" "$(state_of 100)" "OPEN"
+grep -q "$(epic_all_closed_marker "$(fp_of 100)")" "$ST/100.json" \
+  && pass "3b the new child set is recorded" || fail "3b no marker for the new child set"
+tick 100
+check "3b second tick: closed" "$(state_of 100)" "CLOSED"
 
 # ===========================================================================
 echo "== 4: opt-out => no close, no child, no issue"

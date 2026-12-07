@@ -495,12 +495,13 @@ EOF
   # 3. COMPLETION — every child closed, at least one child, announced once.
   if [ "$total" -gt 0 ] && [ "$closed" -eq "$total" ]; then
     local complete_marker="<!-- run-issues:epic-complete -->"
-    local announced_now=0
+    local announced_now=0 children_fp dec
+    children_fp="$(epic_review_children_fp "$children")"
     if _epic_labels_have "$epic_json" "epic-complete" \
        || _epic_issue_has_comment_marker "$epic_json" "$complete_marker"; then
       : # already announced — do not repeat
     else
-      _epic_announce_complete "$repo" "$epic" "$epic_title" "$children" "$owner_repo" "$remote" "$complete_marker" "$epic_labels_csv"
+      _epic_announce_complete "$repo" "$epic" "$epic_title" "$children" "$owner_repo" "$remote" "$complete_marker" "$epic_labels_csv" "$children_fp"
       announced_now=1
     fi
     # 4. AUTOMATIC CLOSE (issue #546, default on): the ONE close rule
@@ -509,10 +510,21 @@ EOF
     # not a close); a close is applied here unless the epic is supervised, whose
     # sulje_epic applies the same rule as the supervision's action. An epic
     # acted on this tick is not named for review.
-    local children_fp dec
-    children_fp="$(epic_review_children_fp "$children")"
     dec="$(epic_auto_close_decision "$epic_json" "$children_fp" "$announced_now")"
     case "$dec" in
+      "wait first_tick"*)
+        # Condition c's first tick for THIS child set: record it (the
+        # announcement carries it when it was posted this tick). The marker is
+        # bound to the child-set fingerprint, so a child added after an earlier
+        # completion needs two ticks again — epic-complete is never removed.
+        if [ "$announced_now" != "1" ] && [ -n "$children_fp" ] \
+           && [ "${RUN_ISSUES_EPIC_AUTO_REVIEW:-0}" != "1" ] \
+           && ! _epic_issue_has_comment_marker "$epic_json" "$(epic_all_closed_marker "$children_fp")"; then
+          comment_issue "$repo" "$epic" "$(epic_all_closed_marker "$children_fp")
+Epicin kaikki alaissueet ovat kiinni. Jos ne ovat yhä kiinni seuraavalla tarkistuksella, runner sulkee epicin." \
+            "$owner_repo" "$remote" >/dev/null 2>&1 || true
+          _epic_log "epic #$epic: every child closed for child set $children_fp — the close follows on the next tick"
+        fi ;;
       convert*)
         if epic_auto_close_apply "$repo" "$epic" "$owner_repo" "$remote" "$epic_json" "$dec"; then :; fi
         return 0 ;;
@@ -819,19 +831,21 @@ _epic_post_attention() {
   return "$rc"
 }
 
-# _epic_announce_complete <repo> <epic> <epic-title> <children-tsv> <owner/repo> <remote> <marker>
+# _epic_announce_complete <repo> <epic> <epic-title> <children-tsv> <owner/repo> <remote> <marker> [<epic-labels-csv>] [<children-fp>]
 # Post a one-time completion summary listing every child (and its PRs,
 # best-effort) and add the epic-complete label. Does NOT close the epic itself;
 # the text says what the automatic close (issue #546) will do next, or — when it
 # is off (setting, or epic-keep-open in <epic-labels-csv>) — that the close is a
 # human's.
 _epic_announce_complete() {
-  local repo="$1" epic="$2" epic_title="$3" children="$4" owner_repo="$5" remote="$6" marker="$7" elabels="${8:-}"
+  local repo="$1" epic="$2" epic_title="$3" children="$4" owner_repo="$5" remote="$6" marker="$7" elabels="${8:-}" fp="${9:-}"
   local body_file auto_close=0
   if epic_auto_close_enabled && ! _epic_csv_has "$elabels" "$EPIC_KEEP_OPEN_LABEL"; then auto_close=1; fi
   body_file=$(mktemp -t epic-done.XXXXXX)
   {
     echo "$marker"
+    # Condition c's first tick (issue #546): this child set was seen closed.
+    [ -z "$fp" ] || epic_all_closed_marker "$fp"; [ -z "$fp" ] || echo
     echo "## /run-issues — Epicin kaikki alaissueet valmiit"
     echo
     if [ "$auto_close" = "1" ] && [ "${RUN_ISSUES_EPIC_AUTO_REVIEW:-0}" = "1" ]; then
