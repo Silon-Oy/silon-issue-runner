@@ -89,6 +89,30 @@ _epic_log_base() {
   printf '%s/%s__%s__%s' "$(epic_log_dir)" "${or%%/*}" "${or#*/}" "$n"
 }
 
+# epic_supervise_state_path <owner/repo> <epic> — the supervision state file
+# (written by lib/epic-supervise.sh). Defined here so the readers that only ask
+# whether it exists need not load that module.
+epic_supervise_state_path() {
+  local b
+  b="$(_epic_log_base "$1" "$2")" || return 1
+  printf '%s.supervise.json' "$b"
+}
+
+# epic_ends_on_close <owner/repo> <epic> — rc 0 when the epic's end is its
+# closure, rc 1 when its end is `epic_valmis` (every child closed). THE one rule
+# (single-rule, issue #544) for what ends an epic, used by the final
+# notification (lib/epic-notify.sh), the report queue (_epic_log_mark_closed)
+# and the supervision after-phase. A supervised epic is closed by the
+# supervision after an approved final review, so its end is the closure; an
+# unsupervised epic is closed by a human, so its end is `epic_valmis`.
+# "Supervised" = the supervision state file exists: it outlives the label and
+# a snapshot read failure, so an epic is never re-classified mid-life.
+epic_ends_on_close() {
+  local sp
+  sp="$(epic_supervise_state_path "$1" "$2")" || return 1
+  [ -f "$sp" ]
+}
+
 # epic_log_path <owner/repo> <epic> — the epic's JSONL event log.
 epic_log_path() {
   local b
@@ -536,10 +560,9 @@ _epic_log_timeout_bin() {
 # never was (no supervision state file) returns here without loading the module
 # or touching a file — its behaviour is bit-for-bit the log's alone.
 _epic_log_supervise() {
-  local or="$1" n="$2" snap="${3:-null}" tb="$4" b
+  local or="$1" n="$2" snap="${3:-null}" tb="$4"
   if [ "$snap" = "null" ] || ! jq -e '.supervised == true' >/dev/null 2>&1 <<<"$snap"; then
-    b="$(_epic_log_base "$or" "$n")" || return 0
-    [ -f "$b.supervise.json" ] || return 0
+    epic_ends_on_close "$or" "$n" || return 0
   fi
   if ! declare -F epic_supervise_after >/dev/null 2>&1; then
     # shellcheck source=lib/epic-supervise.sh
@@ -558,14 +581,14 @@ _epic_log_report_lib() {
 
 # _epic_log_mark_closed <owner/repo> <epic> <state-file> <closed-at|"">
 # GitHub confirmed the epic CLOSED: mark it absent + closed. A supervised epic
-# (epic_report_is_supervised: its supervision state file exists, which outlives
-# the label) is also queued for its report (`report: "pending"`); an
+# (epic_ends_on_close: its end is the closure; the supervision state file
+# outlives the label) is also queued for its report (`report: "pending"`); an
 # unsupervised one never is. closed_at falls back to now when GitHub gave none.
 _epic_log_mark_closed() {
   local or="$1" n="$2" sf="$3" closed_at="$4" patch
   [ -n "$closed_at" ] || closed_at="$(date -u +%FT%TZ)"
   patch='{"absent": true, "closed": true}'
-  if _epic_log_report_lib && epic_report_is_supervised "$or" "$n"; then
+  if epic_ends_on_close "$or" "$n"; then
     patch="$(jq -nc --arg c "$closed_at" '{absent: true, closed: true, closed_at: $c, report: "pending"}')"
   fi
   _epic_log_write_state "$sf" "$(jq -c --argjson p "$patch" '. + $p' "$sf")" || true

@@ -67,7 +67,7 @@
 
 _EPIC_REPORT_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 declare -F epic_log_append >/dev/null 2>&1 || . "$_EPIC_REPORT_LIB_DIR/epic-log.sh"
-declare -F epic_supervise_state_path >/dev/null 2>&1 || . "$_EPIC_REPORT_LIB_DIR/epic-supervise.sh"
+declare -F epic_supervise_classes >/dev/null 2>&1 || . "$_EPIC_REPORT_LIB_DIR/epic-supervise.sh"
 if ! declare -F finding_issue_apply >/dev/null 2>&1; then
   # shellcheck source=lib/finding-issues.sh
   . "$_EPIC_REPORT_LIB_DIR/finding-issues.sh"
@@ -87,12 +87,10 @@ _epic_report_say() {
 }
 
 # epic_report_is_supervised <owner/repo> <epic> — rc 0 when the epic has been
-# supervised: its supervision state file exists. The file outlives the label, so
-# an epic whose label went before the close is still recognised.
+# supervised. Delegates to epic_ends_on_close (lib/epic-log.sh), the one rule
+# the final notification also uses (issue #544).
 epic_report_is_supervised() {
-  local sp
-  sp="$(epic_supervise_state_path "$1" "$2")" || return 1
-  [ -f "$sp" ]
+  epic_ends_on_close "$1" "$2"
 }
 
 # _EPIC_REPORT_METRICS_JQ — pure. Input: the epic log's lines (jq -s). Args
