@@ -1341,7 +1341,10 @@ _issue_app_login() {
 }
 
 # issue_author_can_write <login> <repo-root> <remote> <cache> [<owner/repo>]
-# rc 0 = trusted (write access), rc 1 = untrusted or unreadable (fail-closed).
+# rc 0 = trusted (write access), rc 1 = untrusted, rc 2 = unreadable (the
+# permission call failed). Callers that only ask "trusted?" treat any non-zero
+# as untrusted (fail-closed); a caller that must not mistake a transient failure
+# for a definite "no" (epic_fetch_json) tells 1 and 2 apart.
 issue_author_can_write() {
   local login="$1" repo="$2" remote="${3:-origin}" cache="${4:-}" owner_repo="${5:-}"
   # A GitHub login is alphanumerics and single hyphens. Anything else (a missing
@@ -1365,7 +1368,7 @@ issue_author_can_write() {
   perm=$(printf '%s' "$perm" | tr -d '[:space:]')
   if [ "$rc" -ne 0 ] || [ -z "$perm" ]; then
     _issue_trust_log "WARNING: write access of @$login unreadable (rc=$rc) — their comments are left out (fail-closed). If every human comment is dropped, check that the gh identity can read collaborator permissions."
-    return 1
+    return 2
   fi
   case "$perm" in
     admin|maintain|write)
