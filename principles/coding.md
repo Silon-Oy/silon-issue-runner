@@ -99,6 +99,15 @@ Jäsennä suunnitelmat vaiheina tai prioriteetteina, ei kestona.
 Koodi, koodikommentit ja commit-viestit kirjoitetaan **englanniksi**; commit-viesteissä
 käytetään conventional commits -muotoa silloin kun se sopii projektiin.
 
+**Koodiin kuuluvat kaikki tunnisteet:** pakettien, moduulien, tiedostojen, funktioiden,
+luokkien, muuttujien ja vakioiden nimet sekä tallennetut nimet, joihin koodi viittaa (kannan
+taulut ja kentät, tila- ja tyyppiarvot, API-polut ja -kentät, konfiguraation avaimet, lokien ja
+datatiedostojen kentät, komentorivin komennot). Kun kohdealueen sana on muulla kielellä,
+tunniste käyttää englanninkielistä vastinetta, ja alkuperäinen sana näkyy vain ihmiselle
+näytettävässä tekstissä käännöksenä. Jos projektilla on sanasto, käännös otetaan siitä, jotta
+sama käsite saa saman nimen kaikkialla. Kommentit voivat olla englanniksi, vaikka tunnisteet
+eivät olisi, joten tarkista tunnisteiden kieli erikseen.
+
 ## Ihmiselle näkyvän tekstin kieli
 
 Koodin kieli (yllä) on **siirrettävä insinöörikonventio**: se pätee samana jokaisessa
