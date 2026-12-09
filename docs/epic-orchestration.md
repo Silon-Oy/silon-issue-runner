@@ -494,6 +494,20 @@ lähde (epicin runko tai alaissueet) on kuvattu §1.1:ssä.
   puuttuu katselmus tai jolle uusintakierros tai kierroskaton huomio on aiheellinen, ja poller käynnistää `epic-review.sh`:n tmuxiin enintään kerran tikissä
   (`global_max_concurrent`- ja käyttörajaportin takana). Tikki ei odota agenttia, ja skripti
   lukee koneen env-tiedoston itse, koska poller ei lue sitä.
+- **PR-lähde (#503, #555).** Katselmus ja valmistumisyhteenveto lukevat lapsen toimittaneet
+  PR:t samasta funktiosta, `_epic_child_pr_refs`istä. Lähteitä on neljä, ja seuraavaa kysytään
+  vain, jos aiemmat antoivat tyhjän tuloksen suljetulle lapselle:
+  1. GitHubin linkki (`closedByPullRequestsReferences`).
+  2. Mergetty runner-PR, jonka haara kuuluu lapselle. Tieto luetaan yhdestä suljettujen
+     PR:ien REST-listauksesta, joka ulottuu 24 tuntia ennen lapsen sulkemista.
+  3. Saman listauksen mergetty PR, jonka kuvauksessa on sulkuavainsana ja viittaus lapseen
+     (`Closes #N` tai `owner/repo#N`, numero kokonaisena). Tämä löytää rebase-mergetyn
+     ihmisen PR:n, jota GitHub ei linkittänyt, eikä vaadi lisäkutsua.
+  4. Lapsen sulkeneen commitin mergetyt PR:t (`closed`-tapahtuman `commit_id` →
+     `commits/{sha}/pulls`). Lähde vaatii kaksi kutsua, joten se on viimeisenä.
+
+  Avoimelle lapselle ei käytetä varalähteitä. Epäonnistunut tai mahdollisesti katkennut luku
+  palauttaa rc 1 eikä koskaan tulosta "ei PR:ää", joten katselmus pysyy fail-closed.
 - **Suunnittele–sovella.** Epic olemassa, avoin, `epic`-label, lapsia ≥ 1, aineisto luettavissa
   ja agentilta tuomio — vasta sitten ensimmäinen kirjoitus. Yksikin kieltäytyminen ⇒ nolla
   muutosta. `--dry-run` ajaa agentin (raportti tarvitsee tuomion) muttei kirjoita mitään.

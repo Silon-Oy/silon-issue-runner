@@ -40,9 +40,14 @@ pass() { echo "PASS: $*"; }
 # files/<pr>              newline-separated filenames for PR <pr>
 # closed_at/<n>           presence => REST issues/<n> serves it closed at that time
 # pulls                   JSON array served by the closed-PR listing (issue #503)
-# fail/<kind>             presence => that read fails (sub_issues|graphql|files|pulls)
+# events/<n>              JSON array served by REST issues/<n>/events (issue #555)
+# commitpulls/<sha>       JSON array served by REST commits/<sha>/pulls (issue #555)
+# apilog                  every REST path the stub was asked, one per line
+# fail/<kind>             presence => that read fails
+#                         (sub_issues|graphql|files|pulls|events|commitpulls)
 STATE="$WORK/state"
-mkdir -p "$STATE/body" "$STATE/title" "$STATE/subissues" "$STATE/prs" "$STATE/files" "$STATE/fail" "$STATE/closed_at"
+mkdir -p "$STATE/body" "$STATE/title" "$STATE/subissues" "$STATE/prs" "$STATE/files" "$STATE/fail" "$STATE/closed_at" \
+  "$STATE/events" "$STATE/commitpulls"
 echo '[]' > "$STATE/pulls"
 
 BIN="$WORK/bin"; mkdir -p "$BIN"
@@ -78,7 +83,16 @@ case "\$1" in
         | jq -r "\${expr:-.}"
       exit 0
     fi
+    [ -n "\$path" ] && printf '%s\n' "\$path" >> "\$STATE/apilog"
     case "\$path" in
+      *"/issues/"*"/events"*)
+        [ -e "\$STATE/fail/events" ] && { echo "events boom" >&2; exit 1; }
+        n="\${path##*/issues/}"; n="\${n%%/*}"
+        if [ -f "\$STATE/events/\$n" ]; then cat "\$STATE/events/\$n"; else echo '[]'; fi ;;
+      *"/commits/"*"/pulls"*)
+        [ -e "\$STATE/fail/commitpulls" ] && { echo "commitpulls boom" >&2; exit 1; }
+        sha="\${path##*/commits/}"; sha="\${sha%%/*}"
+        if [ -f "\$STATE/commitpulls/\$sha" ]; then cat "\$STATE/commitpulls/\$sha"; else echo '[]'; fi ;;
       *"/sub_issues")
         [ -e "\$STATE/fail/sub_issues" ] && { echo "sub_issues boom" >&2; exit 1; }
         n="\${path##*/issues/}"; n="\${n%%/*}"
@@ -273,5 +287,78 @@ jq -n '[range(0;100) | {number:(1000+.), merged_at:"2026-12-02T00:00:00Z", updat
 bash -c '. "$1" && _epic_child_pr_refs "$2" 101 silon-oy/demo' _ "$REVIEW_LIB" "$REPO" >/dev/null 2>&1; rc=$?
 [ "$rc" -eq 1 ] && pass "e: truncated listing -> rc 1" || fail "e: truncated listing rc=$rc"
 echo '[]' > "$STATE/pulls"; rm -f "$STATE/closed_at/101"
+
+# --- (f) rebase-merged human PR: closing keyword / closing commit (#555) -------
+# GitHub kept no link and the head branch is a human's: the description's
+# `Closes #101` or the commit that closed the child must still find the PR.
+refs_of() { bash -c '. "$1" && _epic_child_pr_refs "$2" "$3" silon-oy/demo' _ "$REVIEW_LIB" "$REPO" "$1" 2>/dev/null; }
+seed_epic "$BODY_WITH"
+echo '[]' > "$STATE/prs/101"
+echo '2026-12-01T12:00:00Z' > "$STATE/closed_at/101"
+cat > "$STATE/pulls" <<'JSON'
+[
+ {"number":45,"merged_at":"2026-12-01T11:59:00Z","updated_at":"2026-12-01T12:00:00Z",
+  "head":{"ref":"feature/rebased"},"body":"Rebased work.\n\nCloses #101"},
+ {"number":46,"merged_at":"2026-12-01T11:00:00Z","updated_at":"2026-12-01T11:00:00Z",
+  "head":{"ref":"feature/other"},"body":"Closes #1010, mentions #101"},
+ {"number":47,"merged_at":null,"updated_at":"2026-12-01T10:00:00Z",
+  "head":{"ref":"feature/abandoned"},"body":"Closes #101"}
+]
+JSON
+printf 'lib/rebased.sh\n' > "$STATE/files/45"
+: > "$STATE/apilog"
+out=$(collect); rc=$?
+[ "$rc" -eq 0 ] && pass "f: rc 0" || fail "f: rc=$rc"
+printf '%s\n' "$out" | grep -qF -- '- #101 (closed) — First child — PR: #45' \
+  && pass "f: closing keyword finds the rebase-merged PR" || fail "f: PR missing: $(printf '%s\n' "$out" | grep '#101')"
+printf '%s\n' "$out" | grep -F -- '- #101 ' | grep -qF 'ei PR-viitteitä' \
+  && fail "f: child reported without a PR" || pass "f: no 'ei PR-viitteitä' for the child"
+printf '%s\n' "$out" | grep -qF -- '- `lib/rebased.sh` (#101)' \
+  && pass "f: the PR is in the reviewed PR set" || fail "f: PR's files missing from the surface"
+for n in 46 47; do
+  printf '%s\n' "$out" | grep -F -- '- #101 ' | grep -qF "#$n" \
+    && fail "f: PR #$n wrongly attributed" || pass "f: PR #$n not attributed (mention / #1010 / unmerged)"
+done
+check_no_commit_calls() {
+  [ "$(grep -cE '/events|/commits/' "$STATE/apilog")" -eq 0 ] \
+    && pass "f: $1 -> no events/commit calls" || fail "f: $1 asked events/commits: $(cat "$STATE/apilog")"
+}
+check_no_commit_calls "description match"
+# Only the closing commit finds it: no description reference.
+cat > "$STATE/pulls" <<'JSON'
+[{"number":46,"merged_at":"2026-12-01T11:00:00Z","updated_at":"2026-12-01T11:00:00Z",
+  "head":{"ref":"feature/other"},"body":"Mentions #101 without a keyword"}]
+JSON
+echo '[{"event":"closed","commit_id":"abc123","commit_url":"https://api.github.com/repos/silon-oy/demo/commits/abc123"}]' > "$STATE/events/101"
+echo '[{"number":48,"merged_at":"2026-12-01T11:59:00Z"},{"number":49,"merged_at":null}]' > "$STATE/commitpulls/abc123"
+got=$(refs_of 101); rc=$?
+[ "$rc" -eq 0 ] && [ "$got" = "#48" ] && pass "f: closing commit's merged PR found" || fail "f: commit source rc=$rc got=$got"
+grep -q '/commits/abc123/pulls' "$STATE/apilog" \
+  && pass "f: call log records the commit read (guards the no-call checks)" || fail "f: apilog misses commit read"
+# No source finds anything: a good empty read, rc 0.
+echo '[]' > "$STATE/commitpulls/abc123"
+got=$(refs_of 101); rc=$?
+[ "$rc" -eq 0 ] && [ -z "$got" ] && pass "f: nothing found -> rc 0, empty" || fail "f: empty rc=$rc got=$got"
+# A failing events or commit-PR read is a read error, never an empty answer.
+for k in events commitpulls; do
+  : > "$STATE/fail/$k"
+  got=$(refs_of 101); rc=$?
+  [ "$rc" -eq 1 ] && [ -z "$got" ] && pass "f: failing $k read -> rc 1" || fail "f: failing $k rc=$rc got=$got"
+  out=$(collect 2>/dev/null); rc=$?
+  [ "$rc" -ne 0 ] && [ -z "$out" ] && pass "f: review fail-closed on failing $k" || fail "f: review rc=$rc with failing $k"
+  rm -f "$STATE/fail/$k"
+done
+# Earlier sources answer => no new calls.
+: > "$STATE/apilog"
+echo '[{"number":41,"merged_at":"2026-12-01T11:59:00Z","updated_at":"2026-12-01T12:00:00Z","head":{"ref":"auto-run/silon-oy-demo-issue-101-x"}}]' > "$STATE/pulls"
+got=$(refs_of 101)
+[ "$got" = "#41" ] && pass "f: runner branch still first" || fail "f: runner branch got=$got"
+check_no_commit_calls "runner branch match"
+: > "$STATE/apilog"
+echo '[12]' > "$STATE/prs/101"
+got=$(refs_of 101)
+[ "$got" = "#12" ] && pass "f: GitHub link still first" || fail "f: graphql got=$got"
+check_no_commit_calls "GitHub link"
+echo '[]' > "$STATE/pulls"; rm -f "$STATE/closed_at/101" "$STATE/events/101" "$STATE/commitpulls/abc123"
 
 if [ "$FAIL" -eq 0 ]; then echo "ALL PASS"; else exit 1; fi

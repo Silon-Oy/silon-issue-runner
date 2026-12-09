@@ -89,7 +89,8 @@ if [ "$1" = "api" ]; then
   # The child PR source (_epic_child_pr_refs): `api graphql … -F n=<n> --jq …`
   # answers the post-jq refs from GH_LINKED_<n>; `api repos/o/r/issues/<n>`
   # serves the child closed at GH_CLOSEDAT_<n> (unset = open); the closed-PR
-  # listing serves GH_PULLS. Unset GH_LINKED_<n> = failure.
+  # listing serves GH_PULLS; issue events and commit PRs (#555) are empty.
+  # Unset GH_LINKED_<n> = failure.
   expr=""; prev=""; n=""
   for a in "$@"; do
     case "$prev" in --jq) expr="$a" ;; -F) case "$a" in n=*) n="${a#n=}" ;; esac ;; esac
@@ -101,6 +102,8 @@ if [ "$1" = "api" ]; then
       [ -n "${!var+x}" ] || exit 1
       printf '%s\n' "${!var}"; exit 0 ;;
     *"/pulls?"*) printf '%s\n' "${GH_PULLS:-[]}"; exit 0 ;;
+    # The closing-commit source (#555): no closed-by-commit events, no PRs.
+    */issues/*/events*|*/commits/*/pulls*) echo '[]'; exit 0 ;;
     */issues/*)
       n="${2##*/issues/}"; var="GH_CLOSEDAT_$n"
       if [ -n "${!var+x}" ]; then

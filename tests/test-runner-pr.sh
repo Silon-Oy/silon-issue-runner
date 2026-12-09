@@ -8,6 +8,8 @@
 #             stop rules (short page, page ending before the window), the page
 #             cap (rc 3), a gh failure (rc 1, stderr in the err-file), a
 #             non-array page (rc 2), owner/repo default and base URI-encoding
+#   closing   prs_closing_issue_in / merged_prs_of_closing_commit (#555): the
+#             closing-keyword rule and the closing commit's merged PRs
 #   literal   no `auto-run/` literal in executable shell code outside
 #             lib/runner-pr.sh — derived from disk, fail-closed
 #
@@ -174,6 +176,84 @@ jq -n --arg u "$OLD" '[range(0;100) | {number:., merged_at:$u, updated_at:$u, he
 runner_merged_prs_for_issue "$FI_STUB" o/r 55 "$S" 5 "$WORK/fi.err" >/dev/null; rc=$?
 check "for-issue: full page ending before the window -> rc 0" 0 "$rc"
 check "for-issue: stops at the window" 1 "$(grep -c . "$FI_LOG")"
+
+# --- prs_closing_issue_in / merged_prs_of_closing_commit (issue #555) -------
+# A rebase-merged human PR GitHub never linked: found by a closing keyword in
+# its description, or through the commit that closed the issue.
+cat > "$WORK/cl.json" <<JSON
+[
+ {"number":20,"merged_at":"$IN","body":"Work done.\n\nCloses #55"},
+ {"number":21,"merged_at":"$IN","body":"FIXES: O/R#55 and more"},
+ {"number":22,"merged_at":"$IN","body":"Related to #55, see also"},
+ {"number":23,"merged_at":"$IN","body":"Closes #550"},
+ {"number":24,"merged_at":"$IN","body":"Closes x/y#55"},
+ {"number":25,"merged_at":null,"body":"Closes #55"},
+ {"number":26,"merged_at":"$IN","body":null},
+ {"number":27,"merged_at":"$IN","body":"resolved #5"},
+ {"number":28,"merged_at":"$IN","body":"Disclosed #55"},
+ {"number":29,"merged_at":"$IN","body":"resolves o/r#55."}
+]
+JSON
+got=$(prs_closing_issue_in "$WORK/cl.json" o/r 55); rc=$?
+check "closing: rc 0" 0 "$rc"
+check "closing: keyword + #N / owner/repo#N, any case, merged only" "#20 #21 #29" "$got"
+got=$(prs_closing_issue_in "$WORK/cl.json" o/r 5)
+check "closing: #5 matches whole, never #55/#550" "#27" "$got"
+got=$(prs_closing_issue_in "$WORK/cl.json" o/r 99); rc=$?
+check "closing: no match -> rc 0 empty" "0:" "$rc:$got"
+check "closing: other repo's reference never matches" "" "$(prs_closing_issue_in "$WORK/cl.json" a/b 56)"
+echo 'not json' > "$WORK/bad.json"
+got=$(prs_closing_issue_in "$WORK/bad.json" o/r 55); rc=$?
+check "closing: unreadable listing -> rc 1" "1:" "$rc:$got"
+# The split listing reads once; runner_prs_for_issue_in filters it.
+cp "$WORK/cl.json" "$WORK/cl2.json"
+check "for-issue-in: human branch-less rows -> nothing" "" "$(runner_prs_for_issue_in "$WORK/cl2.json" 55)"
+
+CC_STUB="$WORK/cc-stub"
+cat > "$CC_STUB" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$CC_LOG"
+case "$2" in
+  */events*)  [ -n "${CC_FAIL_EVENTS:-}" ] && { echo boom >&2; exit 1; }; cat "$CC_EVENTS" ;;
+  */commits/*/pulls*) [ -n "${CC_FAIL_PULLS:-}" ] && { echo boom >&2; exit 1; }; cat "$CC_PULLS" ;;
+  *) exit 1 ;;
+esac
+SH
+chmod +x "$CC_STUB"
+export CC_LOG="$WORK/cc.log" CC_EVENTS="$WORK/cc.events" CC_PULLS="$WORK/cc.pulls"
+cat > "$CC_EVENTS" <<'JSON'
+[
+ {"event":"closed","commit_id":"aaaa111","commit_url":"https://api.github.com/repos/o/r/commits/aaaa111"},
+ {"event":"reopened","commit_id":null},
+ {"event":"referenced","commit_id":"cccc333","commit_url":"https://api.github.com/repos/o/r/commits/cccc333"},
+ {"event":"closed","commit_id":"bbbb222","commit_url":"https://api.github.com/repos/O/R/commits/bbbb222"}
+]
+JSON
+cat > "$CC_PULLS" <<JSON
+[{"number":30,"merged_at":"$IN"},{"number":31,"merged_at":null}]
+JSON
+: > "$CC_LOG"
+got=$(merged_prs_of_closing_commit "$CC_STUB" o/r 55 "$WORK/cc.err"); rc=$?
+check "commit: rc 0" 0 "$rc"
+check "commit: merged PRs of the closing commit" "#30" "$got"
+grep -q '^api repos/o/r/commits/bbbb222/pulls' "$CC_LOG" \
+  && echo "PASS: commit: latest closed event's commit asked" || { echo "FAIL: commit path: $(cat "$CC_LOG")"; FAIL=1; }
+echo '[{"event":"closed","commit_id":null},{"event":"labeled"}]' > "$CC_EVENTS"
+: > "$CC_LOG"
+got=$(merged_prs_of_closing_commit "$CC_STUB" o/r 55 "$WORK/cc.err"); rc=$?
+check "commit: no closing commit -> rc 0 empty" "0:" "$rc:$got"
+check "commit: no closing commit -> no pulls call" 0 "$(grep -c '/commits/' "$CC_LOG")"
+echo '[{"event":"closed","commit_id":"dddd444","commit_url":"https://api.github.com/repos/x/y/commits/dddd444"}]' > "$CC_EVENTS"
+got=$(merged_prs_of_closing_commit "$CC_STUB" o/r 55 "$WORK/cc.err"); rc=$?
+check "commit: other repo's commit -> rc 0 empty" "0:" "$rc:$got"
+echo '[{"event":"closed","commit_id":"bbbb222","commit_url":"https://api.github.com/repos/o/r/commits/bbbb222"}]' > "$CC_EVENTS"
+got=$(CC_FAIL_EVENTS=1 merged_prs_of_closing_commit "$CC_STUB" o/r 55 "$WORK/cc.err"); rc=$?
+check "commit: failing events read -> rc 1, no output" "1:" "$rc:$got"
+got=$(CC_FAIL_PULLS=1 merged_prs_of_closing_commit "$CC_STUB" o/r 55 "$WORK/cc.err"); rc=$?
+check "commit: failing pulls read -> rc 1, no output" "1:" "$rc:$got"
+echo '{"message":"x"}' > "$CC_PULLS"
+got=$(merged_prs_of_closing_commit "$CC_STUB" o/r 55 "$WORK/cc.err"); rc=$?
+check "commit: non-array pulls -> rc 1" "1:" "$rc:$got"
 
 DEF=$(grep -c '^RUNNER_BRANCH_PREFIX="auto-run/"$' "$ROOT/lib/runner-pr.sh")
 check "literal: lib/runner-pr.sh defines the prefix (fail-closed anchor)" 1 "$DEF"

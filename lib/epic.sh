@@ -57,8 +57,9 @@ _EPIC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # run-epic that already source it.
 # shellcheck source=poller-config.sh
 . "$_EPIC_DIR/poller-config.sh"
-# runner_merged_prs_for_issue — the fallback PR source of _epic_child_pr_refs
-# (issue #503). Function-only, no dependencies.
+# runner_closed_prs_window / runner_prs_for_issue_in / prs_closing_issue_in /
+# merged_prs_of_closing_commit — the fallback PR sources of _epic_child_pr_refs
+# (issues #503, #555). Function-only, no dependencies.
 # shellcheck source=runner-pr.sh
 . "$_EPIC_DIR/runner-pr.sh"
 
@@ -335,17 +336,25 @@ _epic_labels_have() {
 # epic review alike:
 #
 #   1. GitHub's link: GraphQL closedByPullRequestsReferences (first 5 PRs).
-#   2. When that is empty and the child is closed: the runner's own record —
-#      merged runner PRs whose head branch belongs to the child
-#      (runner_merged_prs_for_issue), listed back to 24 h before the child's
-#      closed_at. This covers a child the PR watcher's fallback close shut
-#      (maybe_close_linked_issue): the PR never linked, so (1) is empty. The
-#      source is GitHub, not a run dir's state.jsonl, so it holds on another
-#      machine and after archiving. An open child gets no fallback — it is not
-#      expected to have a delivering PR yet.
+#   2. When that is empty and the child is closed: ONE closed-PR listing
+#      (runner_closed_prs_window), back to 24 h before the child's closed_at,
+#      filtered first by the runner's own record — merged runner PRs whose head
+#      branch belongs to the child (runner_prs_for_issue_in, #503). This covers
+#      a child the PR watcher's fallback close shut (maybe_close_linked_issue).
+#   3. When that is empty: the SAME listing filtered by a closing keyword for
+#      the child in a merged PR's description (prs_closing_issue_in, #555) —
+#      a rebase-merged human PR GitHub never linked. No extra call.
+#   4. When that is empty: the merged PRs of the commit that closed the child
+#      (closed event's commit_id -> commits/{sha}/pulls,
+#      merged_prs_of_closing_commit, #555). Two calls, so last.
+#
+#   Each later source is asked only when the earlier ones were empty. The
+#   sources are GitHub, not a run dir's state.jsonl, so they hold on another
+#   machine and after archiving. An open child gets no fallback — it is not
+#   expected to have a delivering PR yet.
 #
 # Returns 0 on a good read — including "no PRs" (empty output) — and 1 when any
-# read failed or the fallback listing may be cut short, so "no PR" and
+# read failed or a fallback listing may be cut short, so "no PR" and
 # "unreadable" stay distinguishable. Best-effort is the CALLER's choice: the
 # completion summary swallows the failure (`|| prs=""`), the epic review
 # (lib/epic-review.sh, issue #272) is fail-closed on it.
@@ -373,10 +382,20 @@ _epic_child_pr_refs() {
       --jq 'if .state == "closed" and (.closed_at // "") != ""
             then (.closed_at | fromdateiso8601 - 86400 | todateiso8601) else "" end' 2>/dev/null ) || return 1
   [ -n "$since" ] || return 0
-  local errf rc=0 refs
+  local errf listing rc=0 refs=""
   errf=$(mktemp "${TMPDIR:-/tmp}/epic-pr-refs.XXXXXX") || return 1
-  refs=$( cd "$repo" && runner_merged_prs_for_issue gh "$o/$r" "$child" "$since" 5 "$errf" ) || rc=$?
-  rm -f "$errf"
+  listing=$(mktemp "${TMPDIR:-/tmp}/epic-pr-listing.XXXXXX") || { rm -f "$errf"; return 1; }
+  ( cd "$repo" && runner_closed_prs_window gh "$o/$r" "$since" 5 "$listing" "$errf" ) || rc=$?
+  if [ "$rc" -eq 0 ]; then
+    refs=$(runner_prs_for_issue_in "$listing" "$child") || rc=1
+  fi
+  if [ "$rc" -eq 0 ] && [ -z "$refs" ]; then
+    refs=$(prs_closing_issue_in "$listing" "$o/$r" "$child") || rc=1
+  fi
+  if [ "$rc" -eq 0 ] && [ -z "$refs" ]; then
+    refs=$( cd "$repo" && merged_prs_of_closing_commit gh "$o/$r" "$child" "$errf" ) || rc=1
+  fi
+  rm -f "$errf" "$listing"
   [ "$rc" -eq 0 ] || return 1
   [ -n "$refs" ] && printf '%s\n' "$refs"
   return 0

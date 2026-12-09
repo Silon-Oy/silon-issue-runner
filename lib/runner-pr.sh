@@ -14,6 +14,10 @@
 # review evaluation and the epic review's PR fallback all read a runner head
 # branch's issue number through it.
 #
+# prs_closing_issue_in is the ONE closing-keyword rule (`Closes #N` in a PR
+# description, issue #555); the epic PR source reads a rebase-merged human PR
+# through it and merged_prs_of_closing_commit.
+#
 # runner_rest_list is the generic REST pager behind the read-only views: the
 # digest's fix-rate meter and status.sh's human queue (#414) page through it.
 #
@@ -135,37 +139,105 @@ runner_rest_list() {
   return "$rc"
 }
 
+# runner_closed_prs_window <gh-runner> <owner/repo> <since-iso> <max-pages> <out-file> <err-file>
+# The closed-PR listing behind the per-issue PR sources, written to <out-file> as
+# ONE JSON array: updated-desc, any base, only as far back as <since-iso>
+# (CLAUDE.md §5.4), REST, never search (§5.2). Read ONCE and filtered by several
+# rules (runner_prs_for_issue_in, prs_closing_issue_in), so a second source costs
+# no second listing. rc as runner_rest_list (0 complete · 1 read failure ·
+# 2 page cap reached inside the window: maybe cut short).
+runner_closed_prs_window() {
+  local gh_runner="$1" owner_repo="$2" since="$3" max="$4" out="$5" errf="$6" since_lit
+  [ -n "$owner_repo" ] || owner_repo='{owner}/{repo}'
+  # The stop expression is a jq program string; the ISO timestamp is embedded
+  # through @json so no character of it can break out of the literal.
+  since_lit=$(jq -rn --arg s "$since" '$s|@json') || return 1
+  runner_rest_list "$gh_runner" "repos/$owner_repo/pulls?state=closed&sort=updated&direction=desc" \
+    "(last.updated_at // \"\") < $since_lit" "$max" "$out" "$errf"
+}
+
+# runner_prs_for_issue_in <listing-file> <issue-N> — the merged runner PRs of a
+# runner_closed_prs_window listing whose head branch belongs to <issue-N>
+# (runner_branch_issue), `#<n>` space-separated, or nothing. rc 1 unreadable.
+runner_prs_for_issue_in() {
+  local listing="$1" issue="$2" rows num head refs=""
+  rows=$(jq -r --arg p "$RUNNER_BRANCH_PREFIX" '
+    .[] | select(.merged_at != null and ((.head.ref // "") | startswith($p)))
+    | "\(.number)\t\(.head.ref)"' "$listing" 2>/dev/null) || return 1
+  while IFS=$'\t' read -r num head; do
+    [ -n "$num" ] || continue
+    [ "$(runner_branch_issue "$head")" = "$issue" ] || continue
+    refs="${refs:+$refs }#$num"
+  done <<<"$rows"
+  [ -n "$refs" ] && printf '%s\n' "$refs"
+  return 0
+}
+
 # runner_merged_prs_for_issue <gh-runner> <owner/repo> <issue-N> <since-iso> <max-pages> <err-file>
 # The merged runner PRs whose head branch belongs to issue <issue-N>
 # (runner_branch_issue), as `#<n>` references space-separated on stdout — or
 # nothing. Any base: the PR watcher's fallback close also covers non-default
-# bases. Read updated-desc only as far back as <since-iso> (CLAUDE.md §5.4),
-# REST, never search (§5.2). <gh-runner> and <owner/repo> as in runner_merged_prs.
+# bases. runner_closed_prs_window + runner_prs_for_issue_in.
 #
 # rc 0 complete (possibly empty) · 1 a page could not be read or was not a JSON
 # array (stderr in <err-file>) · 2 <max-pages> pages read and the listing still
 # reaches into the window: the answer may be cut short, never a complete "none".
 runner_merged_prs_for_issue() {
   local gh_runner="$1" owner_repo="$2" issue="$3" since="$4" max="$5" errf="$6"
-  local out rc=0 rows head num refs=""
-  [ -n "$owner_repo" ] || owner_repo='{owner}/{repo}'
-  # The stop expression is a jq program string; the ISO timestamp is embedded
-  # through @json so no character of it can break out of the literal.
-  local since_lit
-  since_lit=$(jq -rn --arg s "$since" '$s|@json') || return 1
+  local out rc=0
   out=$(mktemp "${TMPDIR:-/tmp}/runner-prs-issue.XXXXXX") || return 1
-  runner_rest_list "$gh_runner" "repos/$owner_repo/pulls?state=closed&sort=updated&direction=desc" \
-    "(last.updated_at // \"\") < $since_lit" "$max" "$out" "$errf" || rc=$?
-  if [ "$rc" -ne 0 ]; then rm -f "$out"; return "$rc"; fi
-  rows=$(jq -r --arg p "$RUNNER_BRANCH_PREFIX" '
-    .[] | select(.merged_at != null and ((.head.ref // "") | startswith($p)))
-    | "\(.number)\t\(.head.ref)"' "$out" 2>/dev/null) || { rm -f "$out"; return 1; }
+  runner_closed_prs_window "$gh_runner" "$owner_repo" "$since" "$max" "$out" "$errf" || rc=$?
+  if [ "$rc" -eq 0 ]; then runner_prs_for_issue_in "$out" "$issue" || rc=1; fi
   rm -f "$out"
-  while IFS=$'\t' read -r num head; do
-    [ -n "$num" ] || continue
-    [ "$(runner_branch_issue "$head")" = "$issue" ] || continue
-    refs="${refs:+$refs }#$num"
-  done <<<"$rows"
+  return "$rc"
+}
+
+# prs_closing_issue_in <listing-file> <owner/repo> <issue-N> — the merged PRs of
+# a runner_closed_prs_window listing whose description closes <issue-N> with a
+# GitHub closing keyword (close/closes/closed, fix/fixes/fixed,
+# resolve/resolves/resolved; optional colon), as `#<n>` or `<owner/repo>#<n>`
+# (case-insensitive), `#<n>` space-separated, or nothing (issue #555). Any head
+# branch: this is how a rebase-merged human PR is found when GitHub kept no link.
+# The ONE closing-reference rule. The number matches whole (#10 never hits #100)
+# and a reference to another repo's issue never matches. rc 1 unreadable.
+prs_closing_issue_in() {
+  local listing="$1" owner_repo="$2" issue="$3" out
+  case "$issue" in ''|*[!0-9]*) return 1 ;; esac
+  out=$(jq -r --arg nwo "$owner_repo" --arg n "$issue" '
+    ($nwo | gsub("(?<c>[^A-Za-z0-9_/])"; "\\\(.c)")) as $q
+    | ("\\b(close[sd]?|fix(e[sd])?|resolve[sd]?)\\b:?\\s+(" + $q + ")?#" + $n + "(?![0-9])") as $re
+    | [ .[] | select(.merged_at != null and ((.body // "") | test($re; "i"))) | "#\(.number)" ]
+    | join(" ")' "$listing" 2>/dev/null) || return 1
+  [ -n "$out" ] && printf '%s\n' "$out"
+  return 0
+}
+
+# merged_prs_of_closing_commit <gh-runner> <owner/repo> <issue-N> <err-file>
+# The merged PRs that carry the commit which closed <issue-N> (issue #555): the
+# latest `closed` event with a commit_id in the same repo, then that commit's
+# PRs (commits/{sha}/pulls), merged only — `#<n>` space-separated, or nothing
+# when no commit closed the issue. REST, never search (§5.2).
+#
+# rc 0 complete (possibly empty) · 1 a read failed or was not a JSON array ·
+# 2 a listing hit its page cap: maybe cut short, never a complete "none".
+merged_prs_of_closing_commit() {
+  local gh_runner="$1" owner_repo="$2" issue="$3" errf="$4" out rc=0 sha refs
+  out=$(mktemp "${TMPDIR:-/tmp}/runner-closing-commit.XXXXXX") || return 1
+  # Events are oldest first, so no early stop; the cap bounds the cost.
+  runner_rest_list "$gh_runner" "repos/$owner_repo/issues/$issue/events" false 3 "$out" "$errf" || rc=$?
+  if [ "$rc" -ne 0 ]; then rm -f "$out"; return "$rc"; fi
+  sha=$(jq -r --arg nwo "$owner_repo" '
+    [ .[] | select(.event == "closed" and (.commit_id // "") != ""
+                   and ((.commit_url // "") | ascii_downcase
+                        | contains("/repos/" + ($nwo | ascii_downcase) + "/commits/"))) ]
+    | (last // {}) | .commit_id // ""' "$out" 2>/dev/null) || { rm -f "$out"; return 1; }
+  [ -n "$sha" ] || { rm -f "$out"; return 0; }
+  case "$sha" in *[!0-9a-fA-F]*) rm -f "$out"; return 1 ;; esac
+  runner_rest_list "$gh_runner" "repos/$owner_repo/commits/$sha/pulls" false 1 "$out" "$errf" || rc=$?
+  if [ "$rc" -ne 0 ]; then rm -f "$out"; return "$rc"; fi
+  refs=$(jq -r '[ .[] | select(.merged_at != null) | "#\(.number)" ] | join(" ")' "$out" 2>/dev/null) \
+    || { rm -f "$out"; return 1; }
+  rm -f "$out"
   [ -n "$refs" ] && printf '%s\n' "$refs"
   return 0
 }
