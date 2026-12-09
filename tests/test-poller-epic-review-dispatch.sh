@@ -6,9 +6,10 @@
 # Cases:
 #   a  defaults (RUN_ISSUES_EPIC_AUTO_REVIEW unset)  → no spawn
 #   b  AUTO_REVIEW=1, two repos with due epics       → exactly ONE spawn per
-#      tick, for the first due epic, epic-review.sh with --repo/--remote,
-#      no --close-on-met
-#   c  AUTO_CLOSE_ON_MET=1                            → --close-on-met passed
+#      tick, for the first due epic, epic-review.sh with --repo/--remote and
+#      --close-on-met (the automatic close is on by default, issue #546)
+#   c  RUN_ISSUES_EPIC_AUTO_CLOSE=0, or the alias
+#      RUN_ISSUES_EPIC_AUTO_CLOSE_ON_MET=0             → no --close-on-met
 #   d  GLOBAL_MAX full                                → no spawn, budget kept
 #   e  the epic's review session already running      → no second spawn
 #   f  nothing due                                    → no spawn
@@ -83,7 +84,7 @@ tick() {
 }
 
 # ---- a ----
-reset; unset RUN_ISSUES_EPIC_AUTO_REVIEW RUN_ISSUES_EPIC_AUTO_CLOSE_ON_MET
+reset; unset RUN_ISSUES_EPIC_AUTO_REVIEW RUN_ISSUES_EPIC_AUTO_CLOSE_ON_MET RUN_ISSUES_EPIC_AUTO_CLOSE
 tick "org-a:7 9" "org-b:4"
 [ "$(spawns)" = 0 ] && ok "a defaults: no review spawn" || bad "a defaults spawned $(spawns)"
 
@@ -93,17 +94,23 @@ tick "org-a:7 9" "org-b:4"
 [ "$(spawns)" = 1 ] && ok "b one review per tick over every repo" || bad "b spawns=$(spawns)"
 line=$(cat "$TMUX_LOG")
 case "$line" in
-  *"-s run-issues-epic-review-org-a-7 "*"'/pkg/epic-review.sh' '7' --repo '/repos/org-a' --remote 'origin' 2>&1"*)
-    ok "b spawns epic-review.sh for the first due epic, no --close-on-met" ;;
+  *"-s run-issues-epic-review-org-a-7 "*"'/pkg/epic-review.sh' '7' --repo '/repos/org-a' --remote 'origin' --close-on-met 2>&1"*)
+    ok "b spawns epic-review.sh for the first due epic, --close-on-met by default" ;;
   *) bad "b command: $line" ;;
 esac
 case "$line" in *"RUN_ISSUES_AUTO=1"*) ok "b ORCH_ENV is passed" ;; *) bad "b ORCH_ENV missing: $line" ;; esac
 grep -qF 'reviewing epic' "$LOG" && ok "b the start is logged" || bad "b no log line"
 
 # ---- c ----
-reset; RUN_ISSUES_EPIC_AUTO_CLOSE_ON_MET=1
+reset; RUN_ISSUES_EPIC_AUTO_CLOSE=0
 tick "org-a:7"
-grep -qF -- "--remote 'origin' --close-on-met 2>&1" "$TMUX_LOG" && ok "c --close-on-met passed" || bad "c: $(cat "$TMUX_LOG")"
+{ grep -qF -- "--remote 'origin' 2>&1" "$TMUX_LOG" && ! grep -qF -- "--close-on-met" "$TMUX_LOG"; } \
+  && ok "c RUN_ISSUES_EPIC_AUTO_CLOSE=0: no --close-on-met" || bad "c: $(cat "$TMUX_LOG")"
+grep -qF "RUN_ISSUES_EPIC_AUTO_CLOSE=0" "$TMUX_LOG" && ok "c the setting is forwarded to the review" || bad "c not forwarded: $(cat "$TMUX_LOG")"
+unset RUN_ISSUES_EPIC_AUTO_CLOSE
+reset; RUN_ISSUES_EPIC_AUTO_CLOSE_ON_MET=0
+tick "org-a:7"
+! grep -qF -- "--close-on-met" "$TMUX_LOG" && ok "c alias RUN_ISSUES_EPIC_AUTO_CLOSE_ON_MET=0: no --close-on-met" || bad "c alias: $(cat "$TMUX_LOG")"
 unset RUN_ISSUES_EPIC_AUTO_CLOSE_ON_MET
 
 # ---- d ----

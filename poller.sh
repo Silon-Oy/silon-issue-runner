@@ -960,9 +960,11 @@ _dispatch_epic_review_pass() {
     echo "$(date -u +%FT%TZ) poller: at cap ($active/$GLOBAL_MAX), deferring review of epic $epic (remote=$REMOTE)" >> "$LOG"
     return 0
   fi
-  [ "${RUN_ISSUES_EPIC_AUTO_CLOSE_ON_MET:-0}" = "1" ] && close_arg=" --close-on-met"
+  # The automatic close (issue #546, default on): the setting alone decides the
+  # flag; the epic's own epic-keep-open label is read by the review's close rule.
+  epic_auto_close_enabled && close_arg=" --close-on-met"
   EPIC_REVIEWS_STARTED=$((EPIC_REVIEWS_STARTED + 1))
-  echo "$(date -u +%FT%TZ) poller: reviewing epic $session for repo=$REPO_PATH epic=$epic remote=$REMOTE close_on_met=${RUN_ISSUES_EPIC_AUTO_CLOSE_ON_MET:-0}" >> "$LOG"
+  echo "$(date -u +%FT%TZ) poller: reviewing epic $session for repo=$REPO_PATH epic=$epic remote=$REMOTE close_on_met=$([ -n "$close_arg" ] && echo 1 || echo 0)" >> "$LOG"
   fwd="$(epic_review_forward_env)"
   tmux new-session -d -s "$session" \
     "$ORCH_ENV${fwd} '${RUN_ISSUES_HOME}/epic-review.sh' '$epic' --repo '$REPO_PATH' --remote '$REMOTE'${close_arg} 2>&1 | tee -a '$RUNS_LOG'"

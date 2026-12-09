@@ -87,10 +87,10 @@ _epic_report_say() {
 }
 
 # epic_report_is_supervised <owner/repo> <epic> — rc 0 when the epic has been
-# supervised. Delegates to epic_ends_on_close (lib/epic-log.sh), the one rule
-# the final notification also uses (issue #544).
+# supervised. Delegates to epic_is_supervised (lib/epic-log.sh), the predicate
+# epic_ends_on_close builds on (issues #544, #546).
 epic_report_is_supervised() {
-  epic_ends_on_close "$1" "$2"
+  epic_is_supervised "$1" "$2"
 }
 
 # _EPIC_REPORT_METRICS_JQ — pure. Input: the epic log's lines (jq -s). Args

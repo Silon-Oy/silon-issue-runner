@@ -461,12 +461,13 @@ seed_done_epic() {  # <n> <labels> — a complete epic with two closed children
 }
 writes_snapshot() { cat "$REC/labels_add" "$REC/comment_post"; }
 
-# (a) defaults: nothing due, and the write set is the pre-#446 one (one
-# completion comment + one epic-complete add, nothing else).
+# (a) defaults with the automatic close (#546) off: nothing due, and the write
+# set is the pre-#446 one (one completion comment + one epic-complete add,
+# nothing else). The automatic close itself: tests/test-epic-auto-close.sh.
 seed_done_epic 600 "epic,auto-run"
 EPIC_REVIEW_DUE=""
 before=$(writes_snapshot | wc -l | tr -d ' ')
-( unset RUN_ISSUES_EPIC_AUTO_REVIEW RUN_ISSUES_EPIC_AUTO_CLOSE_ON_MET
+( unset RUN_ISSUES_EPIC_AUTO_REVIEW RUN_ISSUES_EPIC_AUTO_CLOSE_ON_MET; export RUN_ISSUES_EPIC_AUTO_CLOSE=0
   epic_process_one "$REPO" 600 "auto-run" "" origin
   [ -z "$EPIC_REVIEW_DUE" ] && echo empty > "$WORK/due-a" )
 [ -f "$WORK/due-a" ] && pass "auto-review #446 (a): defaults name no epic as review due" \
@@ -480,7 +481,7 @@ grep -qF 'Runner **ei sulje epiciä**' "$STATE/comments/600.jsonl" \
   || fail "auto-review #446 (a): default completion text changed"
 # A second default tick stays silent too.
 EPIC_REVIEW_DUE=""
-( unset RUN_ISSUES_EPIC_AUTO_REVIEW; epic_process_one "$REPO" 600 "auto-run" "" origin
+( unset RUN_ISSUES_EPIC_AUTO_REVIEW; RUN_ISSUES_EPIC_AUTO_CLOSE=0 epic_process_one "$REPO" 600 "auto-run" "" origin
   [ -z "$EPIC_REVIEW_DUE" ] && echo empty > "$WORK/due-a2" )
 [ -f "$WORK/due-a2" ] && pass "auto-review #446 (a): announced epic is not due under defaults" \
   || fail "auto-review #446 (a): announced epic due under defaults"
@@ -515,8 +516,8 @@ RUN_ISSUES_EPIC_AUTO_REVIEW=1 epic_process_one "$REPO" 610 "auto-run" "" origin
 seed_done_epic 620 "epic,auto-run"
 seed_done_epic 630 "epic,auto-run"
 EPIC_REVIEW_DUE=""
-RUN_ISSUES_EPIC_AUTO_REVIEW=1 epic_process_one "$REPO" 620 "auto-run" "" origin
-RUN_ISSUES_EPIC_AUTO_REVIEW=1 epic_process_one "$REPO" 630 "auto-run" "" origin
+RUN_ISSUES_EPIC_AUTO_REVIEW=1 RUN_ISSUES_EPIC_AUTO_CLOSE=0 epic_process_one "$REPO" 620 "auto-run" "" origin
+RUN_ISSUES_EPIC_AUTO_REVIEW=1 RUN_ISSUES_EPIC_AUTO_CLOSE=0 epic_process_one "$REPO" 630 "auto-run" "" origin
 [ "$EPIC_REVIEW_DUE" = "620 630" ] && pass "auto-review #446 (d): epic announced in the same call is due" \
   || fail "auto-review #446 (d): EPIC_REVIEW_DUE='$EPIC_REVIEW_DUE'"
 grep -qF 'Runner **ei sulje epiciä**' "$STATE/comments/620.jsonl" \

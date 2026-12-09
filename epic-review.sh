@@ -36,21 +36,27 @@
 # the next run tries again. --dry-run runs the agent (the report needs the
 # verdict) and prints the same report, but writes nothing to GitHub.
 #
-# Closing (issue #446): only with --close-on-met, only on criteria_met, and only
-# after the review comment landed and the close gate (epic_review_close_ready in
-# lib/epic.sh, #527 — the same gate the supervision's sulje_epic asks) confirms
-# it on the re-read epic: the newest round met the criteria for this child set
-# and epic-attention is not on the epic. The epic is then closed as `completed` with
-# a comment that says the close came from the automatic review and that the
-# epic can be reopened. Findings or no verdict never close. Comment first, close
-# second: a failed close leaves the epic open (the safe direction), exit 8.
-# Without the flag the script never closes — a hand-run review cannot close by
-# surprise.
+# A findings comment also carries a machine-readable findings block
+# (epic_review_findings_block, lib/epic-close.sh, issue #546) on its second
+# line: the poller turns those findings into children of the epic while rounds
+# are left. A findings comment without the block is legacy and never does.
+#
+# Closing (issues #446, #546): only with --close-on-met, and only through THE
+# close rule — epic_auto_close_decision in lib/epic-close.sh, the same rule the
+# poller's epic pass and the supervision's sulje_epic ask — on the epic re-read
+# from GitHub after the review comment landed. Criteria met for this child set
+# (condition a) closes; at the round cap with findings (condition b) the
+# findings go to ONE follow-up issue without run labels first, then the epic is
+# closed. The close comment names the condition and that the epic can be
+# reopened. The automatic close off (RUN_ISSUES_EPIC_AUTO_CLOSE=0 or the epic's
+# epic-keep-open label) never closes. Comment first, close second: a failed
+# close leaves the epic open (the safe direction), exit 8. Without the flag the
+# script never closes — a hand-run review cannot close by surprise.
 #
 # Scope: never touches the children, no merge, no git writes. Started by hand,
 # or by the poller when its poller.env sets RUN_ISSUES_EPIC_AUTO_REVIEW=1 (one
-# review per tick, detached in tmux; RUN_ISSUES_EPIC_AUTO_CLOSE_ON_MET=1 adds
-# --close-on-met).
+# review per tick, detached in tmux; --close-on-met is added while the
+# automatic close is on, which is the default).
 #
 # Exit codes (own space — not run-epic's, not the orchestrator's):
 #   0  criteria met (recorded, or --dry-run), or no review round is due (the
@@ -69,12 +75,15 @@
 #   7  findings, criteria met or the round-cap note, but a GitHub write failed
 #      (label and/or comment). The report names which; if the comment landed,
 #      its marker spends the round (or notes the cap)
-#   8  criteria met and recorded, but the epic was not closed (--close-on-met):
-#      the close failed, or the close gate refused it (epic-attention still on
-#      the epic, or the re-read epic does not confirm the round). The epic stays
-#      open; the marker silences reruns, so close it by hand
+#   8  the epic was to be closed (--close-on-met) but was not: criteria met and
+#      recorded but the close rule refused it (epic-attention still on the epic,
+#      the re-read epic does not confirm the round, or the automatic close is
+#      off), or the follow-up issue or the close write failed at the round cap.
+#      The epic stays open; the marker silences reruns, so close it by hand
 #   9  round cap reached — the cap note (comment + epic-attention) recorded,
-#      or would be (--dry-run); no agent call. Findings stay with a human
+#      or would be (--dry-run); no agent call. Findings stay with a human. With
+#      --close-on-met and findings: the follow-up issue made and the epic closed
+#      instead of the note
 #
 # Run: epic-review.sh 101 --repo /path/to/repo
 #      epic-review.sh 101 --dry-run
@@ -170,7 +179,7 @@ EPIC_JSON="$WORK_DIR/epic.json"
 # ======================================================================
 
 # --- 1. the epic exists, is open and carries the `epic` label ---
-if ! fetch_issue_json "$REPO_ROOT" "$EPIC" "$OWNER_REPO" "$REMOTE_EFF" > "$EPIC_JSON" 2>/dev/null \
+if ! epic_fetch_json "$REPO_ROOT" "$EPIC" "$OWNER_REPO" "$REMOTE_EFF" > "$EPIC_JSON" 2>/dev/null \
    || [ ! -s "$EPIC_JSON" ]; then
   echo "epic-review: epic issue #$EPIC not found or not accessible in $REPO_ROOT" >&2
   exit 2
@@ -246,6 +255,32 @@ _review_log() {
 }
 
 # --- 3b. the round cap: one note instead of a review (no agent) ---
+# With --close-on-met the close rule decides first (issue #546): findings at
+# the cap go to a follow-up issue and the epic is closed — no note, no label.
+if [ "$ROUND_KIND" = "cap" ] && [ "$CLOSE_ON_MET" -eq 1 ]; then
+  CAP_DEC="$(epic_auto_close_decision "$EPIC_JSON" "$CHILDREN_FP" 0 1)"
+  case "$CAP_DEC" in
+    "close "*)
+      echo "epic-review — epic #$EPIC: ${EPIC_TITLE:-(ei otsikkoa)}"
+      echo "  result:        round cap reached ($ROUND/$MAX_ROUNDS rounds) with findings — follow-up issue + close"
+      if [ "$DRY_RUN" -eq 1 ]; then
+        echo
+        echo "epic-review: dry-run — would move the findings to a follow-up issue and close epic #$EPIC ($CAP_DEC); nothing was written."
+        exit 9
+      fi
+      echo
+      read -r _k CAP_E CAP_R CAP_WHY <<<"$CAP_DEC"
+      if epic_auto_close_close "$REPO_ROOT" "$EPIC" "$OWNER_REPO" "$REMOTE_EFF" "$EPIC_JSON" \
+           "$CAP_E" "$CAP_R" "${CAP_WHY:-}"; then
+        _review_log round_cap huomio "Katselmus: kierrosten enimmäismäärä ($MAX_ROUNDS) täyttyi löydösten kanssa: löydökset siirtyivät jatkoissueen ja epic suljettiin"
+        epic_auto_close_log "$REPO_ROOT" "$OWNER_REPO" "$EPIC" "$CAP_E" "$CAP_R" "$EPIC_AUTO_CLOSE_FOLLOWUP"
+        echo "epic-review: closed epic #$EPIC (condition $CAP_E)${EPIC_AUTO_CLOSE_FOLLOWUP:+ — findings in follow-up issue #$EPIC_AUTO_CLOSE_FOLLOWUP}."
+        exit 9
+      fi
+      echo "epic-review: the round cap is reached with findings, but the follow-up issue or the close of epic #$EPIC failed — the epic stays open; the next run retries." >&2
+      exit 8 ;;
+  esac
+fi
 if [ "$ROUND_KIND" = "cap" ]; then
   echo "epic-review — epic #$EPIC: ${EPIC_TITLE:-(ei otsikkoa)}"
   echo "  result:        round cap reached ($ROUND/$MAX_ROUNDS rounds) — findings stay with a human"
@@ -355,13 +390,24 @@ fi
 # ======================================================================
 # APPLY — one comment (+ epic-attention for findings).
 # ======================================================================
+# The texts say what happens next only when this run may close (issue #546):
+# --close-on-met and the automatic close on for this epic.
+AUTO_CLOSE=0
+if [ "$CLOSE_ON_MET" -eq 1 ] && epic_auto_close_enabled "$EPIC_JSON"; then AUTO_CLOSE=1; fi
 BODY_FILE="$WORK_DIR/comment.md"
 {
   epic_review_marker "$ROUND" "$RESULT" "$CHILDREN_FP"; echo
   if [ "$RESULT" = "findings" ]; then
+    epic_review_findings_block "$ROUND" "$FINDINGS"; echo
     echo "## /run-issues — $EPIC_REVIEW_FINDINGS_HEADING (kierros $ROUND/$MAX_ROUNDS)"
     echo
-    echo "Katselmus vertasi alaissueiden yhteisiä muutoksia epicin hyväksyntäkriteereihin ja löysi kohtia, jotka eivät täyty. Runner **ei sulje epiciä** eikä korjaa löydöksiä — päätös jää ihmiselle."
+    if [ "$AUTO_CLOSE" -eq 1 ] && [ "$ROUND" -lt "$MAX_ROUNDS" ]; then
+      echo "Katselmus vertasi alaissueiden yhteisiä muutoksia epicin hyväksyntäkriteereihin ja löysi kohtia, jotka eivät täyty. Runner tekee jokaisesta löydöksestä epicin alaissueen, ja kun ne ovat valmiita, uusi katselmuskierros tarkistaa korjaukset."
+    elif [ "$AUTO_CLOSE" -eq 1 ]; then
+      echo "Katselmus vertasi alaissueiden yhteisiä muutoksia epicin hyväksyntäkriteereihin ja löysi kohtia, jotka eivät täyty. Tämä oli viimeinen katselmuskierros ($MAX_ROUNDS), joten runner siirtää löydökset jatkoissueen ilman ajolabeleita ja sulkee epicin."
+    else
+      echo "Katselmus vertasi alaissueiden yhteisiä muutoksia epicin hyväksyntäkriteereihin ja löysi kohtia, jotka eivät täyty. Runner **ei sulje epiciä** eikä korjaa löydöksiä — päätös jää ihmiselle."
+    fi
     echo
     echo "**Löydökset kriteereittäin:**"
     echo
@@ -371,21 +417,25 @@ BODY_FILE="$WORK_DIR/comment.md"
     done <<EOF
 $FINDINGS
 EOF
-    echo
-    echo "Kun löydökset on käsitelty, poista \`epic-attention\`-label."
+    if [ "$AUTO_CLOSE" -ne 1 ]; then
+      echo
+      echo "Kun löydökset on käsitelty, poista \`epic-attention\`-label."
+    fi
   else
     echo "## /run-issues — Epicin katselmus: kriteerit täyttyvät (kierros $ROUND/$MAX_ROUNDS)"
     echo
-    if [ "$CLOSE_ON_MET" -eq 1 ] && _epic_labels_have "$EPIC_JSON" "epic-attention"; then
+    if [ "$AUTO_CLOSE" -eq 1 ] && _epic_labels_have "$EPIC_JSON" "epic-attention"; then
       echo "Katselmus ei löytänyt hyväksyntäkriteeriä, jota alaissueiden muutokset eivät yhdessä täyttäisi. Epicillä on kuitenkin yhä \`epic-attention\`-label, joten runner **ei sulje epiciä** — sulkupäätös jää ihmiselle."
-    elif [ "$CLOSE_ON_MET" -eq 1 ]; then
+    elif [ "$AUTO_CLOSE" -eq 1 ]; then
       echo "Katselmus ei löytänyt hyväksyntäkriteeriä, jota alaissueiden muutokset eivät yhdessä täyttäisi. Runner sulkee epicin tämän katselmuksen perusteella."
     else
       echo "Katselmus ei löytänyt hyväksyntäkriteeriä, jota alaissueiden muutokset eivät yhdessä täyttäisi. Runner **ei sulje epiciä** — sulkupäätös jää ihmiselle."
     fi
   fi
   echo
-  if [ "$RESULT" = "findings" ]; then
+  if [ "$RESULT" = "findings" ] && [ "$AUTO_CLOSE" -eq 1 ]; then
+    echo "_Automaattisen sulun voi kytkeä pois tältä epiciltä labelilla \`$EPIC_KEEP_OPEN_LABEL\`. Kierroksia on enintään $MAX_ROUNDS._"
+  elif [ "$RESULT" = "findings" ]; then
     echo "_Uusi katselmuskierros alkaa, kun kaikki alaissueet ovat taas suljettuja ja alaissueiden joukko on muuttunut, tai kun \`epic-attention\`-label poistetaan. Kierroksia on enintään $MAX_ROUNDS._"
   else
     echo "_Katselmus päättyi täyttyneisiin kriteereihin, joten uutta kierrosta ei tehdä._"
@@ -401,29 +451,35 @@ if _epic_post_attention "$REPO_ROOT" "$EPIC" "$OWNER_REPO" "$REMOTE_EFF" "$BODY_
   fi
   echo "epic-review: recorded on epic #$EPIC — comment (no label: criteria met)."
   [ "$CLOSE_ON_MET" -eq 1 ] || exit 0
-  # Closed only here: criteria_met, the record landed, not a dry-run — and the
-  # close gate (#527) agrees on the epic as GitHub now has it: the newest round
+  # Closed only here: criteria_met, the record landed, not a dry-run — and THE
+  # close rule (epic_auto_close_decision, issue #546; it asks the #527 close
+  # gate) says `close a` on the epic as GitHub now has it: the newest round
   # met the criteria for this child set and epic-attention is not on the epic.
-  # The supervision's sulje_epic asks the same epic_review_close_ready.
+  # The poller's epic pass and the supervision's sulje_epic ask the same rule.
   GATE_JSON="$WORK_DIR/epic-after.json"
-  if fetch_issue_json "$REPO_ROOT" "$EPIC" "$OWNER_REPO" "$REMOTE_EFF" > "$GATE_JSON" 2>/dev/null \
+  if epic_fetch_json "$REPO_ROOT" "$EPIC" "$OWNER_REPO" "$REMOTE_EFF" > "$GATE_JSON" 2>/dev/null \
      && [ -s "$GATE_JSON" ]; then
-    GATE="$(epic_review_close_ready "$GATE_JSON" "$CHILDREN_FP")"
+    DEC="$(epic_auto_close_decision "$GATE_JSON" "$CHILDREN_FP" 0 1)"
   else
-    GATE="unreadable 0"
+    DEC="wait unreadable 0"
   fi
-  if [ "${GATE%% *}" != "ready" ]; then
-    case "${GATE%% *}" in
-      held)       why="epic-attention is on the epic — remove it once the earlier findings are handled" ;;
-      unreadable) why="the epic could not be re-read to confirm the review (fail-closed)" ;;
-      *)          why="the epic's newest review round does not confirm this child set ($GATE)" ;;
-    esac
-    echo "epic-review: criteria met and recorded, but epic #$EPIC was not closed: $why." >&2
-    echo "epic-review: the epic stays open and the review is not repeated — close it by hand." >&2
-    exit 8
-  fi
-  CLOSE_TEXT="Suljettu automaattisen katselmuksen perusteella: katselmus ei löytänyt hyväksyntäkriteeriä, jota alaissueiden muutokset eivät yhdessä täyttäisi. Jos sulku oli ennenaikainen, avaa epic uudelleen — sulku ei koske alaissueita."
-  if close_issue_completed "$REPO_ROOT" "$EPIC" "$CLOSE_TEXT" "$OWNER_REPO" "$REMOTE_EFF" >/dev/null 2>"$WORK_DIR/close.err"; then
+  case "$DEC" in
+    "close a "*) : ;;
+    *)
+      case "$DEC" in
+        off)                why="the automatic close is off (RUN_ISSUES_EPIC_AUTO_CLOSE=0 or the epic's $EPIC_KEEP_OPEN_LABEL label)" ;;
+        "wait held "*)      why="epic-attention is on the epic — remove it once the earlier findings are handled" ;;
+        "wait unreadable "*) why="the epic could not be re-read to confirm the review (fail-closed)" ;;
+        *)                  why="the epic's newest review round does not confirm this child set ($DEC)" ;;
+      esac
+      echo "epic-review: criteria met and recorded, but epic #$EPIC was not closed: $why." >&2
+      echo "epic-review: the epic stays open and the review is not repeated — close it by hand." >&2
+      exit 8 ;;
+  esac
+  read -r _k CL_E CL_R _w <<<"$DEC"
+  if epic_auto_close_close "$REPO_ROOT" "$EPIC" "$OWNER_REPO" "$REMOTE_EFF" "$GATE_JSON" "$CL_E" "$CL_R" "" \
+       2>"$WORK_DIR/close.err"; then
+    epic_auto_close_log "$REPO_ROOT" "$OWNER_REPO" "$EPIC" "$CL_E" "$CL_R" ""
     echo "epic-review: closed epic #$EPIC as completed (--close-on-met)."
     exit 0
   fi

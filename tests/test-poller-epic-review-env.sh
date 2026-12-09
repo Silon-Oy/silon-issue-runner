@@ -118,7 +118,7 @@ REPO="$WORK/repo"; git init -q "$REPO"
 git -C "$REPO" remote add origin https://github.com/silon-oy/demo.git
 
 # --- poller.env, sourced the way the poller sources it (no export) ----------
-unset RUN_ISSUES_EPIC_LOG RUN_ISSUES_EPIC_REVIEW_ROUNDS RUN_ISSUES_EPIC_REVIEW_MAX \
+unset RUN_ISSUES_EPIC_AUTO_CLOSE RUN_ISSUES_EPIC_AUTO_CLOSE_ON_MET RUN_ISSUES_EPIC_LOG RUN_ISSUES_EPIC_REVIEW_ROUNDS RUN_ISSUES_EPIC_REVIEW_MAX \
   RUN_ISSUES_EPIC_REVIEW_TIMEOUT RUN_ISSUES_EPIC_NOTIFY_CMD RUN_ISSUES_EPIC_NOTIFY_TIMEOUT \
   RUN_ISSUES_GITHUB_APP_ID
 NOTIFY_VALUE='/opt/notify --to "ops team" it'"'"'s'
@@ -126,6 +126,7 @@ cat > "$WORK/poller.env" <<EOF
 RUN_ISSUES_EPIC_AUTO_REVIEW=1
 RUN_ISSUES_EPIC_LOG=1
 RUN_ISSUES_EPIC_REVIEW_ROUNDS=2
+RUN_ISSUES_EPIC_AUTO_CLOSE=0
 RUN_ISSUES_GITHUB_APP_ID=x-not-forwarded
 RUN_ISSUES_EPIC_NOTIFY_CMD=$(printf '%q' "$NOTIFY_VALUE")
 EOF
@@ -156,6 +157,13 @@ got="$(jq -r 'select(.laji == "katselmus_tulos") | "\(.tiedot.tulos) \(.tiedot.k
 [ "$RC" -eq 9 ] && ok "a review exits 9 (cap note)" || bad "a rc=$RC"
 [ ! -f "$WORK/agent.log" ] && ok "a no agent call" || bad "a agent called $(wc -l < "$WORK/agent.log")x"
 [ "$(epic_review_max_rounds)" = "2" ] && ok "a the poller's own cap is the same 2" || bad "a poller cap=$(epic_review_max_rounds)"
+# The automatic close setting (issue #546) reaches the review: =0 in poller.env
+# => no --close-on-met, and the value itself is forwarded (the cap note above is
+# the off behaviour; the close at the cap is pinned in test-epic-review-cli.sh).
+case "$CMD" in *"--close-on-met"*) bad "a --close-on-met passed despite RUN_ISSUES_EPIC_AUTO_CLOSE=0" ;;
+  *) ok "a RUN_ISSUES_EPIC_AUTO_CLOSE=0 => no --close-on-met" ;; esac
+case "$CMD" in *"RUN_ISSUES_EPIC_AUTO_CLOSE=0"*) ok "a RUN_ISSUES_EPIC_AUTO_CLOSE is forwarded" ;;
+  *) bad "a RUN_ISSUES_EPIC_AUTO_CLOSE not forwarded: $CMD" ;; esac
 
 # ---- b: a free-form value survives unchanged ------------------------------
 seen="$(env -i PATH="$PATH" bash -c "${CMD%% \'*} printenv RUN_ISSUES_EPIC_NOTIFY_CMD" 2>/dev/null)"

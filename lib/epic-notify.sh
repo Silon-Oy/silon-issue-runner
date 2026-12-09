@@ -22,15 +22,17 @@
 # a future one) is covered without touching this file. The final notification
 # is the one exception keyed by kind or by state, guarded by `final_sent` so an
 # epic gets exactly one. Which event ends an epic is epic_ends_on_close
-# (lib/epic-log.sh, the rule the report queue also uses; issue #544):
-#   - unsupervised (a human closes it): `epic_valmis`, every child closed;
-#   - supervised (the supervision closes it after an approved final review):
-#     the closure — `valvonta_sulje_epic`, or the log state file's
-#     `absent: true` (GitHub confirmed the epic closed or unlabelled; the
-#     closure itself is never a log line). Its `epic_valmis` sends nothing: a
-#     review ending in findings already reaches the human as a `huomio`.
-# `valvonta_sulje_epic` and `absent` end either kind (an unsupervised epic whose
-# `epic_valmis` predates the baseline still gets its one notification).
+# (lib/epic-log.sh; issues #544, #546):
+#   - closed by a human (unsupervised, automatic close off): `epic_valmis`,
+#     every child closed;
+#   - closed by the supervision or by the runner's automatic close (the
+#     default): the closure — `valvonta_sulje_epic`, `epic_automaattisulku`, or
+#     the log state file's `absent: true` (GitHub confirmed the epic closed or
+#     unlabelled). Its `epic_valmis` sends nothing: findings become new
+#     children after it, and a review ending in findings already reaches the
+#     human as a `huomio`.
+# The closure kinds and `absent` end either kind (an epic whose `epic_valmis`
+# predates the baseline still gets its one notification).
 #
 # Idempotence (idempotent-retry). Per epic a cursor `<base>.notify.json`
 # {seq, final_sent} remembers the last handled seq. It moves only after the
@@ -136,12 +138,14 @@ _epic_notify_payload() {
 
 # _epic_notify_final_kinds <ends-on-close: true|false> — the log kinds that end
 # an epic, as a JSON array. The one list both the send loop and the pending
-# count read (single-rule); which applies is epic_ends_on_close's answer.
+# count read (single-rule); which applies is epic_ends_on_close's answer. The
+# closure kinds: valvonta_sulje_epic (the supervision closed it) and
+# epic_automaattisulku (the runner's automatic close, issue #546).
 _epic_notify_final_kinds() {
   if [ "$1" = "true" ]; then
-    printf '["valvonta_sulje_epic"]'
+    printf '["valvonta_sulje_epic","epic_automaattisulku"]'
   else
-    printf '["epic_valmis","valvonta_sulje_epic"]'
+    printf '["epic_valmis","valvonta_sulje_epic","epic_automaattisulku"]'
   fi
 }
 

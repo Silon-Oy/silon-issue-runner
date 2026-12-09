@@ -26,14 +26,16 @@
 #
 #   3. ANNOUNCE completion: when every child is closed, the epic gets a summary
 #      comment listing the children (and their PRs, best-effort) plus an
-#      `epic-complete` label — ONCE. The runner does NOT close the epic: closing
-#      is a human decision (the epic body may carry acceptance criteria a human
-#      must verify), and GitHub's native auto-close wins if the repo enables it
-#      (§4.1, avoin päätös F; the cycle review pinned this additive form).
+#      `epic-complete` label — ONCE.
 #
-#   4. NAME a complete, not-yet-reviewed epic in EPIC_REVIEW_DUE when
+#   4. CLOSE a complete epic, or turn its review findings into children, by the
+#      ONE close rule of lib/epic-close.sh (issue #546, default on; off with
+#      RUN_ISSUES_EPIC_AUTO_CLOSE=0 or the epic's epic-keep-open label). This
+#      replaced decision F (§4.1), where the close was always a human's.
+#
+#   5. NAME a complete, not-yet-reviewed epic in EPIC_REVIEW_DUE when
 #      RUN_ISSUES_EPIC_AUTO_REVIEW=1 (issue #446). The poller starts epic-review.sh
-#      for it; closing on met criteria is that script's opt-in --close-on-met.
+#      for it.
 #
 # Only functions are defined here — no work at source time — so it is safe to
 # source from the poller (which already has issue.sh / labels.sh loaded) and
@@ -62,6 +64,10 @@ _EPIC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # shellcheck source=sha256.sh
 . "$_EPIC_DIR/sha256.sh"
+# epic_auto_close_decision / epic_auto_close_apply (issue #546) — the close rule
+# of a complete epic and its writes. Function-only.
+# shellcheck source=epic-close.sh
+. "$_EPIC_DIR/epic-close.sh"
 
 # The epic review markers (epic-review.sh). ONE definition: the review writes
 # them and the round decision (epic_review_round_state) reads them for both the
@@ -80,6 +86,9 @@ EPIC_REVIEW_CAP_PREFIX="<!-- run-issues:epic-review-cap"
 # The heading a findings review comment carries; the legacy marker's result is
 # read from it.
 EPIC_REVIEW_FINDINGS_HEADING="Epicin katselmus: löydöksiä"
+# The numbered marker's opening, for readers that look up ONE round's comment
+# (lib/epic-close.sh): `<prefix><N> result=…`.
+EPIC_REVIEW_ROUND_PREFIX="<!-- run-issues:epic-review round="
 
 # _epic_log <message> — best-effort logger, same spirit as run-terminate.sh's
 # _run_terminate_log. orchestrate.sh/poller callers with a log() function get it;
@@ -403,7 +412,7 @@ epic_process_one() {
   epic_json=$(mktemp -t epic-json.XXXXXX)
   # shellcheck disable=SC2064
   trap "rm -f '$epic_json'" RETURN
-  if ! fetch_issue_json "$repo" "$epic" "$owner_repo" "$remote" > "$epic_json" 2>/dev/null; then
+  if ! epic_fetch_json "$repo" "$epic" "$owner_repo" "$remote" > "$epic_json" 2>/dev/null; then
     _epic_log "epic #$epic: could not fetch epic issue — skipping this tick"
     return 0
   fi
@@ -471,28 +480,83 @@ epic_process_one() {
 $children
 EOF
 
+  # 3a. A HALF-DONE FINDINGS CONVERSION (issue #546) is finished at once, even
+  # though its first children are open: the check reads only the epic and child
+  # list already in hand, so an epic without one costs nothing more.
+  if [ "$total" -gt "$closed" ]; then
+    local open_fp
+    open_fp="$(epic_review_children_fp "$children")"
+    if epic_auto_close_convert_pending "$epic" "$epic_json" "$children" "$open_fp"; then
+      if epic_auto_close_apply "$repo" "$epic" "$owner_repo" "$remote" "$epic_json" \
+           "$(epic_auto_close_decision "$epic_json" "$open_fp" 0)"; then :; fi
+    fi
+  fi
+
   # 3. COMPLETION — every child closed, at least one child, announced once.
   if [ "$total" -gt 0 ] && [ "$closed" -eq "$total" ]; then
     local complete_marker="<!-- run-issues:epic-complete -->"
-    local announced_now=0
+    local announced_now=0 children_fp dec
+    children_fp="$(epic_review_children_fp "$children")"
     if _epic_labels_have "$epic_json" "epic-complete" \
        || _epic_issue_has_comment_marker "$epic_json" "$complete_marker"; then
       : # already announced — do not repeat
     else
-      _epic_announce_complete "$repo" "$epic" "$epic_title" "$children" "$owner_repo" "$remote" "$complete_marker"
+      _epic_announce_complete "$repo" "$epic" "$epic_title" "$children" "$owner_repo" "$remote" "$complete_marker" "$epic_labels_csv" "$children_fp"
       announced_now=1
     fi
-    # 4. REVIEW DUE (opt-in, issue #446): only NAME the epic; the poller starts
+    # 4. AUTOMATIC CLOSE (issue #546, default on): the ONE close rule
+    # (epic_auto_close_decision) on the epic read this tick. Findings with
+    # rounds left become children (any epic, supervised too — the conversion is
+    # not a close); a close is applied here unless the epic is supervised, whose
+    # sulje_epic applies the same rule as the supervision's action. An epic
+    # acted on this tick is not named for review.
+    dec="$(epic_auto_close_decision "$epic_json" "$children_fp" "$announced_now")"
+    case "$dec" in
+      "wait first_tick"*)
+        # Condition c's first tick for THIS child set: record it (the
+        # announcement carries it when it was posted this tick). The marker is
+        # bound to the child-set fingerprint, so a child added after an earlier
+        # completion needs two ticks again — epic-complete is never removed.
+        if [ "$announced_now" != "1" ] && [ -n "$children_fp" ] \
+           && [ "${RUN_ISSUES_EPIC_AUTO_REVIEW:-0}" != "1" ] \
+           && ! _epic_issue_has_comment_marker "$epic_json" "$(epic_all_closed_marker "$children_fp")"; then
+          comment_issue "$repo" "$epic" "$(epic_all_closed_marker "$children_fp")
+Epicin kaikki alaissueet ovat kiinni. Jos ne ovat yhä kiinni seuraavalla tarkistuksella, runner sulkee epicin." \
+            "$owner_repo" "$remote" >/dev/null 2>&1 || true
+          _epic_log "epic #$epic: every child closed for child set $children_fp — the close follows on the next tick"
+        fi ;;
+      convert*)
+        if epic_auto_close_apply "$repo" "$epic" "$owner_repo" "$remote" "$epic_json" "$dec"; then :; fi
+        return 0 ;;
+      close*)
+        if _epic_close_by_supervision "$epic_labels_csv"; then
+          _epic_log "epic #$epic: close due ($dec) — left to the supervision's sulje_epic"
+        else
+          if epic_auto_close_apply "$repo" "$epic" "$owner_repo" "$remote" "$epic_json" "$dec"; then :; fi
+          return 0
+        fi ;;
+    esac
+    # 5. REVIEW DUE (opt-in, issue #446): only NAME the epic; the poller starts
     # the review detached (epic-review.sh in tmux), at most one per tick. Running
     # it here would block the tick for the agent call and run it without the
     # machine env file the poller never reads (CLAUDE.md §8).
-    if _epic_review_due "$epic_json" "$announced_now" "$(epic_review_children_fp "$children")"; then
+    if _epic_review_due "$epic_json" "$announced_now" "$children_fp"; then
       EPIC_REVIEW_DUE="${EPIC_REVIEW_DUE:+$EPIC_REVIEW_DUE }$epic"
       _epic_log "epic #$epic: complete and a review round (or its cap note) is due — review due"
     fi
   fi
 
   return 0
+}
+
+# _epic_close_by_supervision <epic-labels-csv> — 0 when the epic's close belongs
+# to the supervision (lib/epic-supervise.sh sulje_epic, issue #527): the epic
+# carries the supervised label and the event log — the supervision's only
+# driver — is on. The label's trust is the supervision's own check; an
+# untrusted label logs valvonta_ei_kaytossa there, once.
+_epic_close_by_supervision() {
+  [ "${RUN_ISSUES_EPIC_LOG:-0}" = "1" ] || return 1
+  _epic_csv_has "$1" "${SUPERVISED_LABEL:-supervised}"
 }
 
 # _epic_review_due <epic-json-file> <announced-now> <children-fp> — 0 when the
@@ -572,7 +636,7 @@ epic_review_max_rounds() {
 # here because they steer the event log's notifications; epic-review.sh does
 # not run the notify command itself — the poller's epic_notify_tick sends from
 # the log lines the review writes.
-EPIC_REVIEW_FORWARD_VARS="RUN_ISSUES_EPIC_LOG RUN_ISSUES_EPIC_REVIEW_ROUNDS RUN_ISSUES_EPIC_REVIEW_MAX RUN_ISSUES_EPIC_REVIEW_TIMEOUT RUN_ISSUES_EPIC_NOTIFY_CMD RUN_ISSUES_EPIC_NOTIFY_TIMEOUT"
+EPIC_REVIEW_FORWARD_VARS="RUN_ISSUES_EPIC_LOG RUN_ISSUES_EPIC_AUTO_CLOSE RUN_ISSUES_EPIC_AUTO_CLOSE_ON_MET RUN_ISSUES_EPIC_REVIEW_ROUNDS RUN_ISSUES_EPIC_REVIEW_MAX RUN_ISSUES_EPIC_REVIEW_TIMEOUT RUN_ISSUES_EPIC_NOTIFY_CMD RUN_ISSUES_EPIC_NOTIFY_TIMEOUT"
 
 # epic_review_forward_env — prints ` NAME=<%q value>` for every name in
 # EPIC_REVIEW_FORWARD_VARS that is SET in this process (an empty value counts as
@@ -767,21 +831,27 @@ _epic_post_attention() {
   return "$rc"
 }
 
-# _epic_announce_complete <repo> <epic> <epic-title> <children-tsv> <owner/repo> <remote> <marker>
+# _epic_announce_complete <repo> <epic> <epic-title> <children-tsv> <owner/repo> <remote> <marker> [<epic-labels-csv>] [<children-fp>]
 # Post a one-time completion summary listing every child (and its PRs,
-# best-effort) and add the epic-complete label. Does NOT close the epic; with
-# both RUN_ISSUES_EPIC_AUTO_REVIEW and RUN_ISSUES_EPIC_AUTO_CLOSE_ON_MET at 1 the
-# text says the automatic review may close it (issue #446).
+# best-effort) and add the epic-complete label. Does NOT close the epic itself;
+# the text says what the automatic close (issue #546) will do next, or — when it
+# is off (setting, or epic-keep-open in <epic-labels-csv>) — that the close is a
+# human's.
 _epic_announce_complete() {
-  local repo="$1" epic="$2" epic_title="$3" children="$4" owner_repo="$5" remote="$6" marker="$7"
-  local body_file
+  local repo="$1" epic="$2" epic_title="$3" children="$4" owner_repo="$5" remote="$6" marker="$7" elabels="${8:-}" fp="${9:-}"
+  local body_file auto_close=0
+  if epic_auto_close_enabled && ! _epic_csv_has "$elabels" "$EPIC_KEEP_OPEN_LABEL"; then auto_close=1; fi
   body_file=$(mktemp -t epic-done.XXXXXX)
   {
     echo "$marker"
+    # Condition c's first tick (issue #546): this child set was seen closed.
+    [ -z "$fp" ] || epic_all_closed_marker "$fp"; [ -z "$fp" ] || echo
     echo "## /run-issues — Epicin kaikki alaissueet valmiit"
     echo
-    if [ "${RUN_ISSUES_EPIC_AUTO_REVIEW:-0}" = "1" ] && [ "${RUN_ISSUES_EPIC_AUTO_CLOSE_ON_MET:-0}" = "1" ]; then
-      echo "Epicin \`${epic_title:-#$epic}\` jokainen alaissue on suljettu. Seuraavaksi automaattinen katselmus vertaa alaissueiden muutoksia epicin hyväksyntäkriteereihin: jos kriteerit täyttyvät, runner sulkee epicin, ja jos katselmus löytää puutteita, epic jää auki ja päätös jää ihmiselle."
+    if [ "$auto_close" = "1" ] && [ "${RUN_ISSUES_EPIC_AUTO_REVIEW:-0}" = "1" ]; then
+      echo "Epicin \`${epic_title:-#$epic}\` jokainen alaissue on suljettu. Seuraavaksi automaattinen katselmus vertaa alaissueiden muutoksia epicin hyväksyntäkriteereihin: jos kriteerit täyttyvät, runner sulkee epicin. Jos katselmus löytää puutteita, runner tekee jokaisesta löydöksestä epicin alaissueen, ja uusi katselmuskierros tarkistaa korjaukset. Kun kierrosten enimmäismäärä täyttyy, jäljelle jääneet löydökset siirtyvät jatkoissueen ilman ajolabeleita, ja runner sulkee epicin. Sulun voi estää lisäämällä epicille labelin \`$EPIC_KEEP_OPEN_LABEL\`."
+    elif [ "$auto_close" = "1" ]; then
+      echo "Epicin \`${epic_title:-#$epic}\` jokainen alaissue on suljettu. Jos alaissueet ovat yhä kiinni seuraavalla tarkistuksella, runner sulkee epicin. Sulun voi estää lisäämällä epicille labelin \`$EPIC_KEEP_OPEN_LABEL\`."
     else
       echo "Epicin \`${epic_title:-#$epic}\` jokainen alaissue on suljettu. Runner **ei sulje epiciä** — sulkupäätös jää ihmiselle (epicin runko voi sisältää hyväksyntäkriteereitä, jotka on tarkistettava). Jos repo käyttää GitHubin natiivia auto-closea, se sulkee epicin itse."
     fi
