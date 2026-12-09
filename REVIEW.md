@@ -29,6 +29,17 @@ vain, kun niitä etsitään nimeltä.
 - **Epäonnistunut haku kirjataan päätöksenä (§5.7).** `SKIP_UNKNOWN` tai tyhjä payload
   kirjoitetaan `state.jsonl`iin päätöksenä. Samaan luokkaan kuuluu ohitusloki, joka kirjoittaa
   rivin joka tikillä eikä vaimenna toistoa.
+- **Päätösdata epäluotetun kirjoittajan kommentista (kommenttien luottamus, `lib/issue.sh`,
+  #343).** Marker, löydöslohko, kierrosmerkintä tai sulku- tai jatkopäätös luetaan issuen
+  kommenteista, jotka on haettu `fetch_issue_json`illa ilman `issue_trusted_json`-suodatusta.
+  Vika on myös oma kirjoittajatarkistus jaetun suodattimen rinnalla. Kuka tahansa
+  kommentoija voi kirjoittaa markerin, joten väärennetty marker ohjaa silloin automaatiota:
+  sulkee epicin tai kuluttaa kierroksen. Ilman suodatusta luotettu on vain issuen runko.
+  Toinen muoto: luottamustarkistuksen ohimenevä virhe (oikeuksien API-kutsu kaatuu,
+  välimuisti on tyhjä) muuttuu päätökseksi kumpaan tahansa suuntaan. Joko luotetun
+  kirjoittajan kommentti pudotetaan hiljaa ja puuttuva marker luetaan "ei markeria"
+  -tilaksi, jolloin toimenpide toistuu, tai tarkistamaton kommentti hyväksytään.
+  Lukukelvoton luottamus on tuntematon tila: oikea muoto ohittaa tikin eikä tee päätöstä.
 - **Havainto sidotaan tekoon, ei tilaan (§5.6).** Siivous tai jälkityö ajetaan vain siinä
   haarassa, jossa skripti itse teki muutoksen, ja muut reitit samaan tilaan jäävät ilman.
   Purkupoluilla puuttuva turvaportti (elävä ajo, vieras host, issue ei varmasti kiinni, avoin
