@@ -776,9 +776,15 @@ watch_one() {
     local files_or="$PR_OWNER_REPO"
     [ -n "$files_or" ] || \
       files_or=$(resolve_remote_to_owner_repo "$REPO_ROOT" "$PR_ROUTE_REMOTE" 2>/dev/null || true)
-    local rl_before="${PR_RATE_LIMITED:-0}"
+    # gh_route runs in the $(…) subshell here, so its PR_RATE_LIMITED never
+    # reaches this shell; the shared backoff file it trips does.
+    local rl_file rl_before=0
+    rl_file=$(rate_limit_state_file)
+    rate_limit_active "$rl_file" && rl_before=1
     pr_json=$(review_guide_complete_files "$pr_json" gh_route "$files_or" "$pr_num")
-    if [ "$rl_before" = 0 ] && [ "${PR_RATE_LIMITED:-0}" != 0 ]; then
+    if [ "$rl_before" = 0 ] && rate_limit_active "$rl_file"; then
+      PR_RATE_LIMITED=1
+      TICK_ERRORS=$((TICK_ERRORS + 1))
       log "PR #$pr_num file list hit the rate limit — skipping this tick"
       _release
       return 4

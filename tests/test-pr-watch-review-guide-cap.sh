@@ -11,6 +11,7 @@
 #   B  132 files, one the guide        -> held, "muuttaa katselmointiohjetta"
 #   C  the full listing fails          -> held, the comment says the list could
 #                                         not be read; once per head
+#   R  the full listing is rate-limited -> skipped: no hold, no comment
 #   S  a PR under the cap              -> no listing call at all (CLAUDE.md §5.4)
 #
 # Plain bash, mocked gh, no network. Foreign host so P9 local cleanup is skipped.
@@ -45,7 +46,7 @@ trap 'rm -rf "$ROOT_WORK"' EXIT
 # new_case <name> <view-files> <api-mode> — api-mode: plain | guide | fail.
 # Sets WORK, REPO, CALLS.
 new_case() {
-  WORK="$ROOT_WORK/$1"; mkdir -p "$WORK/bin"
+  WORK="$ROOT_WORK/$1"; mkdir -p "$WORK/bin" "$WORK/logs"
   REPO="$WORK/repo"
   git init -q "$REPO"
   git -C "$REPO" symbolic-ref HEAD refs/heads/main
@@ -62,6 +63,7 @@ case "\$*" in
   "api --paginate repos/"*"/pulls/"*"/files"*)
     case "\$(cat "\$W/api-mode")" in
       fail) echo "gh: Server Error (HTTP 502)" >&2; exit 1 ;;
+      ratelimit) echo "gh: API rate limit exceeded (HTTP 403)" >&2; exit 1 ;;
       guide) seq 1 131 | sed 's/^/src\/f/'; echo REVIEW.md ;;
       *) seq 1 132 | sed 's/^/src\/f/' ;;
     esac
@@ -98,6 +100,7 @@ seed() {
 
 tick() {
   OUT=$( env PATH="$WORK/bin:$PATH" RUN_ISSUES_LOCK_ROOT="$WORK/locks" \
+           RUN_ISSUES_LOG_DIR="$WORK/logs" \
            "$PRWATCH" "$REPO" "$1" 2>&1 )
   RC=$?
 }
@@ -147,6 +150,18 @@ check "C2 still no merge call" "$(count '^gh pr merge' "$CALLS")" "0"
 printf 'plain' > "$WORK/api-mode"
 tick 733
 check "C3 recovered listing -> merged" "$RC" "0"
+
+echo "=== R: the full listing is rate-limited -> skipped, not held ==="
+new_case R 100 ratelimit
+RD=$(seed "20261201-1300-issue-75" 75 755)
+tick 755
+check "R rc 4 (skipped)" "$RC" "4"
+check "R no merge call" "$(count '^gh pr merge' "$CALLS")" "0"
+check "R no hold comment" "$(count 'review-guide-hold' "$WORK/comments.md")" "0"
+grep -q 'SKIP_REVIEW_GUIDE' "$RD/state.jsonl" \
+  && fail "R rate-limited listing recorded as a hold" || pass "R no hold recorded"
+[ -s "$WORK/logs/.rate-limit-backoff" ] \
+  && pass "R shared backoff tripped" || fail "R shared backoff not tripped"
 
 echo "=== S: a PR under the cap makes no listing call ==="
 new_case S 12 plain
