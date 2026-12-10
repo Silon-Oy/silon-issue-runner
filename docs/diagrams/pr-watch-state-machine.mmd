@@ -17,21 +17,24 @@ stateDiagram-v2
     P3_Classify --> NOT_MERGEABLE: gh pr view failed
 
     P4_Decide: P4 Decide\npr_decide()
-    P4_Decide --> P5c_Gate: MERGE
+    P4_Decide --> P5a_Base: MERGE
     P4_Decide --> P5_Resolve: REBASE (conflict-res ON)
     P4_Decide --> P5b_FixCI: FIX_CI (ci-repair ON)
     P4_Decide --> NOT_MERGEABLE: SKIP_* / WAIT_*
 
     P5_Resolve: P5 Resolve\nrebase origin/main in feature worktree\nconflict -> AI resolves in worktree\nthen force-push + mandatory CI revalidation
-    P5_Resolve --> P5c_Gate: rebase clean (direct or AI-resolved) + CI green
+    P5_Resolve --> P5a_Base: rebase clean (direct or AI-resolved) + CI green
     P5_Resolve --> CONFLICT: AI could not resolve -> abort + comment
     P5_Resolve --> CONFLICT: CI not green after rebase
     P5_Resolve --> NOT_MERGEABLE: no worktree / fetch failed / blocked
 
     P5b_FixCI: P5b FixCI\nAI repairs red CI in feature worktree\nthen force-push + mandatory CI revalidation
-    P5b_FixCI --> P5c_Gate: fixed + CI green
+    P5b_FixCI --> P5a_Base: fixed + CI green
     P5b_FixCI --> CI_HELD: no fix / CI still red / cap reached
 
+    P5a_Base: P5a Base currency (issue #560, any conflict-resolution setting)\ncompare base...head behind_by, again before P6 when a gate ran
+    P5a_Base --> P5c_Gate: up to date
+    P5a_Base --> NOT_MERGEABLE: behind -> update-branch (expected_head_sha), wait for fresh green CI / compare unreadable or timed out / update refused
     P5c_Gate: P5c Merge gates, in order: review (heavy-run issue only, no switch), security (PR_WATCH_ENABLE_SECURITY_GATE), semantic (PR_WATCH_ENABLE_SEMANTIC_CHECK)\nsemantic trigger first, no agent: 1 REST listing of merged auto-run/ siblings since run start, dir overlap?\nagent reviews the final diff base...head, result per head SHA (semantic: head + base SHA)\nholding finding -> AI fix in worktree + CI revalidation + re-review\n(fix-attempt cap; a reviewed head is never reviewed again; a head move re-runs every gate)
     P5c_Gate --> P6_Merge: clean / below threshold / semantic not triggered (gate OFF: pass-through)
     P5c_Gate --> GATE_HELD: fix failed / cap spent / review did not run

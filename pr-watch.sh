@@ -1028,8 +1028,10 @@ watch_one() {
   # what the merge would produce. Checked here, before the gates, so no agent
   # review is spent on a stale base, and again before P6 when a gate may have
   # waited. pr_decide stays pure: the check needs the network.
-  local bs_rc=0
-  pr_base_sync "$pr_num" "$run_dir" || bs_rc=$?
+  # The base as the rebase / CI-repair / gate paths read it (same fallback).
+  local bs_rc=0 base_ref
+  base_ref=$(jq -r '.baseRefName // "main"' <<<"$pr_json" 2>/dev/null || echo main)
+  pr_base_sync "$pr_num" "$run_dir" "$base_ref" || bs_rc=$?
   if [ "$bs_rc" -ne 0 ]; then
     _release
     return "$bs_rc"
@@ -1110,7 +1112,7 @@ watch_one() {
   # any gate nothing ran since P5a, so its verdict still holds.
   if [ "$gates_on" -gt 0 ] || [ "$PR_WATCH_ENABLE_DATA_MIGRATION_GATE" = "1" ]; then
     bs_rc=0
-    pr_base_sync "$pr_num" "$run_dir" || bs_rc=$?
+    pr_base_sync "$pr_num" "$run_dir" "$base_ref" || bs_rc=$?
     if [ "$bs_rc" -ne 0 ]; then
       _release
       return "$bs_rc"
@@ -1273,7 +1275,9 @@ watch_one() {
   return 0
 }
 
-# pr_base_sync <pr-number> <run-dir> — the merge's base-currency gate (#560).
+# pr_base_sync <pr-number> <run-dir> <base-ref> — the merge's base-currency
+# gate (#560). <base-ref> is the P3 snapshot's baseRefName, the base every other
+# step of this tick (the gates included) works against; only the head is re-read.
 #
 # A MERGE decision says the PR's CI is green, not that the CI ran against the
 # base branch as it is now: without a branch-protection "up to date" rule GitHub
@@ -1295,7 +1299,7 @@ watch_one() {
 # A waiting state, not a human's: no label, no comment. Both network calls are
 # bounded by PR_WATCH_BASE_SYNC_TIMEOUT through gh_route.
 pr_base_sync() {
-  local pr_num="$1" run_dir="$2" view head base path cmp behind verdict out
+  local pr_num="$1" run_dir="$2" base="$3" view head path cmp behind verdict out
   PR_BASE_SYNCED_SHA=""
   local has_rd=0
   [ -n "$run_dir" ] && [ -d "$run_dir" ] && has_rd=1
@@ -1303,9 +1307,8 @@ pr_base_sync() {
     || log "PR #$pr_num: no timeout binary (timeout/gtimeout) on this machine — base compare runs unbounded"
   # Fresh: REBASE / FIX_CI / a merge gate fix may have moved the head since P3.
   view=$(GH_ROUTE_TIMEOUT="$PR_WATCH_BASE_SYNC_TIMEOUT" \
-    gh_route pr view "$pr_num" --json headRefOid,baseRefName 2>/dev/null) || view=""
+    gh_route pr view "$pr_num" --json headRefOid 2>/dev/null) || view=""
   head=$(jq -r '.headRefOid // empty' <<<"$view" 2>/dev/null || true)
-  base=$(jq -r '.baseRefName // empty' <<<"$view" 2>/dev/null || true)
   behind=""
   if [ -n "$head" ] && [ -n "$base" ]; then
     path="repos/$(_labels_repo_path "$PR_OWNER_REPO")"

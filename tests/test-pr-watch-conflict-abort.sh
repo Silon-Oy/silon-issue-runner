@@ -67,6 +67,7 @@ LABELS_LOG="$WORK/labels.log"; : > "$LABELS_LOG"
 cat > "$BIN/gh" <<SH
 #!/usr/bin/env bash
 case "\$*" in "api repos/"*"/parent") echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;; esac  # no epic parent (#512)
+case "\$*" in "api repos/"*"/compare/"*) echo '{"behind_by":0}'; exit 0 ;; esac  # base up to date (#560)
 case "\$1" in
   api) printf '%s\n' "\$*" >> "$LABELS_LOG"; exit 0 ;;   # label writes
 esac

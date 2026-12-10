@@ -117,6 +117,7 @@ MERGE_FLAG="$WORK_A/merge_called"
 cat > "$BIN/gh" <<SH
 #!/usr/bin/env bash
 case "\$*" in "api repos/"*"/parent") echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;; esac  # no epic parent (#512)
+case "\$*" in "api repos/"*"/compare/"*) echo '{"behind_by":0}'; exit 0 ;; esac  # base up to date (#560)
 case "\$1" in
   api) exit 0 ;;                       # label writes — not expected here
 esac
@@ -205,6 +206,7 @@ COMMENT_FLAG="$WORK_B/comment_called"
 cat > "$BIN/gh" <<SH
 #!/usr/bin/env bash
 case "\$*" in "api repos/"*"/parent") echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;; esac  # no epic parent (#512)
+case "\$*" in "api repos/"*"/compare/"*) echo '{"behind_by":0}'; exit 0 ;; esac  # base up to date (#560)
 case "\$1" in
   api) printf '%s\n' "\$*" >> "$LABELS_LOG"; exit 0 ;;
 esac
@@ -273,6 +275,7 @@ COMMENT_FLAG="$WORK_C/comment_called"
 cat > "$BIN/gh" <<SH
 #!/usr/bin/env bash
 case "\$*" in "api repos/"*"/parent") echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;; esac  # no epic parent (#512)
+case "\$*" in "api repos/"*"/compare/"*) echo '{"behind_by":0}'; exit 0 ;; esac  # base up to date (#560)
 case "\$1" in
   api) printf '%s\n' "\$*" >> "$LABELS_LOG"; exit 0 ;;
 esac
@@ -356,6 +359,7 @@ CHECKS_FLAG="$WORK_D/checks_called"
 cat > "$BIN/gh" <<SH
 #!/usr/bin/env bash
 case "\$*" in "api repos/"*"/parent") echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;; esac  # no epic parent (#512)
+case "\$*" in "api repos/"*"/compare/"*) echo '{"behind_by":0}'; exit 0 ;; esac  # base up to date (#560)
 case "\$1" in
   api) printf '%s\n' "\$*" >> "$LABELS_LOG"; exit 0 ;;
 esac
@@ -441,6 +445,7 @@ run_stop_scenario() {
   cat > "$bin/gh" <<SH
 #!/usr/bin/env bash
 case "\$*" in "api repos/"*"/parent") echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;; esac  # no epic parent (#512)
+case "\$*" in "api repos/"*"/compare/"*) echo '{"behind_by":0}'; exit 0 ;; esac  # base up to date (#560)
 case "\$1" in
   api) printf '%s\n' "\$*" >> "$S_LABELS"; exit 0 ;;
 esac

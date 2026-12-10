@@ -114,6 +114,7 @@ CALLS_A="$A/gh-calls.log"; : > "$CALLS_A"
 cat > "$BIN_A/gh" <<SH
 #!/usr/bin/env bash
 case "\$*" in "api repos/"*"/parent") echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;; esac  # no epic parent (#512)
+case "\$*" in "api repos/"*"/compare/"*) echo '{"behind_by":0}'; exit 0 ;; esac  # base up to date (#560)
 printf '%s\n' "\$*" >> "$CALLS_A"
 case "\$1 \$2" in
   "pr view")
@@ -185,6 +186,7 @@ FLAG_B="$B/merged.flag"
 cat > "$BIN_B/gh" <<SH
 #!/usr/bin/env bash
 case "\$*" in "api repos/"*"/parent") echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;; esac  # no epic parent (#512)
+case "\$*" in "api repos/"*"/compare/"*) echo '{"behind_by":0}'; exit 0 ;; esac  # base up to date (#560)
 printf '%s\n' "\$*" >> "$CALLS_B"
 case "\$1 \$2" in
   "pr view")
