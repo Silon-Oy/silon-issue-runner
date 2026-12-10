@@ -124,7 +124,7 @@ case "\$1 \$2" in
     cat <<'JSON'
 {"state":"OPEN","isDraft":false,"mergeable":"MERGEABLE","mergeStateStatus":"CLEAN",
  "labels":[{"name":"auto-merge"}],"statusCheckRollup":[],
- "headRefName":"feature/x","baseRefName":"$base"}
+ "headRefName":"feature/x","headRefOid":"0123456789abcdef0123456789abcdef01234567","baseRefName":"$base"}
 JSON
     ;;
   "pr merge")   echo "merged (mock)" ;;

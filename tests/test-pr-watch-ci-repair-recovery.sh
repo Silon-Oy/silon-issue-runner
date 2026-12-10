@@ -98,19 +98,19 @@ seed_run() {
 PR_VIEW_RED='{"state":"OPEN","isDraft":false,"mergeable":"MERGEABLE","mergeStateStatus":"BLOCKED",
  "labels":[{"name":"auto-merge"}],
  "statusCheckRollup":[{"__typename":"CheckRun","name":"e2e","status":"COMPLETED","conclusion":"FAILURE"}],
- "headRefName":"feature/x","baseRefName":"main"}'
+ "headRefName":"feature/x","headRefOid":"0123456789abcdef0123456789abcdef01234567","baseRefName":"main"}'
 
 # Same red PR but ALSO carrying needs-human (the CI-repair hold flag).
 PR_VIEW_RED_HELD='{"state":"OPEN","isDraft":false,"mergeable":"MERGEABLE","mergeStateStatus":"BLOCKED",
  "labels":[{"name":"auto-merge"},{"name":"needs-human"}],
  "statusCheckRollup":[{"__typename":"CheckRun","name":"e2e","status":"COMPLETED","conclusion":"FAILURE"}],
- "headRefName":"feature/x","baseRefName":"main"}'
+ "headRefName":"feature/x","headRefOid":"0123456789abcdef0123456789abcdef01234567","baseRefName":"main"}'
 
 # A green, CLEAN, labelled PR (=> MERGE). needs-human already removed by a human.
 PR_VIEW_GREEN='{"state":"OPEN","isDraft":false,"mergeable":"MERGEABLE","mergeStateStatus":"CLEAN",
  "labels":[{"name":"auto-merge"}],
  "statusCheckRollup":[{"__typename":"CheckRun","name":"e2e","status":"COMPLETED","conclusion":"SUCCESS"}],
- "headRefName":"feature/x","baseRefName":"main"}'
+ "headRefName":"feature/x","headRefOid":"0123456789abcdef0123456789abcdef01234567","baseRefName":"main"}'
 
 # ===========================================================================
 # Scenario E — CLI unusable at classify time => FIX_CI downgraded to WAIT_CI.

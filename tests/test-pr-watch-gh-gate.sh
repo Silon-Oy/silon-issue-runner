@@ -87,7 +87,7 @@ case "$1 $2" in
     fi
     cat <<'JSON'
 {"state":"OPEN","isDraft":false,"mergeable":"MERGEABLE","mergeStateStatus":"CLEAN",
- "labels":[{"name":"auto-merge"}],"statusCheckRollup":[],"headRefName":"feature/x"}
+ "labels":[{"name":"auto-merge"}],"statusCheckRollup":[],"headRefName":"feature/x","headRefOid":"0123456789abcdef0123456789abcdef01234567"}
 JSON
     ;;
   "pr merge") echo "merged (mock)" ;;

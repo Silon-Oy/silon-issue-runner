@@ -103,6 +103,7 @@ case "$*" in
                       body: "EPIC-BODY-MARK: allekirjoitettu sopimus näkyy heti, ei ryhmässä myöhemmin.",
                       labels: $l, repository_url: "https://api.github.com/repos/o/r"}'; exit 0 ;;
     esac ;;
+  "api repos/"*"/compare/"*) echo '{"behind_by":0}'; exit 0 ;;  # base up to date (#560)
   *"/events"*)
     [ "${GH_EVENTS_FAIL:-0}" = 1 ] && exit 1
     printf '%s\n' "${GH_EVENTS:-[]}"; exit 0 ;;
