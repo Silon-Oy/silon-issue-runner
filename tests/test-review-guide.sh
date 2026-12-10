@@ -386,6 +386,46 @@ F0=$FAIL
   review_guide_touches '{"state":"OPEN"}' && { echo "FAIL G: no files key touching"; rc=1; }
   big=$(jq -nc '{files: [range(100) | {path: "f\(.)"}]}')
   review_guide_touches "$big" || { echo "FAIL G: a list at the cap is not fail-closed"; rc=1; }
+  # Issue #558: a capped list confirmed complete decides on its paths; the
+  # hold names its cause.
+  [ "$(review_guide_hold_reason "$big")" = unreadable ] || { echo "FAIL G: unconfirmed cap not 'unreadable'"; rc=1; }
+  done_big=$(jq -c '.filesComplete = true' <<<"$big")
+  review_guide_touches "$done_big" && { echo "FAIL G: complete list without the guide held"; rc=1; }
+  review_guide_hold_reason "$done_big" >/dev/null && { echo "FAIL G: complete list without the guide has a cause"; rc=1; }
+  guide132=$(jq -nc '{files: ([range(131) | {path: "f\(.)"}] + [{path: "REVIEW.md"}]), filesComplete: true}')
+  review_guide_touches "$guide132" || { echo "FAIL G: complete list with the guide not held"; rc=1; }
+  [ "$(review_guide_hold_reason "$guide132")" = changes ] || { echo "FAIL G: guide in list not 'changes'"; rc=1; }
+  unread=$(jq -c '.filesUnreadable = true' <<<"$big")
+  review_guide_touches "$unread" || { echo "FAIL G: unreadable list not held"; rc=1; }
+  [ "$(review_guide_hold_reason "$unread")" = unreadable ] || { echo "FAIL G: unreadable list cause"; rc=1; }
+  [ "$(review_guide_hold_reason '{"files":[{"path":"REVIEW.md"}]}')" = changes ] || { echo "FAIL G: small guide PR cause"; rc=1; }
+  # review_guide_complete_files with stub runners.
+  calls="$(mktemp)"
+  ok132() { echo "$*" >>"$calls"; seq 1 132 | sed 's/^/g/'; }
+  okguide() { echo "$*" >>"$calls"; seq 1 131 | sed 's/^/g/'; echo REVIEW.md; }
+  failing() { echo "$*" >>"$calls"; return 1; }
+  rest_cap() { echo "$*" >>"$calls"; seq 1 "$REVIEW_GUIDE_REST_FILES_CAP"; }
+  out=$(review_guide_complete_files "$big" ok132 o/r 7)
+  [ "$(jq -r '"\(.files|length) \(.filesComplete)"' <<<"$out")" = "132 true" ] || { echo "FAIL G: complete_files success: $out"; rc=1; }
+  review_guide_touches "$out" && { echo "FAIL G: completed 132-file PR without the guide held"; rc=1; }
+  grep -q '^api --paginate repos/o/r/pulls/7/files' "$calls" || { echo "FAIL G: complete_files call shape: $(cat "$calls")"; rc=1; }
+  out=$(review_guide_complete_files "$big" okguide o/r 7)
+  [ "$(review_guide_hold_reason "$out")" = changes ] || { echo "FAIL G: completed list with the guide: $out"; rc=1; }
+  out=$(review_guide_complete_files "$big" failing o/r 7)
+  [ "$(jq -r '"\(.files|length) \(.filesUnreadable)"' <<<"$out")" = "100 true" ] || { echo "FAIL G: failed listing not unreadable: $out"; rc=1; }
+  [ "$(review_guide_hold_reason "$out")" = unreadable ] || { echo "FAIL G: failed listing cause"; rc=1; }
+  out=$(review_guide_complete_files "$big" rest_cap o/r 7)
+  [ "$(jq -r '.filesUnreadable' <<<"$out")" = true ] || { echo "FAIL G: listing at the REST cap trusted"; rc=1; }
+  : >"$calls"
+  out=$(review_guide_complete_files "$big" ok132 "" 7)
+  grep -q 'repos/{owner}/{repo}/pulls/7/files' "$calls" || { echo "FAIL G: empty owner/repo not the placeholder"; rc=1; }
+  : >"$calls"
+  small='{"files":[{"path":"a"}]}'
+  [ "$(review_guide_complete_files "$small" ok132 o/r 7)" = "$small" ] || { echo "FAIL G: small list changed"; rc=1; }
+  review_guide_complete_files '{"state":"OPEN"}' ok132 o/r 7 >/dev/null
+  review_guide_complete_files "$done_big" ok132 o/r 7 >/dev/null
+  [ ! -s "$calls" ] || { echo "FAIL G: complete_files called gh without need: $(cat "$calls")"; rc=1; }
+  rm -f "$calls"
   review_guide_update_due 3 0 3 || { echo "FAIL G: 3 findings not due"; rc=1; }
   review_guide_update_due 2 0 3 && { echo "FAIL G: 2 findings due"; rc=1; }
   review_guide_update_due 0 1 3 || { echo "FAIL G: a regression not due"; rc=1; }
@@ -398,7 +438,7 @@ F0=$FAIL
   review_guide_findings /nonexistent 0 2>/dev/null && { echo "FAIL G: findings without _runner_file_mtime"; rc=1; }
   exit "$rc"
 ) || bad G "library checks"
-[ "$FAIL" = "$F0" ] && ok G "touches / update_due / default interval / findings guard"
+[ "$FAIL" = "$F0" ] && ok G "touches / hold_reason / complete_files / update_due / default interval / findings guard"
 
 # The literal name lives in ONE place (single-rule); comments, whole-line or
 # trailing after quote-free code, may name it.
