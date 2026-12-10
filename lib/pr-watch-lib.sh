@@ -21,6 +21,11 @@ fi
 #
 #   MERGE          — all gates pass: merge label present AND not a draft AND CI
 #                    green AND mergeable == "MERGEABLE" / mergeStateStatus CLEAN.
+#                    CLEAN does NOT mean the branch contains its base's current
+#                    tip: without a branch-protection "up to date" rule GitHub
+#                    reports a behind, conflict-free PR as CLEAN. That check
+#                    needs the network, so it lives in the caller
+#                    (pr-watch.sh pr_base_sync + pr_base_sync_verdict, #560).
 #   SKIP_NO_LABEL  — the merge label is absent (nothing to do).
 #   SKIP_DRAFT     — label present but the PR is a draft. GitHub refuses to merge
 #                    a draft ("Pull Request is still a draft"), and nothing else
@@ -222,6 +227,31 @@ pr_decide() {
     *)
       # UNKNOWN or anything GitHub has not finished computing — wait.
       echo "WAIT_CI"
+      ;;
+  esac
+}
+
+# pr_base_sync_verdict <behind_by> — prints UP_TO_DATE / UPDATE / UNKNOWN.
+#
+# The one definition of "the PR's head contains its base branch's current tip"
+# (issue #560). <behind_by> is GitHub's compare (base...head) count of base
+# commits the head lacks. A MERGE from pr_decide does not answer this: GitHub
+# reports a behind-but-conflict-free PR as CLEAN unless branch protection
+# requires up-to-date branches, so its green CI may have run against an older
+# base. The caller (pr-watch.sh pr_base_sync) does the network read; this stays
+# pure.
+#   0                  => UP_TO_DATE (merge may proceed)
+#   positive integer   => UPDATE (bring the branch up to date, wait for new CI)
+#   anything else      => UNKNOWN (unreadable — fail-closed, do not merge)
+pr_base_sync_verdict() {
+  case "${1:-}" in
+    ''|*[!0-9]*) echo "UNKNOWN" ;;
+    *)
+      if [ "$((10#$1))" -eq 0 ]; then
+        echo "UP_TO_DATE"
+      else
+        echo "UPDATE"
+      fi
       ;;
   esac
 }

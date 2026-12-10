@@ -187,6 +187,17 @@
 #                                        and the label alone does not hold a PR
 #                                        (a manual-merge PR a human released with
 #                                        auto-merge still merges without a hit).
+#   PR_WATCH_BASE_SYNC_TIMEOUT           default 60 — per-call bound (s) on the
+#                                        GitHub reads/writes of the pre-merge
+#                                        base check (issue #560): before EVERY
+#                                        merge, whatever the conflict-resolution
+#                                        setting, the head is compared with the
+#                                        base branch's current tip. A head that
+#                                        is behind is updated on GitHub
+#                                        (update-branch, no force push) and the
+#                                        merge waits for its fresh green CI; an
+#                                        unreadable compare is not merged.
+#                                        Non-numeric or 0 ⇒ 60.
 #   PR_WATCH_MERGE_LABEL                 default "auto-merge".
 #   PR_WATCH_LABELS_CSV                  optional scan filter (unused gate today;
 #                                        the merge label is the real gate).
@@ -391,6 +402,8 @@ PR_WATCH_ENABLE_DATA_MIGRATION_GATE="${PR_WATCH_ENABLE_DATA_MIGRATION_GATE:-0}"
 case "$PR_WATCH_GATE_TRIGGER_FAIL_MAX" in ''|*[!0-9]*|0) PR_WATCH_GATE_TRIGGER_FAIL_MAX=3 ;; esac
 PR_WATCH_MERGE_FAIL_MAX="${PR_WATCH_MERGE_FAIL_MAX:-3}"
 case "$PR_WATCH_MERGE_FAIL_MAX" in ''|*[!0-9]*|0) PR_WATCH_MERGE_FAIL_MAX=3 ;; esac
+PR_WATCH_BASE_SYNC_TIMEOUT="${PR_WATCH_BASE_SYNC_TIMEOUT:-60}"
+case "$PR_WATCH_BASE_SYNC_TIMEOUT" in ''|*[!0-9]*|0) PR_WATCH_BASE_SYNC_TIMEOUT=60 ;; esac
 PR_WATCH_CI_NO_REPORT_MAX="${PR_WATCH_CI_NO_REPORT_MAX:-3}"
 case "$PR_WATCH_CI_NO_REPORT_MAX" in ''|*[!0-9]*|0) PR_WATCH_CI_NO_REPORT_MAX=3 ;; esac
 PR_WATCH_CODEX_CMD_DEFAULT="codex"
@@ -515,6 +528,10 @@ _tick_log_emit() {
 }
 trap _tick_log_emit EXIT
 
+# The timeout binary gh_route's opt-in bound uses (lib/preflight.sh's single
+# source), resolved once per invocation rather than once per call.
+GH_ROUTE_TIMEOUT_BIN=$(preflight_timeout_bin)
+
 # gh_route <gh-args…> — run gh in REPO_ROOT under the App token, appending
 # `--repo <owner/repo>` when the current PR's owner/repo is known (PR_OWNER_REPO)
 # so a non-origin remote reaches the right org. An empty PR_OWNER_REPO appends
@@ -539,9 +556,18 @@ gh_route() {
   # the pollers share and set PR_RATE_LIMITED, which stops the scan loop — the
   # alternative is what the 2026-08-28 outage did: keep asking, and keep feeding
   # the limit that is refusing us.
+  #
+  # GH_ROUTE_TIMEOUT (seconds, opt-in per call: `GH_ROUTE_TIMEOUT=60 gh_route …`)
+  # bounds the call with the timeout binary preflight resolved (issue #560).
+  # Unset => the call runs exactly as before. Set but no timeout binary on this
+  # machine => unbounded, as before; pr_base_sync logs that once per decision.
+  local -a tmo=()
+  if [ -n "${GH_ROUTE_TIMEOUT:-}" ] && [ -n "$GH_ROUTE_TIMEOUT_BIN" ]; then
+    tmo=("$GH_ROUTE_TIMEOUT_BIN" "$GH_ROUTE_TIMEOUT")
+  fi
   local err rc=0
   err=$(mktemp -t pr-watch-gh-err.XXXXXX)
-  ( cd "$REPO_ROOT" && gha_with_token gh "$@" ${repo_args[@]+"${repo_args[@]}"} ) 2>"$err" || rc=$?
+  ( cd "$REPO_ROOT" && gha_with_token ${tmo[@]+"${tmo[@]}"} gh "$@" ${repo_args[@]+"${repo_args[@]}"} ) 2>"$err" || rc=$?
   if [ -s "$err" ]; then
     cat "$err" >&2
     if [ "${PR_RATE_LIMITED:-0}" -eq 0 ] && rate_limit_matches "$(cat "$err" 2>/dev/null || printf '')"; then
@@ -997,6 +1023,18 @@ watch_one() {
       ;;
   esac
 
+  # ----- P5a: Base currency (issue #560) ---------------------------------
+  # Green CI on a head that lacks the base's current tip is not a verdict on
+  # what the merge would produce. Checked here, before the gates, so no agent
+  # review is spent on a stale base, and again before P6 when a gate may have
+  # waited. pr_decide stays pure: the check needs the network.
+  local bs_rc=0
+  pr_base_sync "$pr_num" "$run_dir" || bs_rc=$?
+  if [ "$bs_rc" -ne 0 ]; then
+    _release
+    return "$bs_rc"
+  fi
+
   # ----- P5c: Merge gates (issue #334) -----------------------------------
   # Every path that reaches P6 — MERGE, and REBASE / FIX_CI once green — passes
   # here, so code the watcher's own agents changed is reviewed in its FINAL form.
@@ -1068,6 +1106,22 @@ watch_one() {
     fi
   fi
 
+  # The gates wait for CI and agents; the base may have moved meanwhile. Without
+  # any gate nothing ran since P5a, so its verdict still holds.
+  if [ "$gates_on" -gt 0 ] || [ "$PR_WATCH_ENABLE_DATA_MIGRATION_GATE" = "1" ]; then
+    bs_rc=0
+    pr_base_sync "$pr_num" "$run_dir" || bs_rc=$?
+    if [ "$bs_rc" -ne 0 ]; then
+      _release
+      return "$bs_rc"
+    fi
+    if [ -n "$PR_GATE_HEAD_SHA" ] && [ "$PR_GATE_HEAD_SHA" != "$PR_BASE_SYNCED_SHA" ]; then
+      log "PR #$pr_num: head moved after the merge gates (${PR_GATE_HEAD_SHA:0:12} -> ${PR_BASE_SYNCED_SHA:0:12}) — not merging, retrying next poll"
+      _release
+      return 4
+    fi
+  fi
+
   # ----- P6: Merge --------------------------------------------------------
   # Merge as the App so the "Merged by" attribution on the PR is <app>[bot].
   #
@@ -1090,10 +1144,15 @@ watch_one() {
   # worktree first — the order that script has documented all along.
   #
   # A merge gate reviewed one exact head; --match-head-commit makes GitHub refuse
-  # the merge if the branch moved after that review (issue #334).
+  # the merge if the branch moved after that review (issue #334). Without gates
+  # the merge is bound to the head the base check compared (issue #560).
   local merge_out
   local -a head_args=()
-  [ -n "$PR_GATE_HEAD_SHA" ] && head_args=(--match-head-commit "$PR_GATE_HEAD_SHA")
+  if [ -n "$PR_GATE_HEAD_SHA" ]; then
+    head_args=(--match-head-commit "$PR_GATE_HEAD_SHA")
+  elif [ -n "$PR_BASE_SYNCED_SHA" ]; then
+    head_args=(--match-head-commit "$PR_BASE_SYNCED_SHA")
+  fi
   log "merging PR #$pr_num (--rebase)"
   TICK_MERGE_ATTEMPTS=$((TICK_MERGE_ATTEMPTS + 1))
   if ! merge_out=$(gh_route pr merge "$pr_num" --rebase ${head_args[@]+"${head_args[@]}"} 2>&1); then
@@ -1114,7 +1173,7 @@ watch_one() {
         # every tick. Attempts with no merge and no state change is the stuck
         # signature the tick level flags as warn — counting the refusal as an
         # error would bury exactly that signal under "error".
-        _pr_merge_failed "$pr_num" "$run_dir" "${PR_GATE_HEAD_SHA:-$head_sha}" "$merge_out"
+        _pr_merge_failed "$pr_num" "$run_dir" "${PR_GATE_HEAD_SHA:-${PR_BASE_SYNCED_SHA:-$head_sha}}" "$merge_out"
         _release
         return 5
       fi
@@ -1212,6 +1271,79 @@ watch_one() {
 
   _release
   return 0
+}
+
+# pr_base_sync <pr-number> <run-dir> — the merge's base-currency gate (#560).
+#
+# A MERGE decision says the PR's CI is green, not that the CI ran against the
+# base branch as it is now: without a branch-protection "up to date" rule GitHub
+# reports a behind, conflict-free PR as CLEAN, and two sibling PRs that are each
+# green can turn the base red together. So before every merge the head is
+# compared with the base's current tip (GitHub compare base...head, behind_by),
+# whatever PR_WATCH_ENABLE_CONFLICT_RESOLUTION says:
+#   UP_TO_DATE => rc 0, PR_BASE_SYNCED_SHA = the compared head (P6 binds the
+#                 merge to it with --match-head-commit).
+#   UPDATE     => GitHub's update-branch (a merge of the base into the branch on
+#                 GitHub's side: no worktree, no force push), bound to the
+#                 compared head with expected_head_sha so a retry or a racing
+#                 push cannot update twice. rc 4: the new head's CI is PENDING,
+#                 so the next ticks WAIT_CI and merge only after it is green.
+#   UNKNOWN    => the compare could not be read (failed, timed out, junk):
+#                 fail-closed, rc 4, retried next poll.
+# A conflicting PR never gets here: GitHub reports it DIRTY and pr_decide holds
+# or rebases it first. An update GitHub refuses (a race, 422) is rc 4 as well.
+# A waiting state, not a human's: no label, no comment. Both network calls are
+# bounded by PR_WATCH_BASE_SYNC_TIMEOUT through gh_route.
+pr_base_sync() {
+  local pr_num="$1" run_dir="$2" view head base path cmp behind verdict out
+  PR_BASE_SYNCED_SHA=""
+  local has_rd=0
+  [ -n "$run_dir" ] && [ -d "$run_dir" ] && has_rd=1
+  [ -n "$GH_ROUTE_TIMEOUT_BIN" ] \
+    || log "PR #$pr_num: no timeout binary (timeout/gtimeout) on this machine — base compare runs unbounded"
+  # Fresh: REBASE / FIX_CI / a merge gate fix may have moved the head since P3.
+  view=$(GH_ROUTE_TIMEOUT="$PR_WATCH_BASE_SYNC_TIMEOUT" \
+    gh_route pr view "$pr_num" --json headRefOid,baseRefName 2>/dev/null) || view=""
+  head=$(jq -r '.headRefOid // empty' <<<"$view" 2>/dev/null || true)
+  base=$(jq -r '.baseRefName // empty' <<<"$view" 2>/dev/null || true)
+  behind=""
+  if [ -n "$head" ] && [ -n "$base" ]; then
+    path="repos/$(_labels_repo_path "$PR_OWNER_REPO")"
+    # per_page=1: only behind_by is read, not the commit list.
+    cmp=$(GH_ROUTE_TIMEOUT="$PR_WATCH_BASE_SYNC_TIMEOUT" \
+      gh_route api "$path/compare/$base...$head?per_page=1") || cmp=""
+    behind=$(jq -r '.behind_by // empty' <<<"$cmp" 2>/dev/null || true)
+  fi
+  verdict=$(pr_base_sync_verdict "$behind")
+  case "$verdict" in
+    UP_TO_DATE)
+      PR_BASE_SYNCED_SHA="$head"
+      log "PR #$pr_num: head ${head:0:12} contains the current tip of $base — merge may proceed"
+      return 0
+      ;;
+    UPDATE)
+      log "PR #$pr_num is behind $base by $behind commit(s) (head ${head:0:12}) — updating branch, merge waits for fresh green CI"
+      if out=$(GH_ROUTE_TIMEOUT="$PR_WATCH_BASE_SYNC_TIMEOUT" \
+           gh_route api -X PUT "$path/pulls/$pr_num/update-branch" \
+             -f "expected_head_sha=$head" 2>&1); then
+        [ "$has_rd" = 1 ] && _pw_state_event "$run_dir" "pr_base_updated" \
+          "pr=$pr_num" "behind_by=$behind" "head=$head" "base=$base"
+      else
+        log "PR #$pr_num: branch update refused — not merging, retrying next poll: $(printf '%s' "${out:-<no output>}" | tr '\n\r\t' '   ' | cut -c1-300)"
+        TICK_ERRORS=$((TICK_ERRORS + 1))
+        [ "$has_rd" = 1 ] && _pw_state_event "$run_dir" "pr_watch_skipped" \
+          "pr=$pr_num" "reason=base_update_failed" "head=$head"
+      fi
+      return 4
+      ;;
+    *)
+      log "PR #$pr_num: base compare failed — not merging, retrying next poll"
+      TICK_ERRORS=$((TICK_ERRORS + 1))
+      [ "$has_rd" = 1 ] && _pw_state_event "$run_dir" "pr_watch_skipped" \
+        "pr=$pr_num" "reason=base_compare_failed" "head=$head"
+      return 4
+      ;;
+  esac
 }
 
 # maybe_close_linked_issue <pr-number> <issue-number> <pr-json> <run-dir>
