@@ -50,7 +50,9 @@ fi
 #                    this tick and always logs it.
 #   SKIP_REVIEW_GUIDE — label present, not a draft, but the PR changes the
 #                    target repo's review guide (review_guide_touches: a
-#                    `.files[].path` is REVIEW.md, or the list is at gh's cap).
+#                    `.files[].path` is REVIEW.md, or the list is at gh's cap
+#                    and the caller did not confirm it complete with
+#                    review_guide_complete_files — issue #558).
 #                    The guide steers every later review, so a human merges it
 #                    (issue #473) — whatever label reached the PR. Decided before
 #                    every action, like a draft. Only a payload that carries

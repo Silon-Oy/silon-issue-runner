@@ -792,6 +792,30 @@ watch_one() {
     _release
     return 4
   fi
+  # A file list at gh's cap cannot show whether the PR changes the review guide;
+  # complete it from the paginated REST listing before pr_decide reads it
+  # (issue #558). Only an OPEN PR at the cap pays the call (CLAUDE.md §5.4); the
+  # rule and the cap stay in lib/review-guide.sh (single-rule). A rate-limited
+  # listing is not "unreadable" — holding and commenting on it would tell the
+  # human something false — so the tick is skipped like any rate-limited call.
+  if [ "$(jq -r '.state // empty' <<<"$pr_json" 2>/dev/null)" = OPEN ]; then
+    local files_or="$PR_OWNER_REPO"
+    [ -n "$files_or" ] || \
+      files_or=$(resolve_remote_to_owner_repo "$REPO_ROOT" "$PR_ROUTE_REMOTE" 2>/dev/null || true)
+    # gh_route runs in the $(…) subshell here, so its PR_RATE_LIMITED never
+    # reaches this shell; the shared backoff file it trips does.
+    local rl_file rl_before=0
+    rl_file=$(rate_limit_state_file)
+    rate_limit_active "$rl_file" && rl_before=1
+    pr_json=$(review_guide_complete_files "$pr_json" gh_route "$files_or" "$pr_num")
+    if [ "$rl_before" = 0 ] && rate_limit_active "$rl_file"; then
+      PR_RATE_LIMITED=1
+      TICK_ERRORS=$((TICK_ERRORS + 1))
+      log "PR #$pr_num file list hit the rate limit — skipping this tick"
+      _release
+      return 4
+    fi
+  fi
   # The head this snapshot describes. It keys the once-per-head skip records
   # (pr_skip_is_repeat) and the refused-merge count (pr_merge_failures); empty
   # (a payload without it) only means "never a repeat", so it fails towards
@@ -964,10 +988,17 @@ watch_one() {
       # action, logged, recorded and commented once per head.
       TICK_HELD=$((TICK_HELD + 1))
       if [ "$emit_events" = 1 ]; then
-        log "PR #$pr_num changes $REVIEW_GUIDE_FILE (head ${head_sha:-unknown}) — not merging: a human merges the review guide"
-        _pr_review_guide_comment "$pr_num" "$head_sha"
+        local guide_cause
+        guide_cause=$(review_guide_hold_reason "$pr_json" || true)
+        [ -n "$guide_cause" ] || guide_cause=unreadable
+        if [ "$guide_cause" = changes ]; then
+          log "PR #$pr_num changes $REVIEW_GUIDE_FILE (head ${head_sha:-unknown}) — not merging: a human merges the review guide"
+        else
+          log "PR #$pr_num file list could not be read in full (head ${head_sha:-unknown}) — not merging: cannot confirm it leaves $REVIEW_GUIDE_FILE alone"
+        fi
+        _pr_review_guide_comment "$pr_num" "$head_sha" "$guide_cause"
         [ -n "$run_dir" ] && [ -d "$run_dir" ] && \
-          _pw_state_event "$run_dir" "pr_watch_skipped" "pr=$pr_num" "reason=SKIP_REVIEW_GUIDE" "head=$head_sha"
+          _pw_state_event "$run_dir" "pr_watch_skipped" "pr=$pr_num" "reason=SKIP_REVIEW_GUIDE" "head=$head_sha" "cause=$guide_cause"
       fi
       _release
       return 4
@@ -2540,15 +2571,25 @@ _pr_ci_repair_pr_gone() {
 # _merge_gate_spec lives in lib/merge-gate.sh: review-eval.sh renders the same
 # gate's prompt, so the gate → prompt mapping has one home (issue #471).
 
-# _pr_review_guide_comment <pr-number> <head-sha> — tell the human why a PR
-# that changes the review guide waits for them (issue #473). Called once per
-# head (the SKIP_REVIEW_GUIDE record); a failed post is logged, not retried.
+# _pr_review_guide_comment <pr-number> <head-sha> <cause> — tell the human why
+# a PR is held as a review-guide change (issues #473, #558). <cause> is
+# review_guide_hold_reason's: `changes` (the PR changes the guide) or
+# `unreadable` (its file list could not be read in full, so it cannot be
+# confirmed to leave the guide alone). Called once per head (the
+# SKIP_REVIEW_GUIDE record); a failed post is logged, not retried.
 _pr_review_guide_comment() {
-  local pr_num="$1" head="${2:-?}" body
-  body=$(printf '%s\n\n%s\n\n%s\n' \
-    "<!-- run-issues:review-guide-hold -->" \
-    "Tämä PR muuttaa katselmointiohjetta \`$REVIEW_GUIDE_FILE\` (head \`$head\`). Ohje ohjaa jokaista myöhempää merge-porttien katselmointia, joten valvoja ei mergeä PR:ää automaattisesti, vaikka sillä olisi merge-label." \
-    "Tarkista ohje ja mergeä PR käsin. Pidätys koskee jokaista tiedostoa muuttavaa PR:ää, eikä labelin vaihto vapauta sitä.")
+  local pr_num="$1" head="${2:-?}" cause="${3:-changes}" body
+  if [ "$cause" = unreadable ]; then
+    body=$(printf '%s\n\n%s\n\n%s\n' \
+      "<!-- run-issues:review-guide-hold -->" \
+      "Tämän PR:n tiedostolistaa (vähintään $REVIEW_GUIDE_PR_FILES_CAP tiedostoa) ei saatu luettua kokonaan (head \`$head\`), joten valvoja ei voi varmistaa, ettei PR muuta katselmointiohjetta \`$REVIEW_GUIDE_FILE\`. Siksi valvoja ei mergeä PR:ää automaattisesti, vaikka sillä olisi merge-label." \
+      "Tarkista, koskeeko PR ohjeeseen, ja mergeä se käsin. Valvoja yrittää lukea täyden listan uudelleen jokaisella tarkistuskierroksella ja mergeää PR:n, kun lista saadaan luettua eikä PR muuta ohjetta.")
+  else
+    body=$(printf '%s\n\n%s\n\n%s\n' \
+      "<!-- run-issues:review-guide-hold -->" \
+      "Tämä PR muuttaa katselmointiohjetta \`$REVIEW_GUIDE_FILE\` (head \`$head\`). Ohje ohjaa jokaista myöhempää merge-porttien katselmointia, joten valvoja ei mergeä PR:ää automaattisesti, vaikka sillä olisi merge-label." \
+      "Tarkista ohje ja mergeä PR käsin. Pidätys koskee jokaista tiedostoa muuttavaa PR:ää, eikä labelin vaihto vapauta sitä.")
+  fi
   printf '%s' "$body" | gh_route pr comment "$pr_num" --body-file - >/dev/null \
     || log "failed to post the review-guide hold comment on PR #$pr_num"
   return 0

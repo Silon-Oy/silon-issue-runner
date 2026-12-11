@@ -112,6 +112,12 @@ assert "guide+draft=SKIP_DRAFT"              SKIP_DRAFT    "$(with_files "$(mk O
 assert "guide+no-label=SKIP_NO_LABEL"        SKIP_NO_LABEL "$(with_files "$(mk OPEN MERGEABLE CLEAN '' SUCCESS)" "$G")" 0 "$L"
 assert "other-files+green=MERGE"             MERGE         "$(with_files "$(mk OPEN MERGEABLE CLEAN $L SUCCESS)" '[{"path":"docs/REVIEW.md"}]')" 0 "$L"
 assert "files-at-cap=SKIP_REVIEW_GUIDE"      SKIP_REVIEW_GUIDE "$(with_files "$(mk OPEN MERGEABLE CLEAN $L SUCCESS)" "$(jq -nc '[range(100) | {path: "f\(.)"}]')")" 0 "$L"
+# Issue #558: a list over the cap that the watcher completed decides on its
+# paths; one it could not read in full is still held.
+F132=$(jq -nc '[range(132) | {path: "f\(.)"}]')
+assert "132-complete-no-guide=MERGE"   MERGE "$(with_files "$(mk OPEN MERGEABLE CLEAN $L SUCCESS)" "$F132" | jq -c '.filesComplete = true')" 0 "$L"
+assert "132-complete-guide=SKIP_REVIEW_GUIDE" SKIP_REVIEW_GUIDE "$(with_files "$(mk OPEN MERGEABLE CLEAN $L SUCCESS)" "$(jq -c '. + [{path: "REVIEW.md"}]' <<<"$F132")" | jq -c '.filesComplete = true')" 0 "$L"
+assert "cap-unreadable=SKIP_REVIEW_GUIDE" SKIP_REVIEW_GUIDE "$(with_files "$(mk OPEN MERGEABLE CLEAN $L SUCCESS)" "$(jq -nc '[range(100) | {path: "f\(.)"}]')" | jq -c '.filesUnreadable = true')" 0 "$L"
 
 # --- conflict resolution ON ---
 assert "label+behind+resON=REBASE" REBASE        "$(mk OPEN MERGEABLE BEHIND $L SUCCESS)"       1 "$L"

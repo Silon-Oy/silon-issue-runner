@@ -187,6 +187,11 @@ fi
 GUIDE_PR=""
 while IFS= read -r pr; do
   [ -n "$pr" ] || continue
+  # A list at gh's cap is completed first (issue #558): a large open PR that
+  # leaves the guide alone must not block every proposal. An unreadable list
+  # still counts as touching (fail-closed).
+  pr=$(review_guide_complete_files "$pr" labels_gh "$OWNER_REPO" \
+         "$(printf '%s' "$pr" | jq -r '.number // empty')")
   if review_guide_touches "$pr"; then
     GUIDE_PR=$(printf '%s' "$pr" | jq -r '.number')
     break
