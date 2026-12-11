@@ -32,12 +32,13 @@ mkdir -p "$BIN"
 cat > "$BIN/gh" <<'SH'
 #!/usr/bin/env bash
 case "$*" in "api repos/"*"/parent") echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;; esac  # no epic parent (#512)
+case "$*" in "api repos/"*"/compare/"*) echo '{"behind_by":0}'; exit 0 ;; esac  # base up to date (#560)
 # Minimal gh mock for pr-watch host-gate test.
 case "$1 $2" in
   "pr view")
     cat <<'JSON'
 {"state":"OPEN","isDraft":false,"mergeable":"MERGEABLE","mergeStateStatus":"CLEAN",
- "labels":[{"name":"auto-merge"}],"statusCheckRollup":[],"headRefName":"feature/x"}
+ "labels":[{"name":"auto-merge"}],"statusCheckRollup":[],"headRefName":"feature/x","headRefOid":"0123456789abcdef0123456789abcdef01234567"}
 JSON
     ;;
   "pr merge")

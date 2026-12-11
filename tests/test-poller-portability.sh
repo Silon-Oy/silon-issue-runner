@@ -75,6 +75,7 @@ BIN="$WORK/bin"; mkdir -p "$BIN"
 cat > "$BIN/gh" <<SH
 #!/usr/bin/env bash
 case "\$*" in "api repos/"*"/parent") echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;; esac  # no epic parent (#512)
+case "\$*" in "api repos/"*"/compare/"*) echo '{"behind_by":0}'; exit 0 ;; esac  # base up to date (#560)
 echo "gh \$*" >> "$GH_LOG"
 # Pickup, the epic list and the clean-label scan are all REST since issue #133
 # (a --label-filtered \`gh issue list\` routes through the GraphQL search

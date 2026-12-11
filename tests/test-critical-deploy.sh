@@ -87,6 +87,8 @@ case "$path" in
   repos/o/r/collaborators/*/permission) l="${path#repos/o/r/collaborators/}"; serve "$FIX/perm-${l%/permission}.json" ;;
   graphql) serve "$FIX/graphql-$num.json" ;;
   repos/o/r) serve "$FIX/repo.json" ;;
+  # The watcher's pre-merge base check (#560) compares against the PR's base.
+  repos/o/r/compare/main...*) echo '{"behind_by":0}'; exit 0 ;;
   repos/o/r/compare/*) serve "$FIX/compare.json" ;;
   repos/o/r/commits/*/pulls) s="${path#repos/o/r/commits/}"; serve "$FIX/pulls-${s%/pulls}.json" ;;
   repos/o/r/pulls/*) serve "$FIX/pull-${path##*/}.json" ;;

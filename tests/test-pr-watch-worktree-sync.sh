@@ -110,6 +110,7 @@ make_gh() {
 #!/usr/bin/env bash
 printf '%s\n' "\$*" >> "$work/gh.log"
 case "\$*" in "api repos/"*"/parent") echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;; esac
+case "\$*" in "api repos/"*"/compare/"*) echo '{"behind_by":0}'; exit 0 ;; esac  # base up to date (#560)
 case "\$1" in api) exit 0 ;; esac
 case "\$1 \$2" in
   "pr view")

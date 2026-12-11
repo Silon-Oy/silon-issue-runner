@@ -59,13 +59,14 @@ setup_repo() {
   cat > "$BIN/gh" <<SH
 #!/usr/bin/env bash
 case "\$*" in "api repos/"*"/parent") echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;; esac  # no epic parent (#512)
+case "\$*" in "api repos/"*"/compare/"*) echo '{"behind_by":0}'; exit 0 ;; esac  # base up to date (#560)
 echo "gh \$*" >> "$CALL_LOG"
 case "\$1 \$2" in
   "pr view")
     cat <<'JSON'
 {"state":"OPEN","isDraft":false,"mergeable":"MERGEABLE","mergeStateStatus":"CLEAN",
  "labels":[{"name":"auto-merge"}],"statusCheckRollup":[],
- "headRefName":"feature/x","baseRefName":"main"}
+ "headRefName":"feature/x","headRefOid":"0123456789abcdef0123456789abcdef01234567","baseRefName":"main"}
 JSON
     ;;
   "pr merge")    echo "merged (mock)" ;;

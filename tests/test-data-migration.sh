@@ -219,15 +219,17 @@ setup() {
   cat > "$BIN/gh" <<SH
 #!/usr/bin/env bash
 case "\$*" in "api repos/"*"/parent") echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;; esac  # no epic parent (#512)
+case "\$*" in "api repos/"*"/compare/"*) echo '{"behind_by":0}'; exit 0 ;; esac  # base up to date (#560)
 case "\$1" in
   api)  printf '%s\n' "\$*" >> "$WORK/labels.log"; exit 0 ;;
   auth) exit 0 ;;
 esac
 case "\$1 \$2" in
   "pr view")
-    jq -n --argjson l "\$(cat "$WORK/pr_labels")" '{state:"OPEN",isDraft:false,mergeable:"MERGEABLE",mergeStateStatus:"CLEAN",labels:\$l,
+    jq -n --argjson l "\$(cat "$WORK/pr_labels")" --arg h "\$(git --git-dir="$ORIGIN" rev-parse auto-run/x-5)" \
+      '{state:"OPEN",isDraft:false,mergeable:"MERGEABLE",mergeStateStatus:"CLEAN",labels:\$l,
       statusCheckRollup:[{__typename:"CheckRun",name:"ci",status:"COMPLETED",conclusion:"SUCCESS"}],
-      headRefName:"auto-run/x-5",baseRefName:"main"}' ;;
+      headRefName:"auto-run/x-5",headRefOid:\$h,baseRefName:"main"}' ;;
   "pr merge")   printf '%s\n' "\$*" >> "$WORK/merge.log"; echo "merged (mock)" ;;
   "pr comment") { cat; echo; echo "-----"; } >> "$WORK/comments.log" ;;
   "issue view") echo '{"state":"CLOSED"}' ;;

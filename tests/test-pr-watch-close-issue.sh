@@ -112,6 +112,7 @@ run_case() {
   cat > "$BIN/gh" <<SH
 #!/usr/bin/env bash
 case "\$*" in "api repos/"*"/parent") echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;; esac  # no epic parent (#512)
+case "\$*" in "api repos/"*"/compare/"*) echo '{"behind_by":0}'; exit 0 ;; esac  # base up to date (#560)
 echo "gh \$*" >> "$CALL_LOG"
 expr=""; prev=""
 for a in "\$@"; do case "\$prev" in --jq) expr="\$a";; esac; prev="\$a"; done
@@ -123,7 +124,7 @@ case "\$1 \$2" in
     cat <<'JSON'
 {"state":"OPEN","isDraft":false,"mergeable":"MERGEABLE","mergeStateStatus":"CLEAN",
  "labels":[{"name":"auto-merge"}],"statusCheckRollup":[],
- "headRefName":"feature/x","baseRefName":"$base"}
+ "headRefName":"feature/x","headRefOid":"0123456789abcdef0123456789abcdef01234567","baseRefName":"$base"}
 JSON
     ;;
   "pr merge")   echo "merged (mock)" ;;

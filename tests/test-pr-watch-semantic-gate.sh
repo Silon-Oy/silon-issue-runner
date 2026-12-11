@@ -102,6 +102,7 @@ setup() {
   cat > "$BIN/gh" <<SH
 #!/usr/bin/env bash
 case "\$*" in "api repos/"*"/parent") echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;; esac  # no epic parent (#512)
+case "\$*" in "api repos/"*"/compare/"*) echo '{"behind_by":0}'; exit 0 ;; esac  # base up to date (#560)
 case "\$1" in
   api)
     if printf '%s' "\$*" | grep -q 'pulls?state=closed'; then
@@ -127,7 +128,9 @@ case "\$1 \$2" in
         headRefName:"auto-run/x-5",baseRefName:"main"}'
     else
       echo ci-poll >> "$WORK/ci.log"
-      [ -f "$WORK/on-ci.sh" ] && { bash "$WORK/on-ci.sh" >/dev/null 2>&1; rm -f "$WORK/on-ci.sh"; }
+      # Only the CI wait's poll (it asks for the rollup), not the pre-merge base
+      # check's head read (#560).
+      printf '%s' "\$*" | grep -q statusCheckRollup && [ -f "$WORK/on-ci.sh" ] && { bash "$WORK/on-ci.sh" >/dev/null 2>&1; rm -f "$WORK/on-ci.sh"; }
       echo '{"headRefOid":"'"\$(git -C "$WT" rev-parse HEAD)"'","statusCheckRollup":[{"__typename":"CheckRun","name":"ci","status":"COMPLETED","conclusion":"SUCCESS"}]}'
     fi
     ;;

@@ -122,6 +122,7 @@ setup() {
   cat > "$BIN/gh" <<SH
 #!/usr/bin/env bash
 case "\$*" in "api repos/"*"/parent") echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;; esac  # no epic parent (#512)
+case "\$*" in "api repos/"*"/compare/"*) echo '{"behind_by":0}'; exit 0 ;; esac  # base up to date (#560)
 case "\$1" in
   api) printf '%s\n' "\$*" >> "$WORK/labels.log"; exit 0 ;;
   auth) exit 0 ;;
@@ -133,7 +134,7 @@ case "\$1 \$2" in
         statusCheckRollup:[{__typename:"CheckRun",name:"ci",status:"COMPLETED",conclusion:"SUCCESS"}],
         headRefName:"feature/x",baseRefName:"main"}'
     else
-      echo '{"headRefOid":"'"\$(git -C "$WT" rev-parse HEAD)"'","statusCheckRollup":[{"__typename":"CheckRun","name":"ci","status":"COMPLETED","conclusion":"SUCCESS"}]}'
+      echo '{"headRefOid":"'"\$(git -C "$ORIGIN" rev-parse refs/heads/feature/x)"'","statusCheckRollup":[{"__typename":"CheckRun","name":"ci","status":"COMPLETED","conclusion":"SUCCESS"}]}'
     fi
     ;;
   "pr merge")   printf '%s\n' "\$*" >> "$WORK/merge.log"; echo "merged (mock)" ;;
@@ -393,7 +394,10 @@ run_watch PR_WATCH_ENABLE_SECURITY_GATE=0; show G
 [ "$RC" = 0 ] || bad G "rc $RC, want 0"
 merged || bad G "not merged"
 [ -s "$WORK/calls.log" ] && bad G "agent called with the gate off"
-grep -q -- '--match-head-commit' "$WORK/merge.log" && bad G "merge bound to a head with the gate off"
+# With the gate off the merge is still bound — to the head the pre-merge base
+# check compared (#560), not to a gate-reviewed one.
+grep -q -- "--match-head-commit $(git -C "$WT" rev-parse HEAD)" "$WORK/merge.log" \
+  || bad G "merge not bound to the base-checked head with the gate off"
 [ "$(events merge_gate_reviewed)" = 0 ] || bad G "gate event written with the gate off"
 [ "$FAIL" = "$FAIL_BEFORE" ] && ok G "gate off leaves the merge path unchanged"
 [ -n "${KEEP:-}" ] || rm -rf "$WORK"
